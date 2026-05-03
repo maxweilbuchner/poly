@@ -182,7 +182,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let mrows: Vec<MRow> = filtered
         .iter()
         .filter_map(|m| {
-            let weather_suffix: Option<String> = market_category(m)
+            let loc_str: String = market_category(m)
                 .filter(|c| *c == "Weather")
                 .and_then(|_| weather_location(m))
                 .filter(|loc| !loc.icao.is_empty())
@@ -191,8 +191,9 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
                         .and_then(crate::weather::local_time_now)
                         .map(|t| format!(" · {}", t))
                         .unwrap_or_default();
-                    format!("  {}·{}{}", loc.icao, loc.country, local)
-                });
+                    format!("{}·{}{}", loc.icao, loc.country, local)
+                })
+                .unwrap_or_default();
             let lead = lead_cell(m);
             let vol_str = format_volume(m.volume);
             let vol_color = volume_color(m.volume);
@@ -209,7 +210,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             };
             Some(MRow {
                 question: m.question.clone(),
-                weather_suffix,
+                loc_str,
                 starred: app.watchlist.contains(&m.condition_id),
                 lead,
                 vol_str,
@@ -252,41 +253,53 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .max()
         .unwrap_or(0)
         .max("Category".len());
+    const LOC_CAP: usize = 22;
+    let max_loc = mrows
+        .iter()
+        .map(|r| r.loc_str.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(LOC_CAP);
 
     // Row layout (rendered inside the bordered list):
     //   highlight "▸ "(2) + gutter "★●"(2) + " "(1) + q_width
-    //   + "    "(4, no bullet) + max_prices
+    //   + "  "(2) + max_loc + "    "(4, no bullet) + max_prices
     //   + "  · "(4) + max_vol + "  · "(4) + max_ends + "  · "(4) + max_cat
+    let loc_block = if max_loc > 0 { 2 + max_loc } else { 0 };
     let fixed = 2 /* highlight */ + 2 /* gutter */ + 1 /* gutter→q gap */
-        + 4 /* q→prices spacer */ + 3 * 4 /* bullet separators */
+        + loc_block
+        + 4 /* q/loc→prices spacer */ + 3 * 4 /* bullet separators */
         + prices_col_w + max_vol + max_ends + max_cat;
     let q_avail = (area.width as usize)
         .saturating_sub(2) // borders
         .saturating_sub(fixed);
-    // Cap q_width at the longest actual question+suffix (+2 slack) so short
-    // questions don't leave a wide dead gap before the Prices column.
+    // Cap q_width at the longest actual question (+2 slack) so short questions
+    // don't leave a wide dead gap before the next column.
     let max_q_content = mrows
         .iter()
-        .map(|r| {
-            r.question.chars().count()
-                + r.weather_suffix
-                    .as_deref()
-                    .map(|s| s.chars().count())
-                    .unwrap_or(0)
-        })
+        .map(|r| r.question.chars().count())
         .max()
         .unwrap_or(20);
-    const Q_MAX: usize = 60;
+    const Q_MAX: usize = 70;
     let q_width = q_avail.min(max_q_content + 2).clamp(20, Q_MAX);
 
     // ── Header row ────────────────────────────────────────────────────────────
     // Indent = highlight(2) + gutter(2) + gap(1) = 5 chars to align with question.
-    let header = Line::from(vec![
+    let mut header_spans = vec![
         Span::raw("     "),
         Span::styled(
             pad_right("Market".to_string(), q_width),
             Style::default().fg(theme::DIM),
         ),
+    ];
+    if max_loc > 0 {
+        header_spans.push(Span::raw("  "));
+        header_spans.push(Span::styled(
+            pad_right("Loc".to_string(), max_loc),
+            Style::default().fg(theme::DIM),
+        ));
+    }
+    header_spans.extend(vec![
         Span::raw("    "),
         Span::styled(
             pad_right("Prices".to_string(), prices_col_w),
@@ -308,12 +321,13 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             Style::default().fg(theme::DIM),
         ),
     ]);
+    let header = Line::from(header_spans);
 
     f.render_widget(ratatui::widgets::Paragraph::new(header), content_chunks[1]);
 
     let items: Vec<ListItem> = mrows
         .into_iter()
-        .map(|r| build_row(r, q_width, max_label, max_vol, max_ends, max_cat))
+        .map(|r| build_row(r, q_width, max_loc, max_label, max_vol, max_ends, max_cat))
         .collect();
 
     let list = List::new(items)
@@ -339,7 +353,7 @@ const BAR_W: usize = 12;
 
 struct MRow {
     question: String,
-    weather_suffix: Option<String>,
+    loc_str: String,
     starred: bool,
     lead: Option<LeadCell>,
     vol_str: String,
@@ -354,6 +368,7 @@ struct MRow {
 fn build_row(
     r: MRow,
     q_width: usize,
+    max_loc: usize,
     max_label: usize,
     max_vol: usize,
     max_ends: usize,
@@ -361,7 +376,7 @@ fn build_row(
 ) -> ListItem<'static> {
     let MRow {
         question,
-        weather_suffix,
+        loc_str,
         starred,
         lead,
         vol_str,
@@ -373,14 +388,8 @@ fn build_row(
         held,
     } = r;
 
-    let suffix_w = weather_suffix
-        .as_deref()
-        .map(|s| s.chars().count())
-        .unwrap_or(0);
-    let q_avail = q_width.saturating_sub(suffix_w);
-    let q_truncated = truncate(&question, q_avail);
-    let q_used = q_truncated.chars().count() + suffix_w;
-    let q_pad = q_width.saturating_sub(q_used);
+    let q_truncated = truncate(&question, q_width);
+    let q_pad = q_width.saturating_sub(q_truncated.chars().count());
 
     // ── Gutter: ★ for starred, ● colored by held P&L direction ──────────────
     let star_span = if starred {
@@ -401,14 +410,20 @@ fn build_row(
             .fg(theme::TEXT)
             .add_modifier(Modifier::BOLD),
     ));
-    if let Some(s) = weather_suffix {
-        spans.push(Span::styled(s, Style::default().fg(theme::VERY_DIM)));
-    }
     if q_pad > 0 {
         spans.push(Span::raw(" ".repeat(q_pad)));
     }
 
-    // Plain spacer (no orphan bullet) between Market and Prices.
+    if max_loc > 0 {
+        spans.push(Span::raw("  "));
+        let loc_t = truncate(&loc_str, max_loc);
+        spans.push(Span::styled(
+            pad_right(loc_t, max_loc),
+            Style::default().fg(theme::VERY_DIM),
+        ));
+    }
+
+    // Plain spacer (no orphan bullet) between Market/Loc and Prices.
     spans.push(Span::raw("    "));
     let prices_col_w = max_label + 2 + BAR_W + 2 + 4;
     match lead {
