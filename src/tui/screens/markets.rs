@@ -233,8 +233,6 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .min(LABEL_CAP)
         .max("Yes".len());
     let max_pct = 4; // "100%" / " 95%"
-                     // label + 2-space gap + bar + 2-space gap + pct
-    let prices_col_w = (max_label + 2 + BAR_W + 2 + max_pct).max("Prices".len());
     let max_vol = mrows
         .iter()
         .map(|r| r.vol_str.chars().count())
@@ -261,27 +259,50 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .unwrap_or(0)
         .min(LOC_CAP);
 
-    // Row layout (rendered inside the bordered list):
-    //   highlight "▸ "(2) + gutter "★●"(2) + " "(1) + q_width
-    //   + "  "(2) + max_loc + "    "(4, no bullet) + max_prices
-    //   + "  · "(4) + max_vol + "  · "(4) + max_ends + "  · "(4) + max_cat
-    let loc_block = if max_loc > 0 { 2 + max_loc } else { 0 };
-    let fixed = 2 /* highlight */ + 2 /* gutter */ + 1 /* gutter→q gap */
-        + loc_block
-        + 4 /* q/loc→prices spacer */ + 3 * 4 /* bullet separators */
-        + prices_col_w + max_vol + max_ends + max_cat;
-    let q_avail = (area.width as usize)
-        .saturating_sub(2) // borders
-        .saturating_sub(fixed);
-    // Cap q_width at the longest actual question (+2 slack) so short questions
-    // don't leave a wide dead gap before the next column.
+    // ── Responsive layout ────────────────────────────────────────────────────
+    // Row left side: highlight "▸ "(2) + gutter "★●"(2) + " "(1) + q_width
+    // Right cluster (flush-right against panel border):
+    //   [Loc] "    " prices_block "  · " vol "  · " [Ends "  · "] cat
+    // Degradation order as window shrinks: question truncates → drop Loc →
+    // drop Ends → drop probability bar (label + % only).
+    const Q_MIN: usize = 20;
+    const Q_MAX: usize = 70;
+    let prices_full = (max_label + 2 + BAR_W + 2 + max_pct).max("Prices".len());
+    let prices_compact = (max_label + 2 + max_pct).max("Prices".len());
     let max_q_content = mrows
         .iter()
         .map(|r| r.question.chars().count())
         .max()
         .unwrap_or(20);
-    const Q_MAX: usize = 70;
-    let q_width = q_avail.min(max_q_content + 2).clamp(20, Q_MAX);
+
+    let fixed_left = 2 /* borders */ + 2 /* highlight */ + 2 /* gutter */ + 1 /* gap */;
+    let area_w = area.width as usize;
+
+    // Tier table: (show_loc, show_ends, prices_w)
+    let tiers: [(bool, bool, usize); 4] = [
+        (max_loc > 0, true, prices_full),
+        (false, true, prices_full),
+        (false, false, prices_full),
+        (false, false, prices_compact),
+    ];
+    let right_width = |show_loc: bool, show_ends: bool, prices_w: usize| -> usize {
+        let loc_block = if show_loc { 2 + max_loc } else { 0 };
+        let ends_block = if show_ends { 4 + max_ends } else { 0 };
+        loc_block + 4 + prices_w + 4 + max_vol + ends_block + 4 + max_cat
+    };
+    let (show_loc, show_ends, prices_col_w) = tiers
+        .iter()
+        .copied()
+        .find(|&(l, e, p)| fixed_left + Q_MIN + right_width(l, e, p) <= area_w)
+        .unwrap_or((false, false, prices_compact));
+    let show_bar = prices_col_w == prices_full;
+    let right_w = right_width(show_loc, show_ends, prices_col_w);
+
+    let avail_for_q = area_w.saturating_sub(fixed_left + right_w);
+    let q_width = avail_for_q
+        .min(max_q_content + 2)
+        .clamp(Q_MIN.min(avail_for_q), Q_MAX);
+    let spacer = avail_for_q.saturating_sub(q_width);
 
     // ── Header row ────────────────────────────────────────────────────────────
     // Indent = highlight(2) + gutter(2) + gap(1) = 5 chars to align with question.
@@ -292,7 +313,10 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             Style::default().fg(theme::DIM),
         ),
     ];
-    if max_loc > 0 {
+    if spacer > 0 {
+        header_spans.push(Span::raw(" ".repeat(spacer)));
+    }
+    if show_loc {
         header_spans.push(Span::raw("  "));
         header_spans.push(Span::styled(
             pad_right("Loc".to_string(), max_loc),
@@ -310,11 +334,15 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             pad_left("Vol".to_string(), max_vol),
             Style::default().fg(theme::DIM),
         ),
-        Span::raw("    "),
-        Span::styled(
+    ]);
+    if show_ends {
+        header_spans.push(Span::raw("    "));
+        header_spans.push(Span::styled(
             pad_left("Ends".to_string(), max_ends),
             Style::default().fg(theme::DIM),
-        ),
+        ));
+    }
+    header_spans.extend(vec![
         Span::raw("    "),
         Span::styled(
             pad_right("Category".to_string(), max_cat),
@@ -327,7 +355,12 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
 
     let items: Vec<ListItem> = mrows
         .into_iter()
-        .map(|r| build_row(r, q_width, max_loc, max_label, max_vol, max_ends, max_cat))
+        .map(|r| {
+            build_row(
+                r, q_width, spacer, show_loc, show_ends, show_bar, max_loc, max_label, max_vol,
+                max_ends, max_cat,
+            )
+        })
         .collect();
 
     let list = List::new(items)
@@ -365,9 +398,14 @@ struct MRow {
     held: Option<Color>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_row(
     r: MRow,
     q_width: usize,
+    spacer: usize,
+    show_loc: bool,
+    show_ends: bool,
+    show_bar: bool,
     max_loc: usize,
     max_label: usize,
     max_vol: usize,
@@ -413,8 +451,11 @@ fn build_row(
     if q_pad > 0 {
         spans.push(Span::raw(" ".repeat(q_pad)));
     }
+    if spacer > 0 {
+        spans.push(Span::raw(" ".repeat(spacer)));
+    }
 
-    if max_loc > 0 {
+    if show_loc {
         spans.push(Span::raw("  "));
         let loc_t = truncate(&loc_str, max_loc);
         spans.push(Span::styled(
@@ -425,17 +466,23 @@ fn build_row(
 
     // Plain spacer (no orphan bullet) between Market/Loc and Prices.
     spans.push(Span::raw("    "));
-    let prices_col_w = max_label + 2 + BAR_W + 2 + 4;
+    let prices_col_w = if show_bar {
+        max_label + 2 + BAR_W + 2 + 4
+    } else {
+        max_label + 2 + 4
+    };
     match lead {
         Some(l) => {
             let label = pad_right(truncate(&l.label, max_label), max_label);
-            let (filled, empty) = bar_parts(l.prob, BAR_W);
             let pct = pad_left(l.pct.clone(), 4);
             spans.push(Span::styled(label, Style::default().fg(l.color)));
             spans.push(Span::raw("  "));
-            spans.push(Span::styled(filled, Style::default().fg(l.color)));
-            spans.push(Span::styled(empty, Style::default().fg(theme::VERY_DIM)));
-            spans.push(Span::raw("  "));
+            if show_bar {
+                let (filled, empty) = bar_parts(l.prob, BAR_W);
+                spans.push(Span::styled(filled, Style::default().fg(l.color)));
+                spans.push(Span::styled(empty, Style::default().fg(theme::VERY_DIM)));
+                spans.push(Span::raw("  "));
+            }
             spans.push(Span::styled(
                 pct,
                 Style::default().fg(l.color).add_modifier(Modifier::BOLD),
@@ -452,11 +499,13 @@ fn build_row(
         Style::default().fg(vol_color),
     ));
 
-    spans.push(Span::styled("  · ", Style::default().fg(theme::VERY_DIM)));
-    spans.push(Span::styled(
-        pad_left(end_str, max_ends),
-        Style::default().fg(end_color),
-    ));
+    if show_ends {
+        spans.push(Span::styled("  · ", Style::default().fg(theme::VERY_DIM)));
+        spans.push(Span::styled(
+            pad_left(end_str, max_ends),
+            Style::default().fg(end_color),
+        ));
+    }
 
     spans.push(Span::styled("  · ", Style::default().fg(theme::VERY_DIM)));
     spans.push(Span::styled(
