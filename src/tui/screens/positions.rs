@@ -62,7 +62,7 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     let total_shares: f64 = app.positions.iter().map(|p| p.size).sum();
 
     let pnl_color = |v: f64| if v >= 0.0 { theme::GREEN } else { theme::RED };
-    let sign = |v: f64| if v >= 0.0 { "+" } else { "" };
+    let sign = |v: f64| if v >= 0.0 { "+" } else { "-" };
 
     let title = Span::styled(
         " Summary ",
@@ -114,7 +114,7 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
 
     labels.push(("Unrealized Return", theme::DIM));
     values.push((
-        format!("{}{:.1}%", sign(return_pct), return_pct),
+        format!("{}{:.1}%", sign(return_pct), return_pct.abs()),
         pnl_color(return_pct),
         true,
     ));
