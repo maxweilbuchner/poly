@@ -14,8 +14,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-/// A single row from calibration queries: `(question, slug, peak_volume, yes_price, resolution)`.
-pub type CalibrationRow = (String, String, f64, f64, String);
+/// A single row from calibration queries: `(question, slug, group_slug, peak_volume, yes_price, resolution)`.
+pub type CalibrationRow = (String, String, String, f64, f64, String);
 
 use rusqlite::{params, Connection};
 
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
 );
 CREATE INDEX IF NOT EXISTS idx_snap_ts  ON snapshots(snapshot_at);
 CREATE INDEX IF NOT EXISTS idx_snap_cid ON snapshots(condition_id, snapshot_at);
+CREATE INDEX IF NOT EXISTS idx_snap_cid_out ON snapshots(condition_id, outcome, snapshot_at);
 
 CREATE TABLE IF NOT EXISTS resolutions (
     condition_id      TEXT NOT NULL PRIMARY KEY,
@@ -434,6 +435,7 @@ pub fn update_calibration_price(
 ///      before the market's `end_date`.
 ///
 /// Returns `[(yes_count, total_count); 10]`.
+#[allow(dead_code)] // SQL reference / test fixture; runtime path derives this in Rust.
 pub fn query_calibration(
     conn: &Connection,
     hours_before: u64,
@@ -490,6 +492,7 @@ pub fn query_calibration(
 /// Series with fewer than `min_markets` qualifying rows are filtered out.
 /// Returns up to `limit` rows as `(group_slug, total, correct)`, ordered by
 /// accuracy descending then sample size descending.
+#[allow(dead_code)] // SQL reference / test fixture; runtime path derives this in Rust.
 pub fn query_recurring_accuracy(
     conn: &Connection,
     hours_before: u64,
@@ -555,7 +558,7 @@ pub fn query_recurring_accuracy(
 ///   1. stored `calibration_price` (when `calibration_hours` matches)
 ///   2. fallback: latest snapshot at least N hours before `end_date`.
 ///
-/// Returns [`CalibrationRow`] tuples `(question, slug, peak_volume, yes_price, resolution)`.
+/// Returns [`CalibrationRow`] tuples `(question, slug, group_slug, peak_volume, yes_price, resolution)`.
 /// Peak volume comes from the market's latest history of snapshots.
 pub fn query_calibration_raw(
     conn: &Connection,
@@ -563,7 +566,7 @@ pub fn query_calibration_raw(
 ) -> rusqlite::Result<Vec<CalibrationRow>> {
     let modifier = format!("-{} hours", hours_before);
     let sql = "
-        SELECT r.question, r.slug,
+        SELECT r.question, r.slug, r.group_slug,
                COALESCE(v.volume, 0) AS peak_vol,
                COALESCE(
                    CASE WHEN r.calibration_hours = ?1 THEN r.calibration_price END,
@@ -584,17 +587,18 @@ pub fn query_calibration_raw(
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, f64>(2)?,
-            r.get::<_, Option<f64>>(3)?,
-            r.get::<_, String>(4)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, Option<f64>>(4)?,
+            r.get::<_, String>(5)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows.filter_map(|r| r.ok()) {
-        let (q, s, vol, yes_price, res) = row;
+        let (q, s, gs, vol, yes_price, res) = row;
         if let Some(yp) = yes_price {
             if (0.01..=0.99).contains(&yp) {
-                out.push((q, s, vol, yp, res));
+                out.push((q, s, gs, vol, yp, res));
             }
         }
     }

@@ -507,18 +507,6 @@ fn fit_endpoints(buckets: &[(u32, u32); 10], weighted: bool) -> Option<(f64, f64
     Some((-b / m, (100.0 - b) / m))
 }
 
-fn aggregate_cells(cells: &[CalibCell]) -> CalibCell {
-    let mut out = CalibCell::default();
-    for c in cells {
-        for b in 0..10 {
-            out.buckets[b].0 += c.buckets[b].0;
-            out.buckets[b].1 += c.buckets[b].1;
-        }
-        out.n += c.n;
-    }
-    out
-}
-
 /// Interpolate green → yellow → red along `t ∈ [0, 1]`.
 fn spread_color(t: f64) -> ratatui::style::Color {
     use ratatui::style::Color;
@@ -626,17 +614,10 @@ fn render_calibration_matrix(f: &mut Frame, area: Rect, app: &App, focused: bool
         return;
     }
 
-    // Aggregates for the "All" row/column.
-    let all_per_tier: Vec<CalibCell> = (0..5)
-        .map(|t| {
-            let col: Vec<CalibCell> = (0..6).map(|c| stats.calibration_matrix[c][t]).collect();
-            aggregate_cells(&col)
-        })
-        .collect();
-    let all_per_cat: Vec<CalibCell> = (0..6)
-        .map(|c| aggregate_cells(&stats.calibration_matrix[c]))
-        .collect();
-    let grand = aggregate_cells(&all_per_tier);
+    // Aggregates for the "All" row/column — precomputed in the analytics worker.
+    let all_per_tier: Vec<CalibCell> = stats.calib_per_tier.to_vec();
+    let all_per_cat: Vec<CalibCell> = stats.calib_per_cat.to_vec();
+    let grand = stats.calib_grand;
 
     // Compute spread (xh − xz) for every visible cell with a valid fit, then
     // use the observed range to rank colors: smallest spread = green, largest

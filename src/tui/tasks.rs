@@ -588,14 +588,6 @@ async fn compute_analytics_stats(
         }
     }));
 
-    // Chart C: calibration curve.
-    let s3 = Arc::clone(&stats);
-    let t3 = blocking(Box::new(move |conn| {
-        if let Ok(cal) = crate::db::query_calibration(conn, calibration_hours) {
-            s3.lock().unwrap().calibration = cal;
-        }
-    }));
-
     // Chart D: price accuracy vs market volume.
     let s4 = Arc::clone(&stats);
     let t4 = blocking(Box::new(move |conn| {
@@ -604,40 +596,112 @@ async fn compute_analytics_stats(
         }
     }));
 
-    // Chart D: calibration fit per (category × volume tier).
+    // Charts C, D, E: derived from a single raw scan of resolutions ⨯ snapshots.
+    // Replaces three separate correlated-subquery scans (calibration, recurring
+    // accuracy, calibration_matrix) with one — all three are aggregated in Rust.
     let s5 = Arc::clone(&stats);
     let t5 = blocking(Box::new(move |conn| {
-        if let Ok(rows) = crate::db::query_calibration_raw(conn, calibration_hours) {
-            let mut s = s5.lock().unwrap();
-            for (q, slug, vol, yes_price, res) in rows {
-                let cat_idx = match market_category_from_parts(&q, &slug) {
-                    Some("Politics") => 0,
-                    Some("Sports") => 1,
-                    Some("Crypto") => 2,
-                    Some("Finance") => 3,
-                    Some("Weather") => 4,
-                    _ => 5,
-                };
-                let tier = if vol < 1_000.0 {
-                    0
-                } else if vol < 10_000.0 {
-                    1
-                } else if vol < 100_000.0 {
-                    2
-                } else if vol < 1_000_000.0 {
-                    3
-                } else {
-                    4
-                };
-                let b = ((yes_price * 10.0) as usize).min(9);
-                let cell = &mut s.calibration_matrix[cat_idx][tier];
-                cell.buckets[b].1 += 1;
-                if res == "yes" {
-                    cell.buckets[b].0 += 1;
+        let Ok(rows) = crate::db::query_calibration_raw(conn, calibration_hours) else {
+            return;
+        };
+
+        // Per-group accumulator for recurring accuracy.
+        use std::collections::HashMap;
+        let mut groups: HashMap<String, (usize, usize)> = HashMap::new(); // (total, correct)
+        let mut calibration = [(0usize, 0usize); 10];
+        let mut matrix: [[crate::tui::state::CalibCell; 5]; 6] = Default::default();
+
+        for (q, slug, group_slug, vol, yes_price, res) in rows {
+            // Bucket index 0..=9.
+            let b = ((yes_price * 10.0) as usize).min(9);
+            calibration[b].1 += 1;
+            if res == "yes" {
+                calibration[b].0 += 1;
+            }
+
+            let cat_idx = match market_category_from_parts(&q, &slug) {
+                Some("Politics") => 0,
+                Some("Sports") => 1,
+                Some("Crypto") => 2,
+                Some("Finance") => 3,
+                Some("Weather") => 4,
+                _ => 5,
+            };
+            let tier = if vol < 1_000.0 {
+                0
+            } else if vol < 10_000.0 {
+                1
+            } else if vol < 100_000.0 {
+                2
+            } else if vol < 1_000_000.0 {
+                3
+            } else {
+                4
+            };
+            let cell = &mut matrix[cat_idx][tier];
+            cell.buckets[b].1 += 1;
+            if res == "yes" {
+                cell.buckets[b].0 += 1;
+            }
+            cell.n += 1;
+
+            if !group_slug.is_empty() {
+                let entry = groups.entry(group_slug).or_insert((0, 0));
+                entry.0 += 1;
+                let predicted_yes = yes_price >= 0.5;
+                let actual_yes = res == "yes";
+                if predicted_yes == actual_yes {
+                    entry.1 += 1;
                 }
-                cell.n += 1;
             }
         }
+
+        // Recurring accuracy: keep series with ≥5 markets, top 10 by accuracy
+        // then sample size — matches old `query_recurring_accuracy` ordering.
+        let mut recurring: Vec<(String, usize, usize)> = groups
+            .into_iter()
+            .filter(|(_, (total, _))| *total >= 5)
+            .map(|(g, (total, correct))| (g, total, correct))
+            .collect();
+        recurring.sort_by(|a, b| {
+            let acc_a = a.2 as f64 / a.1 as f64;
+            let acc_b = b.2 as f64 / b.1 as f64;
+            acc_b
+                .partial_cmp(&acc_a)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.1.cmp(&a.1))
+        });
+        recurring.truncate(10);
+
+        // Precompute "All" row/column/grand aggregates so the render path
+        // doesn't re-fold 36 cells every frame.
+        let mut per_tier: [crate::tui::state::CalibCell; 5] = Default::default();
+        let mut per_cat: [crate::tui::state::CalibCell; 6] = Default::default();
+        let mut grand = crate::tui::state::CalibCell::default();
+        for c in 0..6 {
+            for t in 0..5 {
+                let cell = &matrix[c][t];
+                for b in 0..10 {
+                    per_tier[t].buckets[b].0 += cell.buckets[b].0;
+                    per_tier[t].buckets[b].1 += cell.buckets[b].1;
+                    per_cat[c].buckets[b].0 += cell.buckets[b].0;
+                    per_cat[c].buckets[b].1 += cell.buckets[b].1;
+                    grand.buckets[b].0 += cell.buckets[b].0;
+                    grand.buckets[b].1 += cell.buckets[b].1;
+                }
+                per_tier[t].n += cell.n;
+                per_cat[c].n += cell.n;
+                grand.n += cell.n;
+            }
+        }
+
+        let mut s = s5.lock().unwrap();
+        s.calibration = calibration;
+        s.calibration_matrix = matrix;
+        s.calib_per_tier = per_tier;
+        s.calib_per_cat = per_cat;
+        s.calib_grand = grand;
+        s.recurring_accuracy = recurring;
     }));
 
     // High-confidence accuracy.
@@ -650,16 +714,7 @@ async fn compute_analytics_stats(
         }
     }));
 
-    // Most-accurate recurring series at the current calibration horizon.
-    // Constants: at least 5 resolved markets per series, top 10 series shown.
-    let s7 = Arc::clone(&stats);
-    let t7 = blocking(Box::new(move |conn| {
-        if let Ok(rows) = crate::db::query_recurring_accuracy(conn, calibration_hours, 5, 10) {
-            s7.lock().unwrap().recurring_accuracy = rows;
-        }
-    }));
-
-    let _ = tokio::join!(t1, t2, t3, t4, t5, t6, t7);
+    let _ = tokio::join!(t1, t2, t4, t5, t6);
 
     Arc::try_unwrap(stats)
         .ok()
