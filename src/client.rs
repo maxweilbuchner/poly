@@ -1308,8 +1308,8 @@ impl PolyClient {
         let (auth, wallet) = self.require_auth()?;
 
         let salt = {
-            let mut rng = rand::thread_rng();
-            U256::from(rng.gen_range(1u64..=9_007_199_254_740_991u64))
+            let mut rng = rand::rng();
+            U256::from(rng.random_range(1u64..=9_007_199_254_740_991u64))
         };
 
         let token_id_u256 = U256::from_dec_str(token_id)
