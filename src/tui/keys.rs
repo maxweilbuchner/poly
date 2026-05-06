@@ -1341,13 +1341,13 @@ fn handle_weather_key(
             }
         }
         KeyCode::Char('m') => {
-            app.weather.selected_metric = app.weather.selected_metric.toggle();
+            app.weather.metric_filter = app.weather.metric_filter.cycle();
             app.weather.selected_date_idx = 0;
             app.weather.selected_row = 0;
             app.weather.selected_col = 0;
         }
         KeyCode::Char('t') => {
-            app.weather.selected_unit = app.weather.selected_unit.toggle();
+            app.weather.unit_filter = app.weather.unit_filter.cycle();
             app.weather.selected_date_idx = 0;
             app.weather.selected_row = 0;
             app.weather.selected_col = 0;

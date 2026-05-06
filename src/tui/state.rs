@@ -437,10 +437,10 @@ pub struct App {
 pub struct WeatherState {
     /// Index into the visible-dates list. Anchored to first available date if stale.
     pub selected_date_idx: usize,
-    /// Active metric (HighTemp / LowTemp).
-    pub selected_metric: WxMetric,
-    /// Active unit — toggle between °C (metric) and °F (imperial) markets.
-    pub selected_unit: TempUnit,
+    /// Filter on metric (high / low / both).
+    pub metric_filter: MetricFilter,
+    /// Filter on unit system (metric / imperial / both).
+    pub unit_filter: UnitFilter,
     /// Selected city row in the forecast grid.
     pub selected_row: usize,
     /// Selected temperature column in the visible-columns list.
@@ -454,18 +454,36 @@ pub enum WxMetric {
     LowTemp,
 }
 
-impl WxMetric {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MetricFilter {
+    #[default]
+    High,
+    Low,
+    Both,
+}
+
+impl MetricFilter {
     pub fn label(&self) -> &'static str {
         match self {
-            WxMetric::HighTemp => "high",
-            WxMetric::LowTemp => "low",
+            MetricFilter::High => "high",
+            MetricFilter::Low => "low",
+            MetricFilter::Both => "both",
         }
     }
-    pub fn toggle(&self) -> Self {
+    pub fn cycle(&self) -> Self {
         match self {
-            WxMetric::HighTemp => WxMetric::LowTemp,
-            WxMetric::LowTemp => WxMetric::HighTemp,
+            MetricFilter::High => MetricFilter::Low,
+            MetricFilter::Low => MetricFilter::Both,
+            MetricFilter::Both => MetricFilter::High,
         }
+    }
+    pub fn matches(&self, m: WxMetric) -> bool {
+        matches!(
+            (self, m),
+            (MetricFilter::High, WxMetric::HighTemp)
+                | (MetricFilter::Low, WxMetric::LowTemp)
+                | (MetricFilter::Both, _)
+        )
     }
 }
 
@@ -477,17 +495,44 @@ pub enum TempUnit {
 }
 
 impl TempUnit {
-    pub fn label(&self) -> &'static str {
+    pub fn short(&self) -> &'static str {
         match self {
-            TempUnit::Celsius => "°C",
-            TempUnit::Fahrenheit => "°F",
+            TempUnit::Celsius => "C",
+            TempUnit::Fahrenheit => "F",
         }
     }
-    pub fn toggle(&self) -> Self {
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnitFilter {
+    #[default]
+    Metric,
+    Imperial,
+    Both,
+}
+
+impl UnitFilter {
+    pub fn label(&self) -> &'static str {
         match self {
-            TempUnit::Celsius => TempUnit::Fahrenheit,
-            TempUnit::Fahrenheit => TempUnit::Celsius,
+            UnitFilter::Metric => "metric",
+            UnitFilter::Imperial => "imperial",
+            UnitFilter::Both => "both",
         }
+    }
+    pub fn cycle(&self) -> Self {
+        match self {
+            UnitFilter::Metric => UnitFilter::Imperial,
+            UnitFilter::Imperial => UnitFilter::Both,
+            UnitFilter::Both => UnitFilter::Metric,
+        }
+    }
+    pub fn matches(&self, u: TempUnit) -> bool {
+        matches!(
+            (self, u),
+            (UnitFilter::Metric, TempUnit::Celsius)
+                | (UnitFilter::Imperial, TempUnit::Fahrenheit)
+                | (UnitFilter::Both, _)
+        )
     }
 }
 

@@ -107,8 +107,9 @@ Running `poly` with no subcommand opens the interactive dashboard.
 
 **Weather**
 - `d` cycle date forward (`D` backward)
-- `m` toggle highest/lowest temp, `t` toggle °C / °F markets
-- `←→↑↓` move cell selection (rows = cities sorted by local time-of-day, columns = integer temperatures)
+- `m` cycle mode: high → low → both (rows split by metric when "both")
+- `t` cycle unit: metric → imperial → both (columns split by unit when "both")
+- `←→↑↓` move cell selection (rows = cities sorted by local time-of-day)
 - `Enter` open the selected cell's market, `r` refresh
 
 ## CLI Commands

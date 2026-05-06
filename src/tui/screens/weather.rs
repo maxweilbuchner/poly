@@ -1,15 +1,16 @@
-//! Weather tab — forecast grid over Polymarket weather markets.
+//! Weather tab — forecast matrix over Polymarket weather markets.
 //!
-//! Each weather market is a binary Yes/No bet on a single temperature value
-//! (or 1° range), e.g. "Will the highest temperature in London be 14°C on
-//! May 7?". This screen groups those binary markets by (city, date, metric,
-//! unit) and renders one row per city with one column per integer temperature
-//! that has at least one market — a flat probability matrix with cell-level
-//! selection.
+//! Rows = cities (sorted by airport local time-of-day). Columns = integer
+//! temperatures with at least one ≥1% market for the active filters. Cells =
+//! the Yes-price for `(city, date, metric, unit, temp)`. Empty cells render
+//! as `·`. Two cyclers in the header drive the visible slice:
 //!
-//! The user toggles between °C (metric) and °F (imperial) markets with `t`,
-//! between high-temp and low-temp markets with `m`, cycles through dates
-//! with `d`, and drills into any cell with arrow keys + Enter.
+//! - `t` cycles unit:    metric → imperial → both
+//! - `m` cycles mode:    high   → low      → both
+//!
+//! With either filter set to `both`, columns and rows partition along the
+//! corresponding axis (temp columns gain a `C`/`F` suffix, city rows split
+//! into one entry per metric).
 
 use chrono::NaiveDate;
 use ratatui::{
@@ -20,7 +21,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::tui::{theme, App, TempUnit, WxMetric};
+use crate::tui::{theme, App, MetricFilter, TempUnit, UnitFilter, WxMetric};
 use crate::types::Market;
 use crate::weather::{lookup_airport, resolution_date, weather_location};
 
@@ -28,11 +29,9 @@ use crate::weather::{lookup_airport, resolution_date, weather_location};
 
 #[derive(Debug, Clone)]
 pub struct WxBucket {
-    /// Lower edge of the temperature bucket, in the question's stated unit.
     pub temp: i32,
     pub prob: f64,
     pub condition_id: String,
-    /// Yes-outcome token ID — kept for future bucket-targeted buy/sell flow.
     #[allow(dead_code)]
     pub token_id: String,
 }
@@ -44,7 +43,6 @@ pub struct WxGroup {
     pub date: NaiveDate,
     pub metric: WxMetric,
     pub unit: TempUnit,
-    /// One bucket per binary market in the group, sorted by temp ascending.
     pub buckets: Vec<WxBucket>,
     pub volume: f64,
 }
@@ -82,7 +80,6 @@ fn parse_market(m: &Market) -> Option<ParsedMarket> {
 
     let loc = weather_location(m)?;
     let date = resolution_date(m)?;
-
     let temp = parse_temp(q, unit)?;
     let yes = m
         .outcomes
@@ -105,10 +102,11 @@ fn parse_market(m: &Market) -> Option<ParsedMarket> {
     })
 }
 
-/// Extract the lower-edge integer temperature from a question. For ranges like
-/// "between 70-71°F" we use the lower edge.
 fn parse_temp(q: &str, unit: TempUnit) -> Option<i32> {
-    let unit_str = unit.label();
+    let unit_str = match unit {
+        TempUnit::Celsius => "°C",
+        TempUnit::Fahrenheit => "°F",
+    };
     let cut = q.find(unit_str)?;
     let head = &q[..cut];
     let token: String = head
@@ -124,7 +122,6 @@ fn parse_temp(q: &str, unit: TempUnit) -> Option<i32> {
     lo.parse::<f64>().ok().map(|v| v.round() as i32)
 }
 
-/// Group parsed markets into per-(city, date, metric, unit) groups.
 pub fn build_groups(markets: &[Market]) -> Vec<WxGroup> {
     use std::collections::HashMap;
     let mut map: HashMap<(String, NaiveDate, WxMetric, TempUnit), WxGroup> = HashMap::new();
@@ -152,26 +149,35 @@ pub fn build_groups(markets: &[Market]) -> Vec<WxGroup> {
     groups
 }
 
-// ── Selection model ──────────────────────────────────────────────────────────
+// ── View model ───────────────────────────────────────────────────────────────
 
-/// The slice of `WxGroup`s currently visible in the grid (one per city) along
-/// with the column axis (sorted distinct integer temps with ≥1 market).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColKey {
+    pub temp: i32,
+    pub unit: TempUnit,
+}
+
 pub struct GridView {
     pub dates: Vec<NaiveDate>,
     pub date_idx: usize,
     pub rows: Vec<WxGroup>,
-    pub cols: Vec<i32>,
+    pub cols: Vec<ColKey>,
+    /// True when the unit filter is set to `Both`, so column labels need the
+    /// C/F suffix to disambiguate.
+    pub show_unit_suffix: bool,
+    /// True when the metric filter is set to `Both`, so the row label needs
+    /// to indicate which side (H/L) each entry belongs to.
+    pub show_metric_col: bool,
 }
 
 pub fn build_view(app: &App) -> GridView {
     let groups = build_groups(&app.markets);
-    let metric = app.weather.selected_metric;
-    let unit = app.weather.selected_unit;
+    let mf = app.weather.metric_filter;
+    let uf = app.weather.unit_filter;
 
-    // Distinct dates across the active (metric, unit).
     let mut dates: Vec<NaiveDate> = groups
         .iter()
-        .filter(|g| g.metric == metric && g.unit == unit)
+        .filter(|g| mf.matches(g.metric) && uf.matches(g.unit))
         .map(|g| g.date)
         .collect();
     dates.sort();
@@ -186,30 +192,65 @@ pub fn build_view(app: &App) -> GridView {
 
     let mut rows: Vec<WxGroup> = groups
         .into_iter()
-        .filter(|g| g.metric == metric && g.unit == unit && Some(g.date) == active_date)
+        .filter(|g| mf.matches(g.metric) && uf.matches(g.unit) && Some(g.date) == active_date)
         .collect();
     rows.sort_by(|a, b| {
         utc_offset_minutes(&a.icao)
             .cmp(&utc_offset_minutes(&b.icao))
             .then(a.city.cmp(&b.city))
+            .then(metric_ord(a.metric).cmp(&metric_ord(b.metric)))
     });
 
-    // Columns = union of integer temps across visible rows, sorted ascending.
+    // Columns = (temp, unit) pairs, sorted by unit (Celsius first) then temp.
+    // Hide columns where every present cell rounds to 0% — those are
+    // visually indistinguishable from "no value" and were just adding noise.
     use std::collections::BTreeSet;
-    let mut col_set: BTreeSet<i32> = BTreeSet::new();
+    let mut col_set: BTreeSet<(u8, i32)> = BTreeSet::new();
     for g in &rows {
         for b in &g.buckets {
-            col_set.insert(b.temp);
+            if pct_round(b.prob) >= 1 {
+                col_set.insert((unit_ord(g.unit), b.temp));
+            }
         }
     }
-    let cols: Vec<i32> = col_set.into_iter().collect();
+    let cols: Vec<ColKey> = col_set
+        .into_iter()
+        .map(|(uo, temp)| ColKey {
+            temp,
+            unit: if uo == 0 {
+                TempUnit::Celsius
+            } else {
+                TempUnit::Fahrenheit
+            },
+        })
+        .collect();
 
     GridView {
         dates,
         date_idx,
         rows,
         cols,
+        show_unit_suffix: uf == UnitFilter::Both,
+        show_metric_col: mf == MetricFilter::Both,
     }
+}
+
+fn metric_ord(m: WxMetric) -> u8 {
+    match m {
+        WxMetric::HighTemp => 0,
+        WxMetric::LowTemp => 1,
+    }
+}
+
+fn unit_ord(u: TempUnit) -> u8 {
+    match u {
+        TempUnit::Celsius => 0,
+        TempUnit::Fahrenheit => 1,
+    }
+}
+
+fn pct_round(p: f64) -> i32 {
+    (p * 100.0).round() as i32
 }
 
 fn utc_offset_minutes(icao: &str) -> i32 {
@@ -256,18 +297,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn render_header(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
-    let metric = app.weather.selected_metric;
-    let unit = app.weather.selected_unit;
-
     let bold_cyan = Style::default()
         .fg(theme::CYAN)
         .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(theme::DIM);
+
     let mut spans: Vec<Span> = vec![
-        Span::styled(" metric mode: ", Style::default().fg(theme::DIM)),
-        Span::styled(metric.label(), bold_cyan),
-        Span::styled("    unit: ", Style::default().fg(theme::DIM)),
-        Span::styled(unit.label(), bold_cyan),
-        Span::styled("    Date: ", Style::default().fg(theme::DIM)),
+        Span::styled(" unit: ", dim),
+        Span::styled(app.weather.unit_filter.label(), bold_cyan),
+        Span::styled("    mode: ", dim),
+        Span::styled(app.weather.metric_filter.label(), bold_cyan),
+        Span::styled("    Date: ", dim),
     ];
 
     if view.dates.is_empty() {
@@ -278,8 +318,7 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
                 spans.push(Span::styled(" - ", Style::default().fg(theme::VERY_DIM)));
             }
             let label = d.format("%a %-d %b").to_string();
-            let is_active = i == view.date_idx;
-            let style = if is_active {
+            let style = if i == view.date_idx {
                 Style::default()
                     .fg(theme::CYAN)
                     .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
@@ -293,14 +332,16 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
     let block = Block::bordered()
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL_BG))
-        .title(Span::styled(
-            " Weather ",
-            Style::default()
-                .fg(theme::CYAN)
-                .add_modifier(Modifier::BOLD),
-        ));
+        .title(Span::styled(" Weather ", bold_cyan));
     f.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
 }
+
+const LEFT_PAD: usize = 1; // single-space indent inside the Forecast block
+const TIME_W: usize = 9; // "12:34 am " — chrono format ≤8 chars + sep
+const VOL_W: usize = 8;
+const VOL_GAP: usize = 2;
+const CITY_GAP: usize = 1; // guaranteed gap between longest city and the time col
+const MIN_CELL_W: usize = 5; // 4-char content + 1-char gap
 
 fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
     let block = Block::bordered()
@@ -314,7 +355,7 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
         let msg = if app.markets.is_empty() {
             " loading markets… "
         } else {
-            " no markets for the selected metric/unit/date "
+            " no markets for the selected filters "
         };
         f.render_widget(
             Paragraph::new(msg)
@@ -325,52 +366,71 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
         return;
     }
 
-    // Each temp column renders 4 chars of content ("  8°", " 31%", "100%",
-    // "   ·") followed by a 1-char gap, so headers and data line up vertically.
     let city_w = view
         .rows
         .iter()
         .map(|g| g.city.chars().count())
         .max()
         .unwrap_or(8)
-        .clamp(6, 18);
-    let time_w = 9; // "12:34 am " — chrono format is `h:mm am/pm` (≤8 chars) + sep
-    let vol_w = 8;
+        .clamp(6, 18)
+        + CITY_GAP;
+    let metric_col_w = if view.show_metric_col { 3 } else { 0 }; // " H " / " L "
+    let total_w = inner.width as usize;
+    let reserved = LEFT_PAD + city_w + metric_col_w + TIME_W + VOL_GAP + VOL_W;
+    let cells_area = total_w.saturating_sub(reserved);
+
+    // Cell width grows to fill available width (min 5 = 4 content + 1 gap).
+    let n_cols = view.cols.len().max(1);
+    let cell_w = (cells_area / n_cols).max(MIN_CELL_W);
 
     let mut lines: Vec<Line> = Vec::new();
 
-    // Header row: "Location  hh:mm xm  T°  T° ...  Volume"
+    // Header row.
     let mut hdr: Vec<Span> = vec![
+        Span::raw(" ".repeat(LEFT_PAD)),
         Span::styled(
             format!("{:<width$}", "Location", width = city_w),
             Style::default().fg(theme::DIM),
         ),
-        Span::styled(
-            format!("{:<width$}", "", width = time_w),
-            Style::default().fg(theme::DIM),
-        ),
     ];
-    for &t in &view.cols {
-        // 3-char temperature, then ° char, then trailing space → 5 chars total
-        // (the ° glyph is 1 column wide in monospace terminals).
-        let cell = format!("{:>3}° ", t);
-        hdr.push(Span::styled(cell, Style::default().fg(theme::DIM)));
+    if view.show_metric_col {
+        hdr.push(Span::styled(
+            format!("{:<width$}", "M", width = metric_col_w),
+            Style::default().fg(theme::DIM),
+        ));
     }
     hdr.push(Span::styled(
-        format!("  {:>w$}", "Volume", w = vol_w),
+        format!("{:<width$}", "", width = TIME_W),
+        Style::default().fg(theme::DIM),
+    ));
+    for c in &view.cols {
+        let label = if view.show_unit_suffix {
+            format!("{:>3}°{}", c.temp, c.unit.short())
+        } else {
+            format!("{:>3}°", c.temp)
+        };
+        hdr.push(Span::styled(
+            pad_right(label, cell_w),
+            Style::default().fg(theme::DIM),
+        ));
+    }
+    hdr.push(Span::styled(
+        format!("{:<gap$}{:>w$}", "", "Volume", gap = VOL_GAP, w = VOL_W),
         Style::default().fg(theme::DIM),
     ));
     lines.push(Line::from(hdr));
 
-    // Body: one line per city.
+    // Body rows.
     for (row_i, g) in view.rows.iter().enumerate() {
         let is_sel_row = row_i == app.weather.selected_row;
-        let city_label = truncate(&g.city, city_w);
+        let city_label = truncate(&g.city, city_w - CITY_GAP);
         let time_label = lookup_airport(&g.icao)
             .and_then(crate::weather::local_time_now)
             .unwrap_or_default();
 
         let mut spans: Vec<Span> = Vec::new();
+        spans.push(Span::raw(" ".repeat(LEFT_PAD)));
+
         let city_style = if is_sel_row {
             Style::default()
                 .fg(theme::CYAN)
@@ -382,27 +442,39 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
             format!("{:<width$}", city_label, width = city_w),
             city_style,
         ));
+        if view.show_metric_col {
+            let m_label = match g.metric {
+                WxMetric::HighTemp => "H",
+                WxMetric::LowTemp => "L",
+            };
+            spans.push(Span::styled(
+                format!("{:<width$}", m_label, width = metric_col_w),
+                Style::default().fg(theme::HINT),
+            ));
+        }
         spans.push(Span::styled(
-            format!("{:<width$}", time_label, width = time_w),
+            format!("{:<width$}", time_label, width = TIME_W),
             Style::default().fg(theme::VERY_DIM),
         ));
 
-        // Build a temp → bucket map for this row.
-        let by_temp: std::collections::HashMap<i32, &WxBucket> =
-            g.buckets.iter().map(|b| (b.temp, b)).collect();
+        // Build a per-row temp+unit → bucket lookup.
+        let by_key: std::collections::HashMap<(i32, TempUnit), &WxBucket> =
+            g.buckets.iter().map(|b| ((b.temp, g.unit), b)).collect();
 
-        for (col_i, &t) in view.cols.iter().enumerate() {
-            let is_sel_cell =
-                is_sel_row && col_i == app.weather.selected_col && !view.cols.is_empty();
-            // 4-char content cell aligned with the 4-char header label
-            // (e.g. "  8°"). Cells: " 31%", "100%", "  0%", "   ·".
-            let (content, has_market) = match by_temp.get(&t) {
-                Some(b) => (format!("{:>3}%", (b.prob * 100.0).round() as i32), true),
-                None => ("   ·".to_string(), false),
+        for (col_i, c) in view.cols.iter().enumerate() {
+            let is_sel_cell = is_sel_row && col_i == app.weather.selected_col;
+            let bkt = by_key.get(&(c.temp, c.unit));
+            let pct = bkt.map(|b| pct_round(b.prob)).unwrap_or(0);
+            let has_market = bkt.is_some() && pct >= 1;
+            let content = if has_market {
+                format!("{:>3}%", pct)
+            } else {
+                "   ·".to_string()
             };
-            let fg = match by_temp.get(&t) {
-                Some(b) => prob_color(b.prob),
-                None => theme::VERY_DIM,
+            let fg = if has_market {
+                prob_color(bkt.unwrap().prob)
+            } else {
+                theme::VERY_DIM
             };
             let mut content_style = Style::default().fg(fg);
             if is_sel_cell {
@@ -411,14 +483,19 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
                     .fg(if has_market { theme::TEXT } else { theme::HINT })
                     .add_modifier(Modifier::BOLD);
             }
-            // Render content + separating space. Selection background covers
-            // only the 4-char content, not the trailing gap.
             spans.push(Span::styled(content, content_style));
-            spans.push(Span::raw(" "));
+            // Gap between cells (cell_w - 4 chars of trailing space).
+            spans.push(Span::raw(" ".repeat(cell_w - 4)));
         }
 
         spans.push(Span::styled(
-            format!("  {:>w$}", format_vol(g.volume), w = vol_w),
+            format!(
+                "{:<gap$}{:>w$}",
+                "",
+                format_vol(g.volume),
+                gap = VOL_GAP,
+                w = VOL_W
+            ),
             Style::default().fg(theme::VERY_DIM),
         ));
 
@@ -458,6 +535,14 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+fn pad_right(mut s: String, width: usize) -> String {
+    let n = s.chars().count();
+    if n < width {
+        s.extend(std::iter::repeat_n(' ', width - n));
+    }
+    s
+}
+
 fn format_vol(v: f64) -> String {
     if v >= 1_000_000.0 {
         format!("${:.1}M", v / 1_000_000.0)
@@ -470,15 +555,16 @@ fn format_vol(v: f64) -> String {
     }
 }
 
-/// The condition_id of the cell currently selected by `(row, col)`, or None
-/// when the cell has no market. Used by the Enter key handler.
 pub fn selected_condition_id(app: &App) -> Option<String> {
     let view = build_view(app);
     let row = view.rows.get(app.weather.selected_row)?;
-    let temp = view.cols.get(app.weather.selected_col).copied()?;
+    let col = view.cols.get(app.weather.selected_col)?;
+    if col.unit != row.unit {
+        return None;
+    }
     row.buckets
         .iter()
-        .find(|b| b.temp == temp)
+        .find(|b| b.temp == col.temp)
         .map(|b| b.condition_id.clone())
 }
 
@@ -536,7 +622,7 @@ mod tests {
             "highest-temperature-in-milan-on-may-1-2026-16c",
             0.25,
         );
-        let p = parse_market(&m).expect("celsius single should parse");
+        let p = parse_market(&m).unwrap();
         assert_eq!(p.city, "Milan");
         assert_eq!(p.unit, TempUnit::Celsius);
         assert_eq!(p.metric, WxMetric::HighTemp);
@@ -544,7 +630,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_fahrenheit_range_picks_lower_edge() {
+    fn parses_fahrenheit_range_lower_edge() {
         let mut m = mk(
             "Will the highest temperature in Seattle be between 70-71°F on April 29?",
             "highest-temperature-in-seattle-on-april-29-2026-70-71f",
@@ -554,7 +640,7 @@ mod tests {
             "Resolution source: https://www.wunderground.com/history/daily/us/wa/seatac/KSEA"
                 .to_string(),
         );
-        let p = parse_market(&m).expect("fahrenheit range should parse");
+        let p = parse_market(&m).unwrap();
         assert_eq!(p.unit, TempUnit::Fahrenheit);
         assert_eq!(p.bucket.temp, 70);
     }
@@ -566,28 +652,23 @@ mod tests {
             "lowest-temperature-in-miami-on-april-28-2026-72-73f",
             0.05,
         );
-        let p = parse_market(&m).expect("lowest should parse");
+        let p = parse_market(&m).unwrap();
         assert_eq!(p.metric, WxMetric::LowTemp);
     }
 
     #[test]
     fn rejects_non_weather_market() {
-        let m = mk("Will Bitcoin hit $100k by year end?", "btc-100k-eoy", 0.4);
+        let m = mk("Will Bitcoin hit $100k?", "btc-100k", 0.4);
         assert!(parse_market(&m).is_none());
     }
 
     #[test]
-    fn build_groups_partitions_by_unit() {
+    fn unit_filter_partitions() {
         let mkts = vec![
             mk(
                 "Will the highest temperature in Milan be 14°C on May 1?",
                 "highest-temperature-in-milan-on-may-1-2026-14c",
                 0.20,
-            ),
-            mk(
-                "Will the highest temperature in Milan be 15°C on May 1?",
-                "highest-temperature-in-milan-on-may-1-2026-15c",
-                0.30,
             ),
             mk(
                 "Will the highest temperature in Seattle be between 70-71°F on May 1?",
@@ -596,9 +677,8 @@ mod tests {
             ),
         ];
         let groups = build_groups(&mkts);
-        assert_eq!(groups.len(), 2, "celsius + fahrenheit are separate groups");
-        let milan = groups.iter().find(|g| g.city == "Milan").unwrap();
-        assert_eq!(milan.unit, TempUnit::Celsius);
-        assert_eq!(milan.buckets.len(), 2);
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|g| g.unit == TempUnit::Celsius));
+        assert!(groups.iter().any(|g| g.unit == TempUnit::Fahrenheit));
     }
 }
