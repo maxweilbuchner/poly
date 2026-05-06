@@ -28,6 +28,7 @@ pub enum Tab {
     Balance,
     Analytics,
     Viewer,
+    Weather,
 }
 
 #[derive(Debug, Clone)]
@@ -427,6 +428,46 @@ pub struct App {
     /// Selection index into `viewer_recent` while the input bar is open. `None`
     /// means the user is typing freely; `Some(i)` means an MRU entry is highlighted.
     pub viewer_recent_selected: Option<usize>,
+
+    // Weather tab — forecast grid over weather markets
+    pub weather: WeatherState,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WeatherState {
+    /// Active date in the grid. None = first available date.
+    pub selected_date: Option<chrono::NaiveDate>,
+    /// Active metric (HighTemp / LowTemp).
+    pub selected_metric: WxMetric,
+    /// Selected city row (index into the visible groups for the active date).
+    pub selected_city_idx: usize,
+    /// Selected bucket column for buy/sell drill-down.
+    pub selected_bucket_idx: usize,
+    /// Substring filter on city name.
+    pub city_filter: String,
+    pub city_filter_editing: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WxMetric {
+    #[default]
+    HighTemp,
+    LowTemp,
+}
+
+impl WxMetric {
+    pub fn label(&self) -> &'static str {
+        match self {
+            WxMetric::HighTemp => "High temp",
+            WxMetric::LowTemp => "Low temp",
+        }
+    }
+    pub fn next(&self) -> Self {
+        match self {
+            WxMetric::HighTemp => WxMetric::LowTemp,
+            WxMetric::LowTemp => WxMetric::HighTemp,
+        }
+    }
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -539,6 +580,8 @@ impl App {
             viewer_list_state: ratatui::widgets::ListState::default(),
             viewer_recent: crate::persist::load_viewer_recent(),
             viewer_recent_selected: None,
+
+            weather: WeatherState::default(),
         }
     }
 

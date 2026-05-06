@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- New **Weather** tab (`6`): a forecast grid over Polymarket weather markets. Groups every binary "Will high temp = X°C on date Y?" market by (city, date, metric) and renders the implied distribution as a per-city histogram bar plus an axis-aligned heatmap row, with derived stats (implied mean, P10/P50/P90 bucket) for the selected city. v1 ships °C markets only; °F markets are parsed but excluded from the grid.
+
 ## [0.4.4] - 2026-05-03
 
 ### Performance

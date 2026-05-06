@@ -45,6 +45,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             Tab::Balance => "balance",
             Tab::Analytics => "analytics",
             Tab::Viewer => "portfolio",
+            Tab::Weather => "weather",
         };
         Some(format!(" {} loading {}…  ", spin, what))
     } else if app.markets_loading_more {
@@ -307,6 +308,21 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 ),
             );
             push_hint(&mut s, "q", "menu");
+        }
+        Tab::Weather => {
+            if app.weather.city_filter_editing {
+                push_hint(&mut s, "Esc", "cancel");
+                push_hint(&mut s, "Enter", "confirm");
+            } else {
+                push_hint(&mut s, "←→", "date");
+                push_hint(&mut s, "↑↓", "city");
+                push_hint(&mut s, "Tab", "bucket");
+                push_hint(&mut s, "m", "metric");
+                push_hint(&mut s, "Enter", "open");
+                push_hint(&mut s, "b", "buy");
+                push_hint(&mut s, "/", "filter");
+                push_hint(&mut s, "q", "menu");
+            }
         }
         Tab::Viewer => {
             if app.viewer_address_editing {

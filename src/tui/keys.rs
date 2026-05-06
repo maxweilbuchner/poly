@@ -103,6 +103,10 @@ pub(super) fn handle_key(
             handle_viewer_key(app, key, client, tx);
             false
         }
+        Tab::Weather => {
+            handle_weather_key(app, key, client, tx);
+            false
+        }
     }
 }
 
@@ -132,6 +136,7 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Balance => vec![Screen::MarketList],
         Tab::Analytics => vec![Screen::MarketList],
         Tab::Viewer => vec![Screen::MarketList],
+        Tab::Weather => vec![Screen::MarketList],
     };
 
     match tab {
@@ -175,6 +180,13 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
                 app.viewer_address_editing = true;
             }
         }
+        Tab::Weather => {
+            // Reuses app.markets — load it if empty.
+            if app.markets.is_empty() {
+                app.loading = true;
+                tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
+            }
+        }
     }
 }
 
@@ -215,6 +227,7 @@ fn handle_markets_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -540,6 +553,7 @@ fn handle_detail_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
         _ => {}
     }
 }
@@ -789,6 +803,7 @@ pub fn handle_positions_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }
@@ -1162,6 +1177,7 @@ fn handle_viewer_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => {} // already here
+        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -1272,10 +1288,139 @@ pub fn handle_balance_key(
         KeyCode::Char('3') => {} // already here
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('r') => {
             app.loading = true;
             tasks::spawn_load_balance(client, tx.clone());
+        }
+        KeyCode::Char('q') => {
+            app.menu_index = 0;
+            app.screen_stack.push(Screen::QuitConfirm);
+        }
+        KeyCode::Char('?') => {
+            app.screen_stack.push(Screen::Help);
+        }
+        _ => {}
+    }
+}
+
+// ── Weather screen key handler ────────────────────────────────────────────────
+
+fn handle_weather_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+) {
+    use crate::tui::screens::weather as wx;
+
+    if app.weather.city_filter_editing {
+        match key.code {
+            KeyCode::Esc => {
+                app.weather.city_filter.clear();
+                app.weather.city_filter_editing = false;
+            }
+            KeyCode::Enter => {
+                app.weather.city_filter_editing = false;
+            }
+            KeyCode::Backspace => {
+                app.weather.city_filter.pop();
+            }
+            KeyCode::Char(c) => {
+                app.weather.city_filter.push(c);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    let dates = wx::visible_dates(app);
+    let rows = wx::visible_rows(app);
+
+    match key.code {
+        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
+        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
+        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => {} // already here
+        KeyCode::Tab => {
+            if let Some(g) = rows.get(app.weather.selected_city_idx) {
+                if !g.buckets.is_empty() {
+                    app.weather.selected_bucket_idx =
+                        (app.weather.selected_bucket_idx + 1) % g.buckets.len();
+                }
+            }
+        }
+        KeyCode::BackTab => {
+            if let Some(g) = rows.get(app.weather.selected_city_idx) {
+                if !g.buckets.is_empty() {
+                    let n = g.buckets.len();
+                    app.weather.selected_bucket_idx = (app.weather.selected_bucket_idx + n - 1) % n;
+                }
+            }
+        }
+        KeyCode::Left => {
+            if let Some(cur) = app.weather.selected_date {
+                if let Some(i) = dates.iter().position(|d| *d == cur) {
+                    if i > 0 {
+                        app.weather.selected_date = Some(dates[i - 1]);
+                        app.weather.selected_city_idx = 0;
+                        app.weather.selected_bucket_idx = 0;
+                    }
+                }
+            }
+        }
+        KeyCode::Right => {
+            if let Some(cur) = app.weather.selected_date {
+                if let Some(i) = dates.iter().position(|d| *d == cur) {
+                    if i + 1 < dates.len() {
+                        app.weather.selected_date = Some(dates[i + 1]);
+                        app.weather.selected_city_idx = 0;
+                        app.weather.selected_bucket_idx = 0;
+                    }
+                }
+            }
+        }
+        KeyCode::Up => {
+            if app.weather.selected_city_idx > 0 {
+                app.weather.selected_city_idx -= 1;
+                app.weather.selected_bucket_idx = 0;
+            }
+        }
+        KeyCode::Down => {
+            if app.weather.selected_city_idx + 1 < rows.len() {
+                app.weather.selected_city_idx += 1;
+                app.weather.selected_bucket_idx = 0;
+            }
+        }
+        KeyCode::Char('m') => {
+            app.weather.selected_metric = app.weather.selected_metric.next();
+            app.weather.selected_date = None; // re-anchor on next render
+            app.weather.selected_city_idx = 0;
+            app.weather.selected_bucket_idx = 0;
+        }
+        KeyCode::Char('/') => {
+            app.weather.city_filter_editing = true;
+        }
+        KeyCode::Char('r') => {
+            app.loading = true;
+            tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
+        }
+        KeyCode::Enter => {
+            if let Some(g) = rows.get(app.weather.selected_city_idx) {
+                if let Some(m) = app
+                    .markets
+                    .iter()
+                    .find(|m| m.condition_id == g.representative_condition_id)
+                    .cloned()
+                {
+                    app.selected_market = Some(m);
+                    app.detail_outcome_index = 0;
+                    app.screen_stack.push(Screen::MarketDetail);
+                }
+            }
         }
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -1303,6 +1448,7 @@ fn handle_analytics_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => {} // already here
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('r') => {
             if !app.analytics_loading {
@@ -1629,8 +1775,9 @@ pub(super) fn handle_mouse(
         MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Down(MouseButton::Left) => {
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                 // Tab bar clicked:
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer "
-                //  012345678901234567890123456789012345678901234567890123456789012
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer │ 6 Weather "
+                //  0         1         2         3         4         5         6         7
+                //  0123456789012345678901234567890123456789012345678901234567890123456789012345
                 let c = mouse.column;
                 let new_tab = if (1..=11).contains(&c) {
                     Some(Tab::Markets)
@@ -1642,6 +1789,8 @@ pub(super) fn handle_mouse(
                     Some(Tab::Analytics)
                 } else if (53..=62).contains(&c) {
                     Some(Tab::Viewer)
+                } else if (64..=74).contains(&c) {
+                    Some(Tab::Weather)
                 } else {
                     None
                 };

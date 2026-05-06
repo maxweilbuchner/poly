@@ -62,11 +62,12 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Balance | `3` | Cash, allowance, positions, net worth summary + chart |
 | Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
 | Viewer | `5` | Browse any wallet's portfolio by address |
+| Weather | `6` | Forecast grid over weather markets — implied distribution per city/date |
 
 ### Key Bindings
 
 **Navigation**
-- `1`–`5` switch tabs, `Tab` cycles tabs/panels
+- `1`–`6` switch tabs, `Tab` cycles tabs/panels
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
@@ -103,6 +104,11 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `/` enter address, `Enter` submit, `Esc` cancel
 - `↑↓` / `jk` navigate positions, `Enter` open market detail
 - `r` refresh
+
+**Weather**
+- `←→` cycle date, `↑↓` move city row, `Tab`/`Shift+Tab` move bucket cursor
+- `m` toggle highest/lowest temp, `/` filter by city
+- `Enter` open the highlighted market, `r` refresh
 
 ## CLI Commands
 

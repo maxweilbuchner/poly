@@ -8,7 +8,7 @@ use ratatui::{
 
 use super::{
     root_menu_items,
-    screens::{analytics, balance, detail, markets, order, positions, setup, viewer},
+    screens::{analytics, balance, detail, markets, order, positions, setup, viewer, weather},
     theme,
     widgets::{status_bar, tab_bar},
     App, Screen, Tab,
@@ -50,6 +50,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Tab::Balance => balance::render(f, content, app),
             Tab::Analytics => analytics::render(f, content, app),
             Tab::Viewer => viewer::render(f, content, app),
+            Tab::Weather => weather::render(f, content, app),
         },
     }
 
