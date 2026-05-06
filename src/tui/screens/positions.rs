@@ -50,7 +50,6 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let total_unreal: f64 = app.positions.iter().map(|p| p.unrealized_pnl).sum();
-    let total_real: f64 = app.positions.iter().map(|p| p.realized_pnl).sum();
     let cost_basis: f64 = app.positions.iter().map(|p| p.size * p.avg_price).sum();
     let portfolio_value: f64 = app.positions.iter().map(|p| p.size * p.current_price).sum();
     let return_pct = if cost_basis > 0.0 {
@@ -102,15 +101,6 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         pnl_color(total_unreal),
         true,
     ));
-
-    if total_real != 0.0 {
-        labels.push(("Realized", theme::DIM));
-        values.push((
-            format!("{}${:.4}", sign(total_real), total_real.abs()),
-            pnl_color(total_real),
-            true,
-        ));
-    }
 
     labels.push(("Unrealized Return", theme::DIM));
     values.push((
