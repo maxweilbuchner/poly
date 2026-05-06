@@ -1315,28 +1315,7 @@ fn handle_weather_key(
 ) {
     use crate::tui::screens::weather as wx;
 
-    if app.weather.city_filter_editing {
-        match key.code {
-            KeyCode::Esc => {
-                app.weather.city_filter.clear();
-                app.weather.city_filter_editing = false;
-            }
-            KeyCode::Enter => {
-                app.weather.city_filter_editing = false;
-            }
-            KeyCode::Backspace => {
-                app.weather.city_filter.pop();
-            }
-            KeyCode::Char(c) => {
-                app.weather.city_filter.push(c);
-            }
-            _ => {}
-        }
-        return;
-    }
-
-    let dates = wx::visible_dates(app);
-    let rows = wx::visible_rows(app);
+    let view = wx::build_view(app);
 
     match key.code {
         KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
@@ -1345,77 +1324,61 @@ fn handle_weather_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => {} // already here
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Tab => {
-            if let Some(g) = rows.get(app.weather.selected_city_idx) {
-                if !g.buckets.is_empty() {
-                    app.weather.selected_bucket_idx =
-                        (app.weather.selected_bucket_idx + 1) % g.buckets.len();
-                }
+        KeyCode::Char('d') => {
+            if !view.dates.is_empty() {
+                app.weather.selected_date_idx =
+                    (app.weather.selected_date_idx + 1) % view.dates.len();
+                app.weather.selected_row = 0;
+                app.weather.selected_col = 0;
             }
         }
-        KeyCode::BackTab => {
-            if let Some(g) = rows.get(app.weather.selected_city_idx) {
-                if !g.buckets.is_empty() {
-                    let n = g.buckets.len();
-                    app.weather.selected_bucket_idx = (app.weather.selected_bucket_idx + n - 1) % n;
-                }
-            }
-        }
-        KeyCode::Left => {
-            if let Some(cur) = app.weather.selected_date {
-                if let Some(i) = dates.iter().position(|d| *d == cur) {
-                    if i > 0 {
-                        app.weather.selected_date = Some(dates[i - 1]);
-                        app.weather.selected_city_idx = 0;
-                        app.weather.selected_bucket_idx = 0;
-                    }
-                }
-            }
-        }
-        KeyCode::Right => {
-            if let Some(cur) = app.weather.selected_date {
-                if let Some(i) = dates.iter().position(|d| *d == cur) {
-                    if i + 1 < dates.len() {
-                        app.weather.selected_date = Some(dates[i + 1]);
-                        app.weather.selected_city_idx = 0;
-                        app.weather.selected_bucket_idx = 0;
-                    }
-                }
-            }
-        }
-        KeyCode::Up => {
-            if app.weather.selected_city_idx > 0 {
-                app.weather.selected_city_idx -= 1;
-                app.weather.selected_bucket_idx = 0;
-            }
-        }
-        KeyCode::Down => {
-            if app.weather.selected_city_idx + 1 < rows.len() {
-                app.weather.selected_city_idx += 1;
-                app.weather.selected_bucket_idx = 0;
+        KeyCode::Char('D') => {
+            if !view.dates.is_empty() {
+                let n = view.dates.len();
+                app.weather.selected_date_idx = (app.weather.selected_date_idx + n - 1) % n;
+                app.weather.selected_row = 0;
+                app.weather.selected_col = 0;
             }
         }
         KeyCode::Char('m') => {
-            app.weather.selected_metric = app.weather.selected_metric.next();
-            app.weather.selected_date = None; // re-anchor on next render
-            app.weather.selected_city_idx = 0;
-            app.weather.selected_bucket_idx = 0;
+            app.weather.selected_metric = app.weather.selected_metric.toggle();
+            app.weather.selected_date_idx = 0;
+            app.weather.selected_row = 0;
+            app.weather.selected_col = 0;
         }
-        KeyCode::Char('/') => {
-            app.weather.city_filter_editing = true;
+        KeyCode::Char('t') => {
+            app.weather.selected_unit = app.weather.selected_unit.toggle();
+            app.weather.selected_date_idx = 0;
+            app.weather.selected_row = 0;
+            app.weather.selected_col = 0;
+        }
+        KeyCode::Up => {
+            if app.weather.selected_row > 0 {
+                app.weather.selected_row -= 1;
+            }
+        }
+        KeyCode::Down => {
+            if app.weather.selected_row + 1 < view.rows.len() {
+                app.weather.selected_row += 1;
+            }
+        }
+        KeyCode::Left => {
+            if app.weather.selected_col > 0 {
+                app.weather.selected_col -= 1;
+            }
+        }
+        KeyCode::Right => {
+            if app.weather.selected_col + 1 < view.cols.len() {
+                app.weather.selected_col += 1;
+            }
         }
         KeyCode::Char('r') => {
             app.loading = true;
             tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
         }
         KeyCode::Enter => {
-            if let Some(g) = rows.get(app.weather.selected_city_idx) {
-                if let Some(m) = app
-                    .markets
-                    .iter()
-                    .find(|m| m.condition_id == g.representative_condition_id)
-                    .cloned()
-                {
+            if let Some(cid) = wx::selected_condition_id(app) {
+                if let Some(m) = app.markets.iter().find(|m| m.condition_id == cid).cloned() {
                     app.selected_market = Some(m);
                     app.detail_outcome_index = 0;
                     app.screen_stack.push(Screen::MarketDetail);

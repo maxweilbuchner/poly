@@ -435,17 +435,16 @@ pub struct App {
 
 #[derive(Debug, Clone, Default)]
 pub struct WeatherState {
-    /// Active date in the grid. None = first available date.
-    pub selected_date: Option<chrono::NaiveDate>,
+    /// Index into the visible-dates list. Anchored to first available date if stale.
+    pub selected_date_idx: usize,
     /// Active metric (HighTemp / LowTemp).
     pub selected_metric: WxMetric,
-    /// Selected city row (index into the visible groups for the active date).
-    pub selected_city_idx: usize,
-    /// Selected bucket column for buy/sell drill-down.
-    pub selected_bucket_idx: usize,
-    /// Substring filter on city name.
-    pub city_filter: String,
-    pub city_filter_editing: bool,
+    /// Active unit — toggle between °C (metric) and °F (imperial) markets.
+    pub selected_unit: TempUnit,
+    /// Selected city row in the forecast grid.
+    pub selected_row: usize,
+    /// Selected temperature column in the visible-columns list.
+    pub selected_col: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -458,14 +457,36 @@ pub enum WxMetric {
 impl WxMetric {
     pub fn label(&self) -> &'static str {
         match self {
-            WxMetric::HighTemp => "High temp",
-            WxMetric::LowTemp => "Low temp",
+            WxMetric::HighTemp => "high",
+            WxMetric::LowTemp => "low",
         }
     }
-    pub fn next(&self) -> Self {
+    pub fn toggle(&self) -> Self {
         match self {
             WxMetric::HighTemp => WxMetric::LowTemp,
             WxMetric::LowTemp => WxMetric::HighTemp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TempUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
+}
+
+impl TempUnit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            TempUnit::Celsius => "°C",
+            TempUnit::Fahrenheit => "°F",
+        }
+    }
+    pub fn toggle(&self) -> Self {
+        match self {
+            TempUnit::Celsius => TempUnit::Fahrenheit,
+            TempUnit::Fahrenheit => TempUnit::Celsius,
         }
     }
 }

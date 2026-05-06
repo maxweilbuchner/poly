@@ -310,19 +310,13 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "q", "menu");
         }
         Tab::Weather => {
-            if app.weather.city_filter_editing {
-                push_hint(&mut s, "Esc", "cancel");
-                push_hint(&mut s, "Enter", "confirm");
-            } else {
-                push_hint(&mut s, "←→", "date");
-                push_hint(&mut s, "↑↓", "city");
-                push_hint(&mut s, "Tab", "bucket");
-                push_hint(&mut s, "m", "metric");
-                push_hint(&mut s, "Enter", "open");
-                push_hint(&mut s, "b", "buy");
-                push_hint(&mut s, "/", "filter");
-                push_hint(&mut s, "q", "menu");
-            }
+            push_hint(&mut s, "d", "date");
+            push_hint(&mut s, "m", "high/low");
+            push_hint(&mut s, "t", "°C/°F");
+            push_hint(&mut s, "←→↑↓", "select");
+            push_hint(&mut s, "Enter", "open");
+            push_hint(&mut s, "r", "refresh");
+            push_hint(&mut s, "q", "menu");
         }
         Tab::Viewer => {
             if app.viewer_address_editing {
