@@ -278,6 +278,11 @@ struct GammaClosedMarket {
     slug: String,
     #[serde(rename = "endDate", default)]
     end_date: Option<String>,
+    /// Resolution-rule prose — used to recover the airport ICAO for weather
+    /// markets so we can override Polymarket's noon-UTC placeholder `end_date`
+    /// with the actual local end-of-day expiry.
+    #[serde(default)]
+    description: Option<String>,
     /// JSON-encoded outcome names, e.g. `"[\"Yes\", \"No\"]"`.
     #[serde(default)]
     outcomes: Option<String>,
@@ -613,11 +618,17 @@ impl PolyClient {
                     m.slug
                 };
                 let clob_token_id = parse_yes_token_id(m.clob_token_ids.as_deref());
+                let end_date = crate::weather::weather_end_date_override(
+                    &m.question,
+                    &slug,
+                    m.description.as_deref(),
+                )
+                .or(m.end_date);
                 Some(MarketResolution {
                     condition_id: m.condition_id,
                     question: m.question,
                     slug,
-                    end_date: m.end_date,
+                    end_date,
                     resolution,
                     last_trade_price: m.last_trade_price,
                     clob_token_id,
@@ -657,11 +668,14 @@ impl PolyClient {
             m.slug
         };
         let clob_token_id = parse_yes_token_id(m.clob_token_ids.as_deref());
+        let end_date =
+            crate::weather::weather_end_date_override(&m.question, &slug, m.description.as_deref())
+                .or(m.end_date);
         Ok(Some(MarketResolution {
             condition_id: m.condition_id,
             question: m.question,
             slug,
-            end_date: m.end_date,
+            end_date,
             resolution,
             last_trade_price: m.last_trade_price,
             clob_token_id,
@@ -1712,6 +1726,12 @@ impl PolyClient {
         };
         let group_slug = gm.group_slug.clone();
 
+        let end_date = crate::weather::weather_end_date_override(
+            &gm.question,
+            &slug,
+            gm.description.as_deref(),
+        )
+        .or(gm.end_date);
         Some(Market {
             condition_id: gm.condition_id,
             question: gm.question,
@@ -1719,7 +1739,7 @@ impl PolyClient {
             slug,
             group_slug,
             status,
-            end_date: gm.end_date,
+            end_date,
             volume,
             liquidity,
             outcomes,

@@ -107,6 +107,45 @@ pub fn resolution_date(market: &Market) -> Option<NaiveDate> {
         .map(|dt| dt.date_naive())
 }
 
+/// Compute the *true* expiry of a weather market — the end of the local
+/// calendar day at the resolving airport, expressed as an RFC3339 UTC string.
+///
+/// Polymarket sets `end_date` to a static noon-UTC placeholder of the question's
+/// calendar date, regardless of city. The actual resolution rule (per the
+/// market description) is "highest/lowest temperature recorded for all times on
+/// this day at the [airport]" — i.e. the entire local calendar day. That can
+/// be 19h later than the placeholder for US-West markets, or 3h later for East
+/// Asia. We override `end_date` to the truthful value so countdowns, sort, and
+/// DB snapshots all use the right time.
+///
+/// Returns `None` for non-weather markets, or weather markets whose airport /
+/// date can't be parsed — callers should fall back to the original `end_date`.
+pub fn weather_end_date_override(
+    question: &str,
+    slug: &str,
+    description: Option<&str>,
+) -> Option<String> {
+    let lower = question.to_lowercase();
+    if !(lower.contains("highest temperature in ") || lower.contains("lowest temperature in ")) {
+        return None;
+    }
+    let date = date_from_slug(slug)?;
+    let (_country, icao) = description.and_then(country_icao_from_desc)?;
+    let ap = crate::weather::lookup_airport(&icao)?;
+    let tz: chrono_tz::Tz = ap.tz.parse().ok()?;
+    // Local end-of-day = next-day 00:00 in airport tz.
+    let next_day = date.succ_opt()?;
+    let local_midnight = next_day.and_hms_opt(0, 0, 0)?;
+    use chrono::TimeZone;
+    let local_dt = match tz.from_local_datetime(&local_midnight) {
+        chrono::offset::LocalResult::Single(dt) => dt,
+        chrono::offset::LocalResult::Ambiguous(a, _) => a,
+        chrono::offset::LocalResult::None => return None,
+    };
+    let utc_dt = local_dt.with_timezone(&chrono::Utc);
+    Some(utc_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
 fn date_from_slug(slug: &str) -> Option<NaiveDate> {
     let key = "-on-";
     let idx = slug.find(key)?;
@@ -175,6 +214,37 @@ mod tests {
             tags: vec![],
             neg_risk: false,
         }
+    }
+
+    #[test]
+    fn weather_end_date_override_milan_celsius() {
+        // Milan tz Europe/Rome — UTC+2 in May (DST). Local end-of-day for May 1
+        // = May 2 00:00 local = May 1 22:00 UTC.
+        let got = weather_end_date_override(
+            "Will the highest temperature in Milan be 16°C on May 1?",
+            "highest-temperature-in-milan-on-may-1-2026-16c",
+            Some("Resolution source: https://www.wunderground.com/history/daily/it/milan/LIMC."),
+        );
+        assert_eq!(got.as_deref(), Some("2026-05-01T22:00:00Z"));
+    }
+
+    #[test]
+    fn weather_end_date_override_seattle_fahrenheit() {
+        // Seattle tz America/Los_Angeles — UTC-7 in April (PDT). Local end-of-day
+        // for April 29 = April 30 00:00 local = April 30 07:00 UTC.
+        let got = weather_end_date_override(
+            "Will the highest temperature in Seattle be between 70-71°F on April 29?",
+            "highest-temperature-in-seattle-on-april-29-2026-70-71f",
+            Some(
+                "Resolution source: https://www.wunderground.com/history/daily/us/wa/seatac/KSEA.",
+            ),
+        );
+        assert_eq!(got.as_deref(), Some("2026-04-30T07:00:00Z"));
+    }
+
+    #[test]
+    fn weather_end_date_override_returns_none_for_non_weather() {
+        assert!(weather_end_date_override("Will Bitcoin hit $100k?", "btc-100k", None).is_none());
     }
 
     #[test]

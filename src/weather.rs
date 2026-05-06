@@ -6,7 +6,7 @@ pub use airports::lookup as lookup_airport;
 pub use airports::Airport;
 #[allow(unused_imports)]
 pub use location::WeatherLocation;
-pub use location::{resolution_date, weather_location};
+pub use location::{resolution_date, weather_end_date_override, weather_location};
 
 /// Format the *current* local civil time at an airport in `h:mm am/pm` form.
 /// Returns `None` if the airport's tz string isn't a valid IANA name (which

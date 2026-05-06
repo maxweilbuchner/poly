@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Weather markets now report their *true* expiry — the end of the local calendar day at the resolving airport — instead of Polymarket's static noon-UTC placeholder. The placeholder was up to 19h off for US-West markets (early-morning UTC for a market that can't resolve until next-day local midnight). The override applies at market construction so countdowns, end-date sort, and DB snapshot rows all use the corrected time.
+
 ### Added
 - New **Weather** tab (`5`): a forecast matrix over Polymarket weather markets. Rows = cities (sorted by local time-of-day, with current local time displayed); columns = integer temperatures; cells = implied probability. Cycle dates with `d`/`D`, toggle high vs low temperature markets with `m`, toggle °C vs °F markets with `t`, navigate cells with arrow keys, and press Enter on any cell to drill into that market.
 
