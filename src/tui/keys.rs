@@ -226,8 +226,8 @@ fn handle_markets_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -552,8 +552,8 @@ fn handle_detail_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         _ => {}
     }
 }
@@ -802,8 +802,8 @@ pub fn handle_positions_key(
         KeyCode::Char('2') => {} // already here
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }
@@ -1176,8 +1176,8 @@ fn handle_viewer_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => {} // already here
-        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => {} // already here
         KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -1287,8 +1287,8 @@ pub fn handle_balance_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => {} // already here
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('r') => {
             app.loading = true;
@@ -1343,8 +1343,8 @@ fn handle_weather_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => {} // already here
+        KeyCode::Char('5') => {} // already here
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Tab => {
             if let Some(g) = rows.get(app.weather.selected_city_idx) {
                 if !g.buckets.is_empty() {
@@ -1447,8 +1447,8 @@ fn handle_analytics_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => {} // already here
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('r') => {
             if !app.analytics_loading {
@@ -1775,7 +1775,7 @@ pub(super) fn handle_mouse(
         MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Down(MouseButton::Left) => {
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                 // Tab bar clicked:
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer │ 6 Weather "
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Weather │ 6 Viewer "
                 //  0         1         2         3         4         5         6         7
                 //  0123456789012345678901234567890123456789012345678901234567890123456789012345
                 let c = mouse.column;
@@ -1787,10 +1787,10 @@ pub(super) fn handle_mouse(
                     Some(Tab::Balance)
                 } else if (39..=51).contains(&c) {
                     Some(Tab::Analytics)
-                } else if (53..=62).contains(&c) {
-                    Some(Tab::Viewer)
-                } else if (64..=74).contains(&c) {
+                } else if (53..=63).contains(&c) {
                     Some(Tab::Weather)
+                } else if (65..=74).contains(&c) {
+                    Some(Tab::Viewer)
                 } else {
                     None
                 };

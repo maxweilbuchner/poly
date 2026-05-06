@@ -61,8 +61,8 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Positions | `2` | View open positions and orders, close/cancel/redeem |
 | Balance | `3` | Cash, allowance, positions, net worth summary + chart |
 | Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
-| Viewer | `5` | Browse any wallet's portfolio by address |
-| Weather | `6` | Forecast grid over weather markets — implied distribution per city/date |
+| Weather | `5` | Forecast grid over weather markets — implied distribution per city/date |
+| Viewer | `6` | Browse any wallet's portfolio by address |
 
 ### Key Bindings
 
