@@ -325,8 +325,8 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
         return;
     }
 
-    // Column widths.
-    let unit = app.weather.selected_unit;
+    // Each temp column renders 4 chars of content ("  8°", " 31%", "100%",
+    // "   ·") followed by a 1-char gap, so headers and data line up vertically.
     let city_w = view
         .rows
         .iter()
@@ -334,29 +334,27 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
         .max()
         .unwrap_or(8)
         .clamp(6, 18);
-    let time_w = 8; // " 12:34pm"
-    let cell_w = 5; // " 80% " or " ·   "
-    let vol_w = 8; //  "  $9k  "
-    let unit_label = unit.label();
+    let time_w = 9; // "12:34 am " — chrono format is `h:mm am/pm` (≤8 chars) + sep
+    let vol_w = 8;
 
     let mut lines: Vec<Line> = Vec::new();
 
-    // Header row: "Location  hh:mmxm  TT  TT ...  Volume"
-    let mut hdr: Vec<Span> = Vec::new();
-    hdr.push(Span::styled(
-        format!(
-            "{:<city_w$}{:<time_w$}",
-            "Location",
-            "",
-            city_w = city_w,
-            time_w = time_w
+    // Header row: "Location  hh:mm xm  T°  T° ...  Volume"
+    let mut hdr: Vec<Span> = vec![
+        Span::styled(
+            format!("{:<width$}", "Location", width = city_w),
+            Style::default().fg(theme::DIM),
         ),
-        Style::default().fg(theme::DIM),
-    ));
+        Span::styled(
+            format!("{:<width$}", "", width = time_w),
+            Style::default().fg(theme::DIM),
+        ),
+    ];
     for &t in &view.cols {
-        let label = format!("{:>3}{}", t, if cell_w >= 5 { " " } else { "" });
-        let label = pad_to(label, cell_w);
-        hdr.push(Span::styled(label, Style::default().fg(theme::DIM)));
+        // 3-char temperature, then ° char, then trailing space → 5 chars total
+        // (the ° glyph is 1 column wide in monospace terminals).
+        let cell = format!("{:>3}° ", t);
+        hdr.push(Span::styled(cell, Style::default().fg(theme::DIM)));
     }
     hdr.push(Span::styled(
         format!("  {:>w$}", "Volume", w = vol_w),
@@ -396,23 +394,27 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
         for (col_i, &t) in view.cols.iter().enumerate() {
             let is_sel_cell =
                 is_sel_row && col_i == app.weather.selected_col && !view.cols.is_empty();
-            let raw = match by_temp.get(&t) {
-                Some(b) => format!("{:>3.0}%", b.prob * 100.0),
-                None => "  · ".to_string(),
+            // 4-char content cell aligned with the 4-char header label
+            // (e.g. "  8°"). Cells: " 31%", "100%", "  0%", "   ·".
+            let (content, has_market) = match by_temp.get(&t) {
+                Some(b) => (format!("{:>3}%", (b.prob * 100.0).round() as i32), true),
+                None => ("   ·".to_string(), false),
             };
-            let label = pad_to(format!(" {} ", raw), cell_w);
             let fg = match by_temp.get(&t) {
                 Some(b) => prob_color(b.prob),
                 None => theme::VERY_DIM,
             };
-            let mut style = Style::default().fg(fg);
+            let mut content_style = Style::default().fg(fg);
             if is_sel_cell {
-                style = style
+                content_style = Style::default()
                     .bg(theme::BORDER_ACTIVE)
-                    .fg(theme::TEXT)
+                    .fg(if has_market { theme::TEXT } else { theme::HINT })
                     .add_modifier(Modifier::BOLD);
             }
-            spans.push(Span::styled(label, style));
+            // Render content + separating space. Selection background covers
+            // only the 4-char content, not the trailing gap.
+            spans.push(Span::styled(content, content_style));
+            spans.push(Span::raw(" "));
         }
 
         spans.push(Span::styled(
@@ -422,16 +424,6 @@ fn render_grid(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
 
         lines.push(Line::from(spans));
     }
-
-    // Footer hint with the unit so the column numbers stay unambiguous.
-    let footer = format!(
-        "  values: {} (rows sorted by local time-of-day)",
-        unit_label
-    );
-    lines.push(Line::from(Span::styled(
-        footer,
-        Style::default().fg(theme::HINT),
-    )));
 
     f.render_widget(
         Paragraph::new(lines).style(Style::default().bg(theme::PANEL_BG)),
@@ -464,14 +456,6 @@ fn truncate(s: &str, max: usize) -> String {
         out.push('…');
         out
     }
-}
-
-fn pad_to(mut s: String, width: usize) -> String {
-    let n = s.chars().count();
-    if n < width {
-        s.extend(std::iter::repeat_n(' ', width - n));
-    }
-    s
 }
 
 fn format_vol(v: f64) -> String {
