@@ -258,6 +258,11 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .max()
         .unwrap_or(0)
         .min(LOC_CAP);
+    let max_loc = if max_loc > 0 {
+        max_loc.max("Location".len())
+    } else {
+        0
+    };
 
     // ── Responsive layout ────────────────────────────────────────────────────
     // Row left side: highlight "▸ "(2) + gutter "★●"(2) + " "(1) + q_width
@@ -319,7 +324,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     if show_loc {
         header_spans.push(Span::raw("  "));
         header_spans.push(Span::styled(
-            pad_right("Loc".to_string(), max_loc),
+            pad_right("Location".to_string(), max_loc),
             Style::default().fg(theme::DIM),
         ));
     }
