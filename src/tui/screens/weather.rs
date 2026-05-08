@@ -193,6 +193,7 @@ pub fn build_view(app: &App) -> GridView {
     let mut rows: Vec<WxGroup> = groups
         .into_iter()
         .filter(|g| mf.matches(g.metric) && uf.matches(g.unit) && Some(g.date) == active_date)
+        .filter(|g| g.buckets.iter().any(|b| pct_round(b.prob) >= 1))
         .collect();
     rows.sort_by(|a, b| {
         utc_offset_minutes(&a.icao)
@@ -327,6 +328,16 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, view: &GridView) {
             };
             spans.push(Span::styled(label, style));
         }
+    }
+
+    if let Some(t) = app.markets_refreshed_at {
+        let secs = t.elapsed().as_secs();
+        let stale = secs >= app.refresh_interval_secs * 3;
+        let color = if stale { theme::RED } else { theme::VERY_DIM };
+        spans.push(Span::styled(
+            format!("    updated {}s ago", secs),
+            Style::default().fg(color),
+        ));
     }
 
     let block = Block::bordered()

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Weather tab data is now live: `app.markets` auto-refreshes on Tick (every `refresh_interval_secs * 2`, default 60s) so prices no longer go stale across long-lived sessions; entering the Weather tab also forces a refresh when the cache is older than 30s. Empty rows whose every bucket rounded to <1% (Mexico City, Wellington, …) are now hidden — those cities have markets but every Yes-price is long-tail, leaving the row visually blank. Header gained an `updated Ns ago` chip that turns red when staleness exceeds 3× the refresh interval.
 - Weather markets now report their *true* expiry — the end of the local calendar day at the resolving airport — instead of Polymarket's static noon-UTC placeholder. The placeholder was up to 19h off for US-West markets (early-morning UTC for a market that can't resolve until next-day local midnight). The override applies at market construction so countdowns, end-date sort, and DB snapshot rows all use the corrected time.
 
 ### Added

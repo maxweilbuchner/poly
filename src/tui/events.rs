@@ -66,6 +66,24 @@ pub(super) fn handle_event(
                 app.balance_refreshed_at = Some(Instant::now());
             }
 
+            // Auto-refresh `app.markets` on a slow timer so prices don't go
+            // stale across long-lived sessions. Skipped while a load is already
+            // in-flight or while a modal screen is up.
+            let markets_stale = app
+                .markets_refreshed_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(app.refresh_interval_secs * 2));
+            if markets_stale
+                && !app.loading
+                && !app.markets_loading_more
+                && !matches!(
+                    app.current_screen(),
+                    Some(Screen::QuitConfirm) | Some(Screen::Help) | Some(Screen::OrderEntry)
+                )
+            {
+                app.loading = true;
+                tasks::spawn_load_markets(Arc::clone(&client), tx.clone(), app.max_markets);
+            }
+
             // Hourly market snapshot.
             // First run: ~30 s after startup (if never run before in any session).
             // Subsequent runs: 1 h after the last completed snapshot (wall-clock).
@@ -120,6 +138,9 @@ pub(super) fn handle_event(
             app.loading = false;
             app.markets_loading_more = !is_final;
             app.last_error = None;
+            if is_final {
+                app.markets_refreshed_at = Some(Instant::now());
+            }
             if app.market_list_state.selected().is_none() && !app.markets.is_empty() {
                 app.market_list_state.select(Some(0));
             }
@@ -137,6 +158,7 @@ pub(super) fn handle_event(
             if is_final {
                 app.rebuild_filter();
                 app.markets_loading_more = false;
+                app.markets_refreshed_at = Some(Instant::now());
             }
         }
 

@@ -181,8 +181,12 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
             }
         }
         Tab::Weather => {
-            // Reuses app.markets — load it if empty.
-            if app.markets.is_empty() {
+            // Reuses app.markets — load it if empty, or refresh if older than
+            // 30 s so the forecast grid feels live on every tab entry.
+            let stale = app
+                .markets_refreshed_at
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30));
+            if app.markets.is_empty() || (stale && !app.loading && !app.markets_loading_more) {
                 app.loading = true;
                 tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
             }

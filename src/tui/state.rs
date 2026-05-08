@@ -374,6 +374,9 @@ pub struct App {
     // When balance data last arrived — used for Balance tab 2s auto-refresh
     pub balance_refreshed_at: Option<Instant>,
 
+    // When the last full markets page arrived — used for Tick auto-refresh + Weather header freshness
+    pub markets_refreshed_at: Option<Instant>,
+
     // Runtime config (from ~/.config/poly/config.toml [tui] section)
     pub refresh_interval_secs: u64,
     pub max_markets: usize,
@@ -611,6 +614,7 @@ impl App {
             tick: 0,
             positions_refreshed_at: None,
             balance_refreshed_at: None,
+            markets_refreshed_at: None,
             refresh_interval_secs: 30,
             max_markets: MAX_MARKETS,
 
