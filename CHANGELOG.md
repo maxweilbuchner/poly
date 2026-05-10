@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- New `poly prune` command: deletes pre-resolution snapshot history for resolved markets that already have a stored `calibration_price` (analytics no longer reads them). Defaults to keeping the last 30 days as a safety buffer; tune with `--keep-days`. Reports rows deleted and markets affected.
+- New `poly compact` command: drops the redundant `idx_snap_cid` index (subsumed by `idx_snap_cid_out`) and runs `VACUUM` to rewrite the database file at minimum size. Reports byte savings. Run after `poly prune` to actually reclaim disk space.
+
 ## [0.4.5] - 2026-05-08
 
 ### Changed

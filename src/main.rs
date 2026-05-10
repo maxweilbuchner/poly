@@ -266,6 +266,25 @@ enum Command {
     #[command(display_order = 23)]
     Migrate,
 
+    /// Reclaim disk space: drop redundant index and VACUUM the database.
+    ///
+    /// Run after `poly prune` for maximum savings — VACUUM rewrites the file
+    /// at minimum size and needs roughly equal free disk space while it runs.
+    #[command(display_order = 23)]
+    Compact,
+
+    /// Delete pre-resolution snapshot history for already-calibrated markets.
+    ///
+    /// Once a resolved market has a stored calibration price, its older
+    /// snapshots are no longer used by analytics. This deletes them — keeping
+    /// the most recent `--keep-days` as a safety buffer.
+    #[command(display_order = 23)]
+    Prune {
+        /// Keep snapshots from the last N days even for calibrated markets.
+        #[arg(long, default_value_t = 30)]
+        keep_days: u64,
+    },
+
     /// Interactive setup wizard — configure credentials for trading
     ///
     /// Walks you through setting up your private key, CLOB API credentials,
@@ -410,6 +429,8 @@ async fn main() {
         Command::Export { what, output } => cmd_export(&client, &what, output.as_deref()).await,
         Command::DeriveKeys => cmd_derive_keys(&client).await,
         Command::Migrate => cmd_migrate().await,
+        Command::Compact => cmd_compact().await,
+        Command::Prune { keep_days } => cmd_prune(keep_days).await,
         Command::Doctor => cmd_doctor(&client).await,
         Command::Setup | Command::Completions { .. } => unreachable!(),
     };
@@ -1020,6 +1041,53 @@ async fn cmd_migrate() -> client::Result<()> {
         );
     }
 
+    Ok(())
+}
+
+async fn cmd_prune(keep_days: u64) -> client::Result<()> {
+    let db_path = persist::db_path();
+    println!("Database: {}", db_path.display());
+    println!("Pruning resolved+calibrated snapshots older than {keep_days} days…");
+
+    let stats = tokio::task::spawn_blocking(move || -> client::Result<db::PruneStats> {
+        let mut conn = db::open(&db_path).map_err(AppError::other)?;
+        db::prune_resolved_snapshots(&mut conn, keep_days).map_err(AppError::other)
+    })
+    .await
+    .map_err(AppError::other)??;
+
+    println!(
+        "Deleted {} snapshot rows across {} markets.",
+        stats.rows_deleted, stats.markets_pruned
+    );
+    if stats.rows_deleted > 0 {
+        println!("Run `poly compact` to reclaim disk space.");
+    }
+    Ok(())
+}
+
+async fn cmd_compact() -> client::Result<()> {
+    let db_path = persist::db_path();
+    println!("Database: {}", db_path.display());
+    println!("Compacting (drop redundant index + VACUUM)… this may take a while.");
+
+    let stats = tokio::task::spawn_blocking(move || -> client::Result<db::CompactStats> {
+        let conn = db::open(&db_path).map_err(AppError::other)?;
+        db::compact_database(&conn, &db_path).map_err(AppError::other)
+    })
+    .await
+    .map_err(AppError::other)??;
+
+    let mb = |b: u64| (b as f64) / 1_048_576.0;
+    println!(
+        "Size: {:.1} MB → {:.1} MB ({:+.1} MB)",
+        mb(stats.bytes_before),
+        mb(stats.bytes_after),
+        mb(stats.bytes_after) - mb(stats.bytes_before),
+    );
+    if stats.dropped_redundant_index {
+        println!("Dropped redundant index `idx_snap_cid`.");
+    }
     Ok(())
 }
 

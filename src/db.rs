@@ -728,6 +728,102 @@ pub fn query_net_worth_history(conn: &Connection) -> rusqlite::Result<Vec<(f64, 
     Ok(rows)
 }
 
+// ── Maintenance: prune + compact ──────────────────────────────────────────────
+
+/// Stats returned by [`prune_resolved_snapshots`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PruneStats {
+    /// Snapshots rows deleted.
+    pub rows_deleted: i64,
+    /// Distinct condition_ids whose history was pruned.
+    pub markets_pruned: i64,
+}
+
+/// Delete pre-resolution snapshot history for resolved markets that already
+/// have a stored `calibration_price`.
+///
+/// Only deletes snapshots older than `keep_days` to leave a recent buffer for
+/// debugging or re-running calibration at a different horizon. Markets without
+/// a stored calibration price are never touched (the snapshot fallback may
+/// still be the only source of the calibration data point).
+///
+/// Idempotent — running again with the same `keep_days` deletes nothing new.
+pub fn prune_resolved_snapshots(
+    conn: &mut Connection,
+    keep_days: u64,
+) -> rusqlite::Result<PruneStats> {
+    let cutoff_modifier = format!("-{} days", keep_days);
+    let tx = conn.transaction()?;
+    // Count distinct cids that will lose rows (for the report).
+    let markets_pruned: i64 = tx
+        .query_row(
+            "SELECT COUNT(DISTINCT s.condition_id)
+             FROM snapshots s
+             JOIN resolutions r ON r.condition_id = s.condition_id
+             WHERE r.calibration_price IS NOT NULL
+               AND s.snapshot_at < datetime('now', ?1)",
+            params![cutoff_modifier],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let rows_deleted = tx.execute(
+        "DELETE FROM snapshots
+         WHERE condition_id IN (
+             SELECT condition_id FROM resolutions WHERE calibration_price IS NOT NULL
+         )
+         AND snapshot_at < datetime('now', ?1)",
+        params![cutoff_modifier],
+    )? as i64;
+    tx.commit()?;
+    Ok(PruneStats {
+        rows_deleted,
+        markets_pruned,
+    })
+}
+
+/// Stats returned by [`compact_database`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CompactStats {
+    /// File size before VACUUM, in bytes.
+    pub bytes_before: u64,
+    /// File size after VACUUM, in bytes.
+    pub bytes_after: u64,
+    /// Whether the redundant `idx_snap_cid` index was dropped this run.
+    pub dropped_redundant_index: bool,
+}
+
+/// Reclaim disk space:
+///   1. Drop the redundant `idx_snap_cid` index (subsumed by `idx_snap_cid_out`).
+///   2. `VACUUM` the database to rewrite the file at minimum size.
+///
+/// VACUUM rewrites the entire DB; it needs ~equal free disk space and locks
+/// the database for the duration. Caller should run this from a blocking task.
+pub fn compact_database(conn: &Connection, db_path: &Path) -> rusqlite::Result<CompactStats> {
+    let bytes_before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+
+    // Detect-then-drop so we can report whether work was done.
+    let had_index: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_snap_cid'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if had_index > 0 {
+        conn.execute("DROP INDEX idx_snap_cid", [])?;
+    }
+
+    // VACUUM cannot run inside a transaction.
+    conn.execute_batch("VACUUM")?;
+
+    let bytes_after = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    Ok(CompactStats {
+        bytes_before,
+        bytes_after,
+        dropped_redundant_index: had_index > 0,
+    })
+}
+
 // ── One-time CSV migration ─────────────────────────────────────────────────────
 
 /// Import legacy CSV data into SQLite on first run.
