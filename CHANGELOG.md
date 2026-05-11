@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Snapshot storage normalised: `question`, `slug`, `category`, and `end_date` moved out of the `snapshots` table into a new `markets` dim table keyed by `condition_id`. Cuts per-row size by ~60–70% on databases with long history. Existing databases keep working; run `poly compact` to backfill the dim table and physically drop the legacy columns.
+
 ### Added
+- `poly compact` now also backfills the `markets` dim table from snapshot/resolution history and drops the legacy text columns from `snapshots` in addition to the previous index drop + VACUUM. Reports each step performed.
 - New `poly prune` command: deletes pre-resolution snapshot history for resolved markets that already have a stored `calibration_price` (analytics no longer reads them). Defaults to keeping the last 30 days as a safety buffer; tune with `--keep-days`. Reports rows deleted and markets affected.
 - New `poly compact` command: drops the redundant `idx_snap_cid` index (subsumed by `idx_snap_cid_out`) and runs `VACUUM` to rewrite the database file at minimum size. Reports byte savings. Run after `poly prune` to actually reclaim disk space.
 

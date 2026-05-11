@@ -25,14 +25,20 @@ const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 
-CREATE TABLE IF NOT EXISTS snapshots (
-    snapshot_at  TEXT NOT NULL,
-    condition_id TEXT NOT NULL,
+-- Static per-market metadata (populated incrementally by insert_snapshots).
+-- Replaces redundant per-snapshot question/slug/category/end_date columns.
+CREATE TABLE IF NOT EXISTS markets (
+    condition_id TEXT NOT NULL PRIMARY KEY,
     question     TEXT NOT NULL DEFAULT '',
     slug         TEXT NOT NULL DEFAULT '',
     category     TEXT NOT NULL DEFAULT '',
+    end_date     TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    snapshot_at  TEXT NOT NULL,
+    condition_id TEXT NOT NULL,
     status       TEXT NOT NULL DEFAULT '',
-    end_date     TEXT NOT NULL DEFAULT '',
     volume       REAL NOT NULL DEFAULT 0,
     liquidity    REAL NOT NULL DEFAULT 0,
     outcome      TEXT NOT NULL,
@@ -40,7 +46,6 @@ CREATE TABLE IF NOT EXISTS snapshots (
     PRIMARY KEY (snapshot_at, condition_id, outcome)
 );
 CREATE INDEX IF NOT EXISTS idx_snap_ts  ON snapshots(snapshot_at);
-CREATE INDEX IF NOT EXISTS idx_snap_cid ON snapshots(condition_id, snapshot_at);
 CREATE INDEX IF NOT EXISTS idx_snap_cid_out ON snapshots(condition_id, outcome, snapshot_at);
 
 CREATE TABLE IF NOT EXISTS resolutions (
@@ -156,9 +161,20 @@ pub fn insert_snapshots(conn: &mut Connection, rows: &[SnapshotRow]) -> rusqlite
     {
         let mut stmt = tx.prepare_cached(
             "INSERT OR IGNORE INTO snapshots
-             (snapshot_at,condition_id,question,slug,category,status,
-              end_date,volume,liquidity,outcome,price)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+             (snapshot_at,condition_id,status,volume,liquidity,outcome,price)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        )?;
+        // Per-market metadata: empty incoming values never overwrite existing
+        // populated ones, but a populated value refreshes any stale entry
+        // (e.g. when Polymarket updates an end_date on an open market).
+        let mut stmt_dim = tx.prepare_cached(
+            "INSERT INTO markets (condition_id, question, slug, category, end_date)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(condition_id) DO UPDATE SET
+               question = CASE WHEN excluded.question != '' THEN excluded.question ELSE markets.question END,
+               slug     = CASE WHEN excluded.slug     != '' THEN excluded.slug     ELSE markets.slug     END,
+               category = CASE WHEN excluded.category != '' THEN excluded.category ELSE markets.category END,
+               end_date = CASE WHEN excluded.end_date != '' THEN excluded.end_date ELSE markets.end_date END",
         )?;
         let mut stmt_peak = tx.prepare_cached(
             "INSERT INTO market_peak_vol (condition_id, volume) VALUES (?1, ?2)
@@ -168,15 +184,18 @@ pub fn insert_snapshots(conn: &mut Connection, rows: &[SnapshotRow]) -> rusqlite
             stmt.execute(params![
                 r.snapshot_at,
                 r.condition_id,
-                r.question,
-                r.slug,
-                r.category,
                 r.status,
-                r.end_date,
                 r.volume,
                 r.liquidity,
                 r.outcome,
                 r.price
+            ])?;
+            stmt_dim.execute(params![
+                r.condition_id,
+                r.question,
+                r.slug,
+                r.category,
+                r.end_date,
             ])?;
             stmt_peak.execute(params![r.condition_id, r.volume])?;
         }
@@ -267,8 +286,11 @@ pub fn query_latest_snapshot(conn: &Connection) -> rusqlite::Result<Vec<LatestRo
     };
 
     let mut stmt = conn.prepare(
-        "SELECT condition_id, category, volume, liquidity, outcome, price
-         FROM snapshots WHERE snapshot_at = ?1",
+        "SELECT s.condition_id, COALESCE(m.category, '') AS category,
+                s.volume, s.liquidity, s.outcome, s.price
+         FROM snapshots s
+         LEFT JOIN markets m ON m.condition_id = s.condition_id
+         WHERE s.snapshot_at = ?1",
     )?;
 
     use std::collections::HashMap;
@@ -452,8 +474,8 @@ pub fn query_calibration(
                        (SELECT s.price FROM snapshots s
                         WHERE s.condition_id = r.condition_id
                           AND s.outcome = 'Yes'
-                          AND s.end_date != ''
-                          AND s.snapshot_at <= datetime(s.end_date, ?2)
+                          AND r.end_date != ''
+                          AND s.snapshot_at <= datetime(r.end_date, ?2)
                         ORDER BY s.snapshot_at DESC LIMIT 1)
                    ) AS yes_price,
                    LOWER(r.resolution) AS res
@@ -508,8 +530,8 @@ pub fn query_recurring_accuracy(
                        (SELECT s.price FROM snapshots s
                         WHERE s.condition_id = r.condition_id
                           AND s.outcome = 'Yes'
-                          AND s.end_date != ''
-                          AND datetime(s.snapshot_at) <= datetime(s.end_date, ?2)
+                          AND r.end_date != ''
+                          AND datetime(s.snapshot_at) <= datetime(r.end_date, ?2)
                         ORDER BY s.snapshot_at DESC LIMIT 1)
                    ) AS yes_price,
                    LOWER(r.resolution) AS res
@@ -573,8 +595,8 @@ pub fn query_calibration_raw(
                    (SELECT s.price FROM snapshots s
                     WHERE s.condition_id = r.condition_id
                       AND s.outcome = 'Yes'
-                      AND s.end_date != ''
-                      AND s.snapshot_at <= datetime(s.end_date, ?2)
+                      AND r.end_date != ''
+                      AND s.snapshot_at <= datetime(r.end_date, ?2)
                     ORDER BY s.snapshot_at DESC LIMIT 1)
                ) AS yes_price,
                LOWER(r.resolution) AS res
@@ -658,9 +680,12 @@ pub fn query_edge_vs_volume(conn: &Connection) -> rusqlite::Result<Vec<(String, 
 /// Returns `(condition_id, question, slug, end_date)`.
 pub fn query_unresolved_closed(conn: &Connection) -> rusqlite::Result<Vec<UnresolvedRow>> {
     let sql = "
-        SELECT s.condition_id, s.question, s.slug,
-               NULLIF(s.end_date, '') AS end_date
+        SELECT s.condition_id,
+               COALESCE(m.question, '') AS question,
+               COALESCE(m.slug, '')     AS slug,
+               NULLIF(COALESCE(m.end_date, ''), '') AS end_date
         FROM snapshots s
+        LEFT JOIN markets m ON m.condition_id = s.condition_id
         WHERE s.snapshot_at = (
             SELECT MAX(s2.snapshot_at)
             FROM snapshots s2
@@ -790,18 +815,65 @@ pub struct CompactStats {
     pub bytes_after: u64,
     /// Whether the redundant `idx_snap_cid` index was dropped this run.
     pub dropped_redundant_index: bool,
+    /// Number of `markets` dim rows backfilled from snapshot history this run.
+    pub dim_rows_backfilled: i64,
+    /// Whether the legacy text columns were dropped from `snapshots` this run.
+    pub dropped_legacy_columns: bool,
 }
 
 /// Reclaim disk space:
-///   1. Drop the redundant `idx_snap_cid` index (subsumed by `idx_snap_cid_out`).
-///   2. `VACUUM` the database to rewrite the file at minimum size.
+///   1. Backfill the `markets` dim table from snapshot history (idempotent).
+///   2. Drop legacy `question`/`slug`/`category`/`end_date` columns from
+///      `snapshots` if they still exist (one-time, on legacy databases).
+///   3. Drop the redundant `idx_snap_cid` index.
+///   4. `VACUUM` the database to rewrite the file at minimum size.
 ///
 /// VACUUM rewrites the entire DB; it needs ~equal free disk space and locks
 /// the database for the duration. Caller should run this from a blocking task.
 pub fn compact_database(conn: &Connection, db_path: &Path) -> rusqlite::Result<CompactStats> {
     let bytes_before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
 
-    // Detect-then-drop so we can report whether work was done.
+    // ── 1. Backfill markets dim from any legacy snapshots metadata + resolutions ──
+    let had_legacy_cols = snapshot_has_legacy_columns(conn)?;
+    let dim_rows_backfilled = if had_legacy_cols {
+        // GROUP BY: if a market has multiple metadata variants across snapshots,
+        // pick the lexicographically max (biases toward non-empty values since
+        // '' sorts before any printable char).
+        conn.execute(
+            "INSERT INTO markets (condition_id, question, slug, category, end_date)
+             SELECT condition_id,
+                    MAX(question), MAX(slug), MAX(category), MAX(end_date)
+             FROM snapshots GROUP BY condition_id
+             ON CONFLICT(condition_id) DO UPDATE SET
+               question = CASE WHEN excluded.question != '' THEN excluded.question ELSE markets.question END,
+               slug     = CASE WHEN excluded.slug     != '' THEN excluded.slug     ELSE markets.slug     END,
+               category = CASE WHEN excluded.category != '' THEN excluded.category ELSE markets.category END,
+               end_date = CASE WHEN excluded.end_date != '' THEN excluded.end_date ELSE markets.end_date END",
+            [],
+        )? as i64
+    } else {
+        0
+    };
+    // Also fold in any per-market metadata recorded only on resolutions (e.g.
+    // for resolved markets whose snapshots were already pruned).
+    let _ = conn.execute(
+        "INSERT INTO markets (condition_id, question, slug, end_date)
+         SELECT condition_id, question, slug, end_date FROM resolutions
+         ON CONFLICT(condition_id) DO UPDATE SET
+           question = CASE WHEN excluded.question != '' THEN excluded.question ELSE markets.question END,
+           slug     = CASE WHEN excluded.slug     != '' THEN excluded.slug     ELSE markets.slug     END,
+           end_date = CASE WHEN excluded.end_date != '' THEN excluded.end_date ELSE markets.end_date END",
+        [],
+    );
+
+    // ── 2. Drop legacy text columns (rewrites the table — slow on big DBs) ──
+    if had_legacy_cols {
+        for col in ["question", "slug", "category", "end_date"] {
+            conn.execute(&format!("ALTER TABLE snapshots DROP COLUMN {}", col), [])?;
+        }
+    }
+
+    // ── 3. Drop the redundant secondary index ──
     let had_index: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_snap_cid'",
@@ -813,7 +885,7 @@ pub fn compact_database(conn: &Connection, db_path: &Path) -> rusqlite::Result<C
         conn.execute("DROP INDEX idx_snap_cid", [])?;
     }
 
-    // VACUUM cannot run inside a transaction.
+    // ── 4. VACUUM (cannot run inside a transaction) ──
     conn.execute_batch("VACUUM")?;
 
     let bytes_after = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
@@ -821,7 +893,20 @@ pub fn compact_database(conn: &Connection, db_path: &Path) -> rusqlite::Result<C
         bytes_before,
         bytes_after,
         dropped_redundant_index: had_index > 0,
+        dim_rows_backfilled,
+        dropped_legacy_columns: had_legacy_cols,
     })
+}
+
+/// True if the legacy `question`/`slug`/`category`/`end_date` columns are
+/// still present on the `snapshots` table (pre-compact databases).
+fn snapshot_has_legacy_columns(conn: &Connection) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare("PRAGMA table_info('snapshots')")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(cols.iter().any(|c| c == "question"))
 }
 
 // ── One-time CSV migration ─────────────────────────────────────────────────────

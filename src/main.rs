@@ -1079,15 +1079,24 @@ async fn cmd_compact() -> client::Result<()> {
     .map_err(AppError::other)??;
 
     let mb = |b: u64| (b as f64) / 1_048_576.0;
+    if stats.dim_rows_backfilled > 0 {
+        println!(
+            "Backfilled {} markets dim rows from snapshot history.",
+            stats.dim_rows_backfilled
+        );
+    }
+    if stats.dropped_legacy_columns {
+        println!("Dropped redundant text columns from `snapshots`.");
+    }
+    if stats.dropped_redundant_index {
+        println!("Dropped redundant index `idx_snap_cid`.");
+    }
     println!(
         "Size: {:.1} MB → {:.1} MB ({:+.1} MB)",
         mb(stats.bytes_before),
         mb(stats.bytes_after),
         mb(stats.bytes_after) - mb(stats.bytes_before),
     );
-    if stats.dropped_redundant_index {
-        println!("Dropped redundant index `idx_snap_cid`.");
-    }
     Ok(())
 }
 
