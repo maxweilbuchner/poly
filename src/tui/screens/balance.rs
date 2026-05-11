@@ -225,6 +225,20 @@ fn render_net_worth_chart(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
+    let last_label = app
+        .net_worth_last_at
+        .map(|t| {
+            let secs = (chrono::Utc::now() - t).num_seconds().max(0);
+            if secs < 60 {
+                format!(" last tick {}s ago ", secs)
+            } else if secs < 3600 {
+                format!(" last tick {}m ago ", secs / 60)
+            } else {
+                format!(" last tick {}h ago ", secs / 3600)
+            }
+        })
+        .unwrap_or_else(|| " last tick — ".to_string());
+
     let block = Block::bordered()
         .title(Span::styled(
             " Net Worth ",
@@ -232,6 +246,13 @@ fn render_net_worth_chart(f: &mut Frame, area: Rect, app: &App) {
                 .fg(theme::CYAN)
                 .add_modifier(Modifier::BOLD),
         ))
+        .title(
+            ratatui::widgets::block::Title::from(Span::styled(
+                last_label,
+                Style::default().fg(theme::VERY_DIM),
+            ))
+            .alignment(ratatui::layout::Alignment::Right),
+        )
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL_BG));
 
@@ -246,7 +267,7 @@ fn render_net_worth_chart(f: &mut Frame, area: Rect, app: &App) {
         let msg = if data.is_empty() {
             "Collecting data… first log in ~30s".to_string()
         } else {
-            format!("Collecting data… {}/3 points (logs every 10m)", data.len())
+            format!("Collecting data… {}/3 points (logs every 5m)", data.len())
         };
         let inner = block.inner(area);
         f.render_widget(block, area);

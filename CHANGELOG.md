@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Net-worth sampler now logs every 5 minutes (was 10), and the Balance-tab chart panel shows a right-aligned `last tick Ns/Nm/Nh ago` chip in its title so you can tell at a glance whether the series is fresh.
 - Snapshot storage normalised: `question`, `slug`, `category`, and `end_date` moved out of the `snapshots` table into a new `markets` dim table keyed by `condition_id`. Cuts per-row size by ~60–70% on databases with long history. Existing databases keep working; run `poly compact` to backfill the dim table and physically drop the legacy columns.
 
 ### Added
