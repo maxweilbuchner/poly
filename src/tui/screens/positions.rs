@@ -266,7 +266,7 @@ fn build_position_items(
         pnl_color: Color,
         cur_color: Color,
         redeemable: bool,
-        /// Single unified status: "won"/"lost"/"pending"/"exp Xd"/...
+        /// Single unified status: "won"/"lost"/"pending"/"Xd Yh left"/"Xh Ym left"/...
         status: String,
         status_color: Color,
     }
@@ -484,7 +484,7 @@ fn compute_status(p: &Position, end: Option<&str>) -> (String, Color) {
     }
 }
 
-/// Parse an end-date string and return a human-readable "exp Xd/Xh/Xm" label plus its colour.
+/// Parse an end-date string and return a human-readable "Xd Yh left" / "Xh Ym left" / "Ym left" label plus its colour.
 fn format_expiry(end: &str) -> (String, Color) {
     let dt: Option<DateTime<Local>> = DateTime::parse_from_rfc3339(end)
         .map(|dt| dt.with_timezone(&Local))
@@ -504,19 +504,28 @@ fn format_expiry(end: &str) -> (String, Color) {
                 return ("expired".to_string(), theme::RED);
             }
             let dur = dt.signed_duration_since(now);
-            let days = dur.num_days();
-            let hours = dur.num_hours();
-            let mins = dur.num_minutes();
-            let (label, color) = if days >= 7 {
-                (format!("exp {}d", days), theme::DIM)
-            } else if days >= 2 {
-                (format!("exp {}d", days), theme::TEXT)
-            } else if hours >= 2 {
-                (format!("exp {}h", hours), theme::YELLOW)
-            } else if mins >= 1 {
-                (format!("exp {}m", mins), theme::RED)
+            let total_mins = dur.num_minutes();
+            let days = total_mins / (60 * 24);
+            let hours_rem = (total_mins / 60) % 24;
+            let mins_rem = total_mins % 60;
+            let total_hours = dur.num_hours();
+            let label = if days >= 1 {
+                format!("{}d {}h left", days, hours_rem)
+            } else if total_hours >= 1 {
+                format!("{}h {}m left", total_hours, mins_rem)
+            } else if total_mins >= 1 {
+                format!("{}m left", total_mins)
             } else {
-                ("exp <1m".to_string(), theme::RED)
+                "<1m left".to_string()
+            };
+            let color = if days >= 7 {
+                theme::DIM
+            } else if days >= 2 {
+                theme::TEXT
+            } else if total_hours >= 2 {
+                theme::YELLOW
+            } else {
+                theme::RED
             };
             (label, color)
         }
