@@ -247,6 +247,7 @@ fn handle_markets_key(
         }
         KeyCode::Char('r') => {
             app.loading = true;
+            app.markets_loading_more = false;
             tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
         }
         KeyCode::Char('s') => {
@@ -1378,6 +1379,7 @@ fn handle_weather_key(
         }
         KeyCode::Char('r') => {
             app.loading = true;
+            app.markets_loading_more = false;
             tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
         }
         KeyCode::Enter => {

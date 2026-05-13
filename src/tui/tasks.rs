@@ -56,6 +56,7 @@ pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
         const CONCURRENCY: usize = 4;
         let mut offset = 0usize;
         let mut is_first = true;
+        let mut sent_final = false;
 
         loop {
             let remaining = max.saturating_sub(offset);
@@ -104,17 +105,32 @@ pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
 
             // Flatten and send.
             let batch: Vec<Market> = pages.into_iter().flatten().collect();
-            if !batch.is_empty() {
+            let empty_batch = batch.is_empty();
+            if !empty_batch {
                 if is_first {
                     let _ = tx.send(AppEvent::MarketsLoaded(batch, reached_end));
                     is_first = false;
                 } else {
                     let _ = tx.send(AppEvent::MarketsAppended(batch, reached_end));
                 }
+                if reached_end {
+                    sent_final = true;
+                }
             }
 
             if reached_end {
                 break;
+            }
+        }
+
+        // If pagination ended by hitting `max` (no short page seen), we never
+        // flagged any batch as final — emit an empty terminal append so the UI
+        // can clear `markets_loading_more`.
+        if !sent_final {
+            if is_first {
+                let _ = tx.send(AppEvent::MarketsLoaded(Vec::new(), true));
+            } else {
+                let _ = tx.send(AppEvent::MarketsAppended(Vec::new(), true));
             }
         }
     });

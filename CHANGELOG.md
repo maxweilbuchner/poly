@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Market list pagination no longer hangs in the "More markets…" state when the `max_markets` cap is reached cleanly (without a short page terminating pagination). `spawn_load_markets` now always emits a terminal event so `markets_loading_more` clears. Pressing `r` also resets the flag defensively so a stuck previous load doesn't block the next one. This also unblocks the Tick auto-refresh of `app.markets`, which was silently gated by the orphaned flag.
+
 ### Changed
 - Positions tab Status column now formats time-to-expiry as `Xd Yh left` / `Xh Ym left` / `Ym left` instead of the single-unit `exp Xh` / `exp Xm`. Same colour coding (dim/yellow/red as deadline approaches).
 - Net-worth sampler now logs every 5 minutes (was 10), and the Balance-tab chart panel shows a right-aligned `last tick Ns/Nm/Nh ago` chip in its title so you can tell at a glance whether the series is fresh.
