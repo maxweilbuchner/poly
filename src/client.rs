@@ -538,8 +538,13 @@ impl PolyClient {
     /// Fetch one page of active markets sorted by volume descending.
     /// `offset` is the number of markets to skip (for pagination).
     pub async fn get_markets_page(&self, offset: usize, limit: usize) -> Result<Vec<Market>> {
+        // NOTE: Gamma's `order=volume` is broken — it string-sorts the volume
+        // field rather than numeric-sorts, so a $93 market lands on page 1 while
+        // a $43K market gets buried past offset 3000. `order=volume24hr` sorts
+        // correctly and is a better signal anyway (recent activity > lifetime
+        // cumulative for trader discovery).
         let url = format!(
-            "{}/markets?active=true&closed=false&order=volume&ascending=false&limit={}&offset={}",
+            "{}/markets?active=true&closed=false&order=volume24hr&ascending=false&limit={}&offset={}",
             self.gamma_url, limit, offset
         );
 
