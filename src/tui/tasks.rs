@@ -93,6 +93,12 @@ pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
                             break;
                         }
                     }
+                    Err(crate::error::AppError::Api { status: 422, .. }) => {
+                        // Gamma caps `offset` for markets list queries (~10k);
+                        // past that it returns 422. Treat as end-of-data.
+                        reached_end = true;
+                        break;
+                    }
                     Err(e) => {
                         if is_first {
                             let _ = tx.send(AppEvent::Error(e));
@@ -809,6 +815,13 @@ pub fn spawn_snapshot_markets(
                             reached_end = true;
                             break;
                         }
+                    }
+                    Err(crate::error::AppError::Api { status: 422, .. }) => {
+                        // Gamma caps `offset` for markets list queries (~10k).
+                        // Past that it returns 422; treat as end-of-data so the
+                        // snapshot completes with whatever we've collected.
+                        reached_end = true;
+                        break;
                     }
                     Err(e) => {
                         let _ = tx.send(AppEvent::SnapshotError(format!("Fetch error: {}", e)));
