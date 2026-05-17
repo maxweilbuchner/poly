@@ -537,45 +537,24 @@ impl PolyClient {
 
     /// Fetch one page of active markets sorted by volume descending.
     /// `offset` is the number of markets to skip (for pagination).
-    pub async fn get_markets_page(&self, offset: usize, limit: usize) -> Result<Vec<Market>> {
-        // NOTE: Gamma's `order=volume` is broken — it string-sorts the volume
-        // field rather than numeric-sorts, so a $93 market lands on page 1 while
-        // a $43K market gets buried past offset 3000. `order=volume24hr` sorts
-        // correctly and is a better signal anyway (recent activity > lifetime
-        // cumulative for trader discovery).
-        let url = format!(
-            "{}/markets?active=true&closed=false&order=volume24hr&ascending=false&limit={}&offset={}",
-            self.gamma_url, limit, offset
-        );
-
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
-        let raw: Vec<GammaMarket> = resp.json().await?;
-        let mut markets = Vec::new();
-        for gm in raw {
-            if let Some(m) = self.gamma_to_market(gm, false).await {
-                markets.push(m);
-            }
-        }
-        Ok(markets)
-    }
-
-    /// Fetch one page of all active markets (no end-date filter) for snapshots.
-    pub async fn get_markets_page_snapshot(
+    /// Fetch one keyset page of active markets ordered by 24h volume desc.
+    /// Returns the page of markets plus an opaque `next_cursor` token (None on
+    /// the last page). Gamma deprecated `/markets` offset pagination on
+    /// 2026-05-01 and caps `offset` at ~10 000; `/markets/keyset` has no cap
+    /// and is the supported replacement.
+    pub async fn get_markets_keyset(
         &self,
-        offset: usize,
+        after_cursor: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<Market>> {
+    ) -> Result<(Vec<Market>, Option<String>)> {
+        let cursor_param = after_cursor
+            .map(|c| format!("&after_cursor={}", urlencoded(c)))
+            .unwrap_or_default();
         let url = format!(
-            "{}/markets?active=true&closed=false&order=volume&ascending=false&limit={}&offset={}",
-            self.gamma_url, limit, offset
+            "{}/markets/keyset?active=true&closed=false&order=volume24hr&ascending=false&limit={}{}",
+            self.gamma_url, limit, cursor_param
         );
+
         let resp = self
             .throttled_send(|| self.http.get(&url))
             .await
@@ -583,14 +562,22 @@ impl PolyClient {
         if !resp.status().is_success() {
             return Err(api_err(resp).await);
         }
-        let raw: Vec<GammaMarket> = resp.json().await?;
+
+        #[derive(serde::Deserialize)]
+        struct KeysetResp {
+            markets: Vec<GammaMarket>,
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+
+        let body: KeysetResp = resp.json().await?;
         let mut markets = Vec::new();
-        for gm in raw {
+        for gm in body.markets {
             if let Some(m) = self.gamma_to_market(gm, false).await {
                 markets.push(m);
             }
         }
-        Ok(markets)
+        Ok((markets, body.next_cursor))
     }
 
     /// Fetch one page of closed markets ordered by end date descending, keeping

@@ -48,77 +48,40 @@ pub fn copy_to_clipboard(text: &str) {
 
 pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, max: usize) {
     tokio::spawn(async move {
-        use futures_util::future::join_all;
-
-        // Gamma caps `limit` at 100 server-side regardless of what we ask for,
-        // so PAGE must match — otherwise a full 100-item page reads as "short"
-        // and pagination terminates after one round.
+        // Keyset pagination is opaque-cursor and inherently sequential — no
+        // parallel fan-out like the old offset path. Gamma caps `limit` at 100.
         const PAGE: usize = 100;
-        const CONCURRENCY: usize = 8;
-        let mut offset = 0usize;
+
+        let mut cursor: Option<String> = None;
+        let mut loaded = 0usize;
         let mut is_first = true;
         let mut sent_final = false;
 
-        loop {
-            let remaining = max.saturating_sub(offset);
-            if remaining == 0 {
-                break;
-            }
+        while loaded < max {
+            let remaining = max - loaded;
+            let limit = PAGE.min(remaining);
+            let result = client.get_markets_keyset(cursor.as_deref(), limit).await;
 
-            let n_pages = CONCURRENCY.min(remaining.div_ceil(PAGE));
-
-            // Launch up to CONCURRENCY page fetches in parallel.
-            let futs: Vec<_> = (0..n_pages)
-                .map(|i| {
-                    let c = Arc::clone(&client);
-                    let off = offset + i * PAGE;
-                    async move { c.get_markets_page(off, PAGE).await }
-                })
-                .collect();
-
-            let results = join_all(futs).await;
-
-            // Collect pages in order; stop at the first short page or error.
-            let mut pages: Vec<Vec<Market>> = Vec::new();
-            let mut reached_end = false;
-
-            for result in results {
-                match result {
-                    Ok(page) => {
-                        let short = page.len() < PAGE;
-                        offset += page.len();
-                        pages.push(page);
-                        if short {
-                            reached_end = true;
-                            break;
-                        }
+            let (page, next) = match result {
+                Ok(pair) => pair,
+                Err(e) => {
+                    if is_first {
+                        let _ = tx.send(AppEvent::Error(e));
+                        return;
                     }
-                    Err(crate::error::AppError::Api { status: 422, .. }) => {
-                        // Gamma caps `offset` for markets list queries (~10k);
-                        // past that it returns 422. Treat as end-of-data.
-                        reached_end = true;
-                        break;
-                    }
-                    Err(e) => {
-                        if is_first {
-                            let _ = tx.send(AppEvent::Error(e));
-                            return;
-                        }
-                        reached_end = true;
-                        break;
-                    }
+                    break;
                 }
-            }
+            };
 
-            // Flatten and send.
-            let batch: Vec<Market> = pages.into_iter().flatten().collect();
-            let empty_batch = batch.is_empty();
-            if !empty_batch {
+            loaded += page.len();
+            let reached_end = next.is_none() || loaded >= max;
+
+            if !page.is_empty() {
                 if is_first {
-                    let _ = tx.send(AppEvent::MarketsLoaded(batch, reached_end));
+                    let _ = tx.send(AppEvent::MarketsLoaded(page, reached_end));
                     is_first = false;
                 } else {
-                    let _ = tx.send(AppEvent::MarketsAppended(batch, reached_end));
+                    let _ = tx.send(AppEvent::MarketsAppended(page, reached_end));
                 }
                 if reached_end {
                     sent_final = true;
@@ -128,11 +91,13 @@ pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
             if reached_end {
                 break;
             }
+            cursor = next;
         }
 
-        // If pagination ended by hitting `max` (no short page seen), we never
-        // flagged any batch as final — emit an empty terminal append so the UI
-        // can clear `markets_loading_more`.
+        // Always emit a terminal event so `markets_loading_more` clears, even
+        // if the final non-empty batch wasn't flagged final (e.g. `max` hit
+        // exactly mid-page) or the loop exited via early error after the first
+        // page.
         if !sent_final {
             if is_first {
                 let _ = tx.send(AppEvent::MarketsLoaded(Vec::new(), true));
@@ -757,81 +722,53 @@ pub fn spawn_snapshot_markets(
         use futures_util::future::join_all;
 
         const PAGE: usize = 100;
-        const CONCURRENCY: usize = 8;
 
         let snapshot_at = chrono::Utc::now().to_rfc3339();
-        let mut offset = 0usize;
+        let mut cursor: Option<String> = None;
         let mut total_markets = 0usize;
         let mut snapshot_rows: Vec<SnapshotRow> = Vec::new();
 
-        // ── Snapshot fetch loop ───────────────────────────────────────────────
+        // ── Snapshot fetch loop (keyset pagination) ───────────────────────────
         loop {
-            let futs: Vec<_> = (0..CONCURRENCY)
-                .map(|i| {
-                    let c = Arc::clone(&client);
-                    let off = offset + i * PAGE;
-                    async move { c.get_markets_page_snapshot(off, PAGE).await }
-                })
-                .collect();
+            let (page, next) = match client.get_markets_keyset(cursor.as_deref(), PAGE).await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let _ = tx.send(AppEvent::SnapshotError(format!("Fetch error: {}", e)));
+                    return;
+                }
+            };
 
-            let results = join_all(futs).await;
-            let mut reached_end = false;
-
-            for result in results {
-                match result {
-                    Ok(page) => {
-                        let short = page.len() < PAGE;
-                        offset += page.len();
-
-                        for market in &page {
-                            let cat = market_category(market).unwrap_or("").to_string();
-                            let status = match market.status {
-                                MarketStatus::Active => "Active",
-                                MarketStatus::Closed => "Closed",
-                                MarketStatus::Unknown => "Unknown",
-                            };
-                            let end_date = market.end_date.as_deref().unwrap_or("").to_string();
-                            for outcome in &market.outcomes {
-                                snapshot_rows.push(SnapshotRow {
-                                    snapshot_at: snapshot_at.clone(),
-                                    condition_id: market.condition_id.clone(),
-                                    question: market.question.clone(),
-                                    slug: market.slug.clone(),
-                                    category: cat.clone(),
-                                    status: status.to_string(),
-                                    end_date: end_date.clone(),
-                                    volume: market.volume,
-                                    liquidity: market.liquidity,
-                                    outcome: outcome.name.clone(),
-                                    price: outcome.price,
-                                });
-                            }
-                        }
-
-                        total_markets += page.len();
-                        let _ = tx.send(AppEvent::SnapshotProgress(total_markets));
-
-                        if short {
-                            reached_end = true;
-                            break;
-                        }
-                    }
-                    Err(crate::error::AppError::Api { status: 422, .. }) => {
-                        // Gamma caps `offset` for markets list queries (~10k).
-                        // Past that it returns 422; treat as end-of-data so the
-                        // snapshot completes with whatever we've collected.
-                        reached_end = true;
-                        break;
-                    }
-                    Err(e) => {
-                        let _ = tx.send(AppEvent::SnapshotError(format!("Fetch error: {}", e)));
-                        return;
-                    }
+            for market in &page {
+                let cat = market_category(market).unwrap_or("").to_string();
+                let status = match market.status {
+                    MarketStatus::Active => "Active",
+                    MarketStatus::Closed => "Closed",
+                    MarketStatus::Unknown => "Unknown",
+                };
+                let end_date = market.end_date.as_deref().unwrap_or("").to_string();
+                for outcome in &market.outcomes {
+                    snapshot_rows.push(SnapshotRow {
+                        snapshot_at: snapshot_at.clone(),
+                        condition_id: market.condition_id.clone(),
+                        question: market.question.clone(),
+                        slug: market.slug.clone(),
+                        category: cat.clone(),
+                        status: status.to_string(),
+                        end_date: end_date.clone(),
+                        volume: market.volume,
+                        liquidity: market.liquidity,
+                        outcome: outcome.name.clone(),
+                        price: outcome.price,
+                    });
                 }
             }
 
-            if reached_end {
-                break;
+            total_markets += page.len();
+            let _ = tx.send(AppEvent::SnapshotProgress(total_markets));
+
+            match next {
+                Some(c) => cursor = Some(c),
+                None => break,
             }
         }
 
