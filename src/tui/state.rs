@@ -691,6 +691,26 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(i, m)| {
+                // Drop markets whose close time has already passed — they're
+                // awaiting resolution and don't belong in the live list. The
+                // Markets screen also skips these visually, so excluding them
+                // here keeps `filtered_indices` aligned with what the user sees
+                // (otherwise Enter opens the wrong row).
+                if let Some(end) = &m.end_date {
+                    let past = DateTime::parse_from_rfc3339(end)
+                        .map(|dt| dt.with_timezone(&Utc) <= Utc::now())
+                        .ok()
+                        .or_else(|| {
+                            NaiveDate::parse_from_str(end.get(..10).unwrap_or(""), "%Y-%m-%d")
+                                .ok()
+                                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                                .map(|ndt| Utc.from_utc_datetime(&ndt) <= Utc::now())
+                        })
+                        .unwrap_or(false);
+                    if past {
+                        return None;
+                    }
+                }
                 // text search
                 if !q_lower.is_empty() && !m.question.to_lowercase().contains(&q_lower) {
                     return None;

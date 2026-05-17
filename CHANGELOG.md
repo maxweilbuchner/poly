@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Market list pagination now uses `PAGE=100` to match Gamma's server-side limit cap (it silently truncates `limit=500` to 100). Previously the first 100-item response read as a "short page" and pagination terminated after one round, so only ~100 markets loaded instead of the configured `max_markets` (default 5000). Concurrency bumped to 8 to keep total wall-time similar.
+- Pressing Enter on the Markets tab now opens the highlighted market instead of a row below it. `rebuild_filter` previously kept markets whose close time had already passed, but the screen rendering filtered them out — so the visible list and the index used by Enter disagreed. Ended markets are now excluded at the filter level.
 - Market list now uses Gamma's `order=volume24hr` instead of `order=volume`. Gamma's `order=volume` is broken — it sorts the volume field as a string, so `$93` lexicographically out-ranks `$43,000` and high-volume newly-created markets (e.g. fresh weather markets) get buried past offset 3000 while $93 noise lands on page 1. `volume24hr` sorts numerically and is a better signal anyway (recent activity > lifetime cumulative for trader discovery).
 - Market list pagination no longer hangs in the "More markets…" state when the `max_markets` cap is reached cleanly (without a short page terminating pagination). `spawn_load_markets` now always emits a terminal event so `markets_loading_more` clears. Pressing `r` also resets the flag defensively so a stuck previous load doesn't block the next one. This also unblocks the Tick auto-refresh of `app.markets`, which was silently gated by the orphaned flag.
 

@@ -50,10 +50,11 @@ pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
     tokio::spawn(async move {
         use futures_util::future::join_all;
 
-        // 500 items/page × 4 concurrent pages = 2000 markets/round.
-        // For the default cap of 5000: ⌈10 pages / 4⌉ = 3 HTTP rounds instead of 50.
-        const PAGE: usize = 500;
-        const CONCURRENCY: usize = 4;
+        // Gamma caps `limit` at 100 server-side regardless of what we ask for,
+        // so PAGE must match — otherwise a full 100-item page reads as "short"
+        // and pagination terminates after one round.
+        const PAGE: usize = 100;
+        const CONCURRENCY: usize = 8;
         let mut offset = 0usize;
         let mut is_first = true;
         let mut sent_final = false;
@@ -749,8 +750,8 @@ pub fn spawn_snapshot_markets(
         use crate::db::{ResolutionRow, SnapshotRow};
         use futures_util::future::join_all;
 
-        const PAGE: usize = 500;
-        const CONCURRENCY: usize = 4;
+        const PAGE: usize = 100;
+        const CONCURRENCY: usize = 8;
 
         let snapshot_at = chrono::Utc::now().to_rfc3339();
         let mut offset = 0usize;

@@ -718,11 +718,11 @@ mod tests {
     fn rebuild_filter_sorts_by_end_date_asc() {
         let mut app = test_app();
         let mut m1 = test_market("a", "Late", 100.0);
-        m1.end_date = Some("2026-12-31T00:00:00Z".into());
+        m1.end_date = Some("2099-12-31T00:00:00Z".into());
         let mut m2 = test_market("b", "Early", 100.0);
-        m2.end_date = Some("2026-01-01T00:00:00Z".into());
+        m2.end_date = Some("2099-01-01T00:00:00Z".into());
         let mut m3 = test_market("c", "Mid", 100.0);
-        m3.end_date = Some("2026-06-15T00:00:00Z".into());
+        m3.end_date = Some("2099-06-15T00:00:00Z".into());
         app.markets = vec![m1, m2, m3];
         app.sort_mode = SortMode::EndDate;
         app.rebuild_filter();
