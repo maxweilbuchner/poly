@@ -2,6 +2,15 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Behavioural principles
+
+These override convenience. When a section below conflicts with one of these, the principle wins.
+
+1. **Don't assume. Don't hide confusion. Surface tradeoffs.** If a request is ambiguous or you're guessing at intent, say so before acting. If you're unsure why something works or whether a fix is correct, name the uncertainty out loud. When picking between approaches, state the tradeoff (cost, risk, scope) in one line rather than silently choosing.
+2. **Minimum code that solves the problem. Nothing speculative.** No "while I'm here" refactors, no defensive scaffolding for cases that can't happen, no abstractions for a second caller that doesn't exist yet. If the bug is one line, the fix is one line.
+3. **Touch only what you must. Clean up only your own mess.** Don't reformat unrelated code, rename unrelated variables, or "improve" files you weren't asked to change. Stage explicitly (`git add <paths>`) — never `-A` / `.`. If you created clutter (scratch files, debug prints, dead branches) while working, remove it before committing.
+4. **Define success criteria. Loop until verified.** Before declaring a task done, state what "working" means concretely (a passing test, a specific TUI behaviour, a curl that returns X) and verify it. If you can't verify (e.g. UI-only behaviour, external service), say so explicitly — don't claim success on faith.
+
 ## Build & Run
 
 ```bash
