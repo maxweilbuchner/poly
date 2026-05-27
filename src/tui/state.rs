@@ -1182,6 +1182,9 @@ pub enum AppEvent {
 
     /// Net worth logged: (balance, positions_value, net_worth, full_history).
     NetWorthLogged(f64, f64, f64, Vec<(f64, f64)>),
+    /// Net worth log attempt skipped (API error, e.g. network down). Clears the
+    /// in-progress flag so the next Tick can retry.
+    NetWorthLogSkipped,
     /// Startup-only: net worth history loaded from DB (no new data point written).
     NetWorthHistoryLoaded(Vec<(f64, f64)>),
 

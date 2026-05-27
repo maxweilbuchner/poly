@@ -310,7 +310,12 @@ pub fn spawn_log_net_worth(
         // recording bogus $0 data points that distort the chart.
         let (balance, positions) = match (bal_result, pos_result) {
             (Ok(b), Ok(p)) => (b, p),
-            _ => return,
+            _ => {
+                // Network down (e.g. laptop just woke from sleep). Tell the UI
+                // so net_worth_in_progress clears and the next Tick can retry.
+                let _ = tx.send(AppEvent::NetWorthLogSkipped);
+                return;
+            }
         };
         let positions_value: f64 = positions.iter().map(|p| p.size * p.current_price).sum();
         let net_worth = balance + positions_value;

@@ -460,6 +460,10 @@ pub(super) fn handle_event(
             app.balance = Some(balance);
         }
 
+        AppEvent::NetWorthLogSkipped => {
+            app.net_worth_in_progress = false;
+        }
+
         AppEvent::NetWorthHistoryLoaded(history) => {
             app.net_worth_history = history;
         }
