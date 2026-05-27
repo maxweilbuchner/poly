@@ -7,12 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- Migrated market list and snapshot loaders from the deprecated `/markets?offset=` endpoint to Gamma's cursor-based `/markets/keyset` (Polymarket deprecated the offset endpoint on 2026-05-01 and caps `offset` at ~10 000; keyset has no cap). Pagination is now sequential — no parallel fan-out — but lets us walk the full active universe past 10k markets if needed.
-
 ### Fixed
 - Net-worth sampler now resumes after the laptop wakes from sleep. If `spawn_log_net_worth` failed mid-fetch (typical when the network is unreachable during suspend), the in-progress flag was never cleared, blocking every future Tick from logging. The task now emits a `NetWorthLogSkipped` event on API failure so the flag clears and the next 5-minute Tick can retry.
-- Snapshot and market-list pagination no longer abort with HTTP 422 "offset exceeds maximum allowed" once cumulative offset crosses Gamma's cap. Replaced offset pagination with the keyset endpoint (see Changed above).
+- Reverted the `/markets/keyset` migration: Polymarket's keyset endpoint is currently broken — it returns HTTP 500 after 3–5 pages across every order I tested (`volume24hr`, `liquidity_num`, `endDate`), so we'd load ~300–500 markets and lose most weather/sports rows. Reverted to offset-based `/markets` (still working past the announced 2026-05-01 deprecation, up to the ~10 000-offset cap) and kept the 422 graceful-end-of-data handling for when the cap is hit cleanly.
 - Market list pagination now uses `PAGE=100` to match Gamma's server-side limit cap (it silently truncates `limit=500` to 100). Previously the first 100-item response read as a "short page" and pagination terminated after one round, so only ~100 markets loaded instead of the configured `max_markets` (default 5000). Concurrency bumped to 8 to keep total wall-time similar.
 - Pressing Enter on the Markets tab now opens the highlighted market instead of a row below it. `rebuild_filter` previously kept markets whose close time had already passed, but the screen rendering filtered them out — so the visible list and the index used by Enter disagreed. Ended markets are now excluded at the filter level.
 - Market list now uses Gamma's `order=volume24hr` instead of `order=volume`. Gamma's `order=volume` is broken — it sorts the volume field as a string, so `$93` lexicographically out-ranks `$43,000` and high-volume newly-created markets (e.g. fresh weather markets) get buried past offset 3000 while $93 noise lands on page 1. `volume24hr` sorts numerically and is a better signal anyway (recent activity > lifetime cumulative for trader discovery).

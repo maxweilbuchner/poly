@@ -13,24 +13,20 @@ fn client(gamma: &str, clob: &str, data: &str) -> PolyClient {
     PolyClient::new_test(gamma, clob, data)
 }
 
-// ── get_markets_keyset ────────────────────────────────────────────────────────
+// ── get_markets_page ──────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn test_get_markets_keyset_parses_response() {
+async fn test_get_markets_page_parses_response() {
     let server = MockServer::start().await;
 
-    let body = format!(
-        r#"{{"markets":{},"next_cursor":"abc"}}"#,
-        fixture("markets_page.json")
-    );
     Mock::given(method("GET"))
-        .and(path("/markets/keyset"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .and(path("/markets"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("markets_page.json")))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let (markets, next) = c.get_markets_keyset(None, 10).await.unwrap();
+    let markets = c.get_markets_page(0, 10).await.unwrap();
 
     assert_eq!(markets.len(), 2);
     assert_eq!(markets[0].condition_id, "0xabc123");
@@ -38,30 +34,30 @@ async fn test_get_markets_keyset_parses_response() {
     assert!((markets[0].volume - 50000.0).abs() < 1.0);
     assert_eq!(markets[0].outcomes.len(), 2);
     assert!((markets[0].outcomes[0].price - 0.75).abs() < 0.01);
-    assert_eq!(next.as_deref(), Some("abc"));
 }
 
 #[tokio::test]
-async fn test_get_markets_keyset_skips_empty_condition_id() {
+async fn test_get_markets_page_skips_empty_condition_id() {
     let server = MockServer::start().await;
 
-    let body = r#"{"markets":[
+    // One valid market, one with empty conditionId (should be filtered by gamma_to_market)
+    let body = r#"[
         {"conditionId":"0xvalid","question":"Valid","marketSlug":"valid","active":true,"closed":false},
         {"conditionId":"","question":"","marketSlug":"","active":false,"closed":false}
-    ]}"#;
+    ]"#;
 
     Mock::given(method("GET"))
-        .and(path("/markets/keyset"))
+        .and(path("/markets"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let (markets, next) = c.get_markets_keyset(None, 10).await.unwrap();
+    let markets = c.get_markets_page(0, 10).await.unwrap();
 
+    // The empty market should be filtered out by gamma_to_market
     assert_eq!(markets.len(), 1);
     assert_eq!(markets[0].condition_id, "0xvalid");
-    assert!(next.is_none());
 }
 
 // ── get_order_book ────────────────────────────────────────────────────────────
@@ -137,13 +133,13 @@ async fn test_api_403_returns_api_error() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/markets/keyset"))
+        .and(path("/markets"))
         .respond_with(ResponseTemplate::new(403).set_body_string(r#"{"message":"Forbidden"}"#))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let err = c.get_markets_keyset(None, 5).await.unwrap_err();
+    let err = c.get_markets_page(0, 5).await.unwrap_err();
 
     match err {
         poly::error::AppError::Api { status, message } => {
