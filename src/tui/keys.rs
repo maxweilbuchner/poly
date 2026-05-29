@@ -1812,10 +1812,11 @@ pub(super) fn handle_mouse(
         }
         MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Down(MouseButton::Left) => {
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
-                // Tab bar clicked:
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Weather │ 6 Viewer "
-                //  0         1         2         3         4         5         6         7
-                //  0123456789012345678901234567890123456789012345678901234567890123456789012345
+                // Tab bar clicked. Layout (each labelled span includes its
+                // own leading + trailing space, separators take 1 col):
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Weather │ 6 Viewer │ 7 Observer "
+                //  0         1         2         3         4         5         6         7         8
+                //  012345678901234567890123456789012345678901234567890123456789012345678901234567890123456
                 let c = mouse.column;
                 let new_tab = if (1..=11).contains(&c) {
                     Some(Tab::Markets)
@@ -1829,6 +1830,8 @@ pub(super) fn handle_mouse(
                     Some(Tab::Weather)
                 } else if (65..=74).contains(&c) {
                     Some(Tab::Viewer)
+                } else if (76..=87).contains(&c) {
+                    Some(Tab::Observer)
                 } else {
                     None
                 };
