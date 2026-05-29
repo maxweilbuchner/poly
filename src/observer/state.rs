@@ -48,6 +48,34 @@ pub struct WatchedPosition {
     pub avg_entry: f64,
 }
 
+/// Snapshot of one watched market for the TUI render loop. Built by the
+/// runtime each time a per-market task produces new state; rendered as one
+/// row in the Observer tab. Kept Clone + Debug for cheap snapshot publishing.
+#[derive(Clone, Debug)]
+pub struct WatchedMarketSnapshot {
+    pub condition_id: String,
+    pub label: String,
+    pub icao: String,
+    pub position: Option<WatchedPosition>,
+    pub observed_max_c: Option<i32>,
+    pub latest_metar_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub latest_metar_raw: Option<String>,
+    pub forecast_high_c: Option<f64>,
+    pub status: crate::observer::signal::PositionStatus,
+    /// True iff the most recent METAR is fresh enough for the executor to
+    /// act on (within `metar_staleness_secs` of now).
+    pub feed_fresh: bool,
+    pub last_polled_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Snapshot of the whole observer for the TUI render loop.
+#[derive(Clone, Debug, Default)]
+pub struct ObserverSnapshot {
+    pub markets: Vec<WatchedMarketSnapshot>,
+    /// True iff the user has hit the kill switch.
+    pub disarmed: bool,
+}
+
 /// Per-position exit lifecycle. Persisted to disk so a restart never
 /// double-fires and never forgets an in-flight exit (spec §10).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -1,8 +1,10 @@
-//! METAR parser. Pulls the report timestamp and the whole-°C main temp group
-//! out of a raw METAR/SPECI string. Resolution uses the whole-degree main
-//! group (not the precise T-group in remarks) because Wunderground's daily
-//! high — the practical source of truth for Polymarket resolution — is the
-//! integer round-trip of the main group.
+//! METAR parser + NOAA fetch.
+//!
+//! Pulls the report timestamp and the whole-°C main temp group out of a raw
+//! METAR/SPECI string. Resolution uses the whole-degree main group (not the
+//! precise T-group in remarks) because Wunderground's daily high — the
+//! practical source of truth for Polymarket resolution — is the integer
+//! round-trip of the main group.
 //!
 //! Also exposes the data-quality guard from spec §9: a single observation
 //! that is physically implausible (jump > 4 °C from prior, or > 4 °C above
@@ -181,6 +183,70 @@ pub fn is_implausible(
     None
 }
 
+/// NOAA Aviation Weather METAR endpoint. Exposed so tests can override.
+pub const DEFAULT_METAR_BASE_URL: &str = "https://aviationweather.gov/api/data/metar";
+
+/// Pull the latest ~24 h of raw METAR/SPECI lines for one ICAO from NOAA's
+/// public Aviation Weather endpoint. The caller is responsible for parsing
+/// each line into a `MetarObservation` and deduping by `observed_at`.
+///
+/// We take a `reqwest::Client` rather than borrowing the app's `PolyClient`
+/// HTTP plumbing — METAR fetches share neither host, auth, nor throttling
+/// budget with the CLOB, and a wedged Polymarket request must never delay a
+/// weather poll (and vice versa).
+pub async fn fetch_metars_raw(client: &reqwest::Client, icao: &str) -> Result<Vec<String>, String> {
+    fetch_metars_raw_from(client, DEFAULT_METAR_BASE_URL, icao).await
+}
+
+pub async fn fetch_metars_raw_from(
+    client: &reqwest::Client,
+    base_url: &str,
+    icao: &str,
+) -> Result<Vec<String>, String> {
+    let url = format!("{}?ids={}&format=raw&hours=24", base_url, icao);
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("METAR fetch network error: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("METAR fetch HTTP {}", resp.status()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("METAR fetch body error: {}", e))?;
+    Ok(body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Convenience: fetch + parse, returning fully parsed observations newest-
+/// first by `observed_at`. Unparseable lines are dropped (and logged via
+/// `tracing` so the operator can spot a feed reshape).
+pub async fn fetch_observations(
+    client: &reqwest::Client,
+    icao: &str,
+    reference_now: DateTime<Utc>,
+) -> Result<Vec<MetarObservation>, String> {
+    let raw = fetch_metars_raw(client, icao).await?;
+    let mut out: Vec<MetarObservation> = raw
+        .iter()
+        .filter_map(|line| {
+            let parsed = parse_metar(line, reference_now);
+            if parsed.is_none() {
+                tracing::debug!(icao = icao, line = %line, "unparseable METAR line");
+            }
+            parsed
+        })
+        .collect();
+    out.sort_by_key(|o| std::cmp::Reverse(o.observed_at));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +314,41 @@ mod tests {
         let o = parse_metar(raw, now).unwrap();
         assert_eq!(o.observed_at.month(), 5);
         assert_eq!(o.observed_at.day(), 31);
+    }
+
+    #[tokio::test]
+    async fn fetch_and_parse_against_mock_server() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // Two METARs newest-first, separated by a SPECI in the middle.
+        let body = "KSFO 291520Z 28015KT 10SM FEW040 27/14 A2992 RMK AO2 T02670144\n\
+                    SPECI KSFO 291545Z 28020KT 10SM FEW040 28/14 A2991\n\
+                    KSFO 291420Z 28010KT 10SM FEW040 26/14 A2993\n";
+        Mock::given(method("GET"))
+            .and(path("/metar"))
+            .and(query_param("ids", "KSFO"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let http = reqwest::Client::new();
+        let base = format!("{}/metar", server.uri());
+        let raw = fetch_metars_raw_from(&http, &base, "KSFO").await.unwrap();
+        assert_eq!(raw.len(), 3);
+
+        // Confirm full parse round-trip + sort-newest-first.
+        let now = Utc.with_ymd_and_hms(2026, 5, 29, 18, 0, 0).unwrap();
+        let mut obs: Vec<_> = raw
+            .iter()
+            .filter_map(|line| parse_metar(line, now))
+            .collect();
+        obs.sort_by_key(|o| std::cmp::Reverse(o.observed_at));
+        assert_eq!(obs.len(), 3);
+        assert_eq!(obs[0].temp_c, Some(28)); // SPECI 15:45
+        assert_eq!(obs[1].temp_c, Some(27)); // 15:20
+        assert_eq!(obs[2].temp_c, Some(26)); // 14:20
     }
 
     #[test]

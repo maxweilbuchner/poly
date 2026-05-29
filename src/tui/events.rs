@@ -468,6 +468,10 @@ pub(super) fn handle_event(
             app.net_worth_history = history;
         }
 
+        AppEvent::ObserverSnapshot(snapshot) => {
+            app.observer_snapshot = Some(snapshot);
+        }
+
         AppEvent::ViewerPositionsLoaded(mut positions) => {
             positions.sort_by(|a, b| {
                 let va = b.size * b.current_price;

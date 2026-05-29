@@ -107,6 +107,10 @@ pub(super) fn handle_key(
             handle_weather_key(app, key, client, tx);
             false
         }
+        Tab::Observer => {
+            handle_observer_key(app, key, client, tx);
+            false
+        }
     }
 }
 
@@ -137,6 +141,7 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Analytics => vec![Screen::MarketList],
         Tab::Viewer => vec![Screen::MarketList],
         Tab::Weather => vec![Screen::MarketList],
+        Tab::Observer => vec![Screen::MarketList],
     };
 
     match tab {
@@ -191,6 +196,10 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
                 tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
             }
         }
+        Tab::Observer => {
+            // Observer runtime is owned outside the TUI event loop; we only
+            // read the snapshot it publishes. Nothing to spawn on tab entry.
+        }
     }
 }
 
@@ -231,6 +240,7 @@ fn handle_markets_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('q') => {
@@ -558,6 +568,7 @@ fn handle_detail_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         _ => {}
     }
@@ -808,6 +819,7 @@ pub fn handle_positions_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
@@ -1102,6 +1114,57 @@ fn open_order_from_position(
 
 // ── Viewer key handler ───────────────────────────────────────────────────────
 
+// ── Observer tab key handler ──────────────────────────────────────────────────
+
+fn handle_observer_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+) {
+    match key.code {
+        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
+        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
+        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('q') => {
+            app.menu_index = 0;
+            app.screen_stack.push(Screen::QuitConfirm);
+        }
+        KeyCode::Char('?') => {
+            app.screen_stack.push(Screen::Help);
+        }
+        // `o` global kill-switch — disarms the executor without taking down
+        // the read-only observer (spec §9).
+        KeyCode::Char('o') => {
+            app.observer_disarmed = !app.observer_disarmed;
+            let msg = if app.observer_disarmed {
+                "observer DISARMED — auto-exit suspended"
+            } else {
+                "observer armed"
+            };
+            app.set_flash(msg);
+        }
+        KeyCode::Up => {
+            app.observer_selected = app.observer_selected.saturating_sub(1);
+        }
+        KeyCode::Down => {
+            let n = app
+                .observer_snapshot
+                .as_ref()
+                .map(|s| s.markets.len())
+                .unwrap_or(0);
+            if n > 0 {
+                app.observer_selected = (app.observer_selected + 1).min(n - 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn handle_viewer_key(
     app: &mut App,
     key: KeyEvent,
@@ -1293,6 +1356,7 @@ pub fn handle_balance_key(
         KeyCode::Char('3') => {} // already here
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('r') => {
@@ -1329,6 +1393,7 @@ fn handle_weather_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => {} // already here
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('d') => {
             if !view.dates.is_empty() {
                 app.weather.selected_date_idx =
@@ -1417,6 +1482,7 @@ fn handle_analytics_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => {} // already here
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Weather, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('r') => {

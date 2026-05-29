@@ -4,6 +4,8 @@ mod db;
 mod display;
 mod error;
 mod forecast;
+#[allow(dead_code, unused_imports)]
+mod observer;
 mod persist;
 mod setup;
 mod tui;

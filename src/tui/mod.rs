@@ -3,6 +3,7 @@ pub mod screens {
     pub mod balance;
     pub mod detail;
     pub mod markets;
+    pub mod observer;
     pub mod order;
     pub mod positions;
     pub mod setup;
@@ -191,6 +192,66 @@ async fn run_app(
     app.loading = true;
     tasks::spawn_load_markets(Arc::clone(&client), tx.clone(), app.max_markets);
 
+    // Observer runtime — opt-in via $XDG_CONFIG_HOME/poly/observer.toml.
+    // We load and validate the config here so a parse error shows up at
+    // startup rather than silently leaving the tab empty. The runtime
+    // itself is spawned only if the config is valid; the watch→mpsc bridge
+    // forwards each new snapshot as `AppEvent::ObserverSnapshot`.
+    {
+        let cfg_path = crate::observer::ObserverConfig::default_path();
+        if cfg_path.exists() {
+            match crate::observer::ObserverConfig::load_from(&cfg_path) {
+                Ok(cfg) => {
+                    let cfg = Arc::new(cfg);
+                    let audit = match crate::observer::AuditLog::open(
+                        crate::observer::AuditLog::default_path(),
+                    ) {
+                        Ok(a) => Arc::new(a),
+                        Err(e) => {
+                            tracing::warn!("observer audit log open failed: {}", e);
+                            app.set_flash(format!("observer audit log unavailable: {}", e));
+                            // Continue without an audit log — the runtime
+                            // still surfaces classifications to the TUI.
+                            Arc::new(
+                                crate::observer::AuditLog::open(
+                                    std::env::temp_dir().join("poly_observer_audit.jsonl"),
+                                )
+                                .expect("temp audit log"),
+                            )
+                        }
+                    };
+                    let cancel = tokio_util::sync::CancellationToken::new();
+                    let mut rx = crate::observer::spawn_observer_runtime(
+                        Arc::clone(&cfg),
+                        Arc::clone(&audit),
+                        cancel.clone(),
+                    );
+                    // Seed the TUI with an empty snapshot so the tab shows
+                    // configured markets immediately instead of "no data".
+                    app.observer_snapshot = Some(crate::observer::initial_snapshot(cfg.as_ref()));
+                    let tx_obs = tx.clone();
+                    tokio::spawn(async move {
+                        // Forward every published snapshot into the TUI's
+                        // event loop. `changed()` returns Err only when the
+                        // sender is dropped, which means the runtime exited.
+                        while rx.changed().await.is_ok() {
+                            let snap = rx.borrow().clone();
+                            if tx_obs.send(AppEvent::ObserverSnapshot(snap)).is_err() {
+                                break;
+                            }
+                        }
+                        // TUI gone; cancel the runtime so its tasks unwind.
+                        cancel.cancel();
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("observer config invalid: {}", e);
+                    app.set_flash(format!("observer.toml invalid: {}", e));
+                }
+            }
+        }
+    }
+
     // Preload all tabs in the background so data is ready when the user switches.
     tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
     tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
@@ -362,6 +423,9 @@ pub fn test_app() -> App {
         viewer_recent: Vec::new(),
         viewer_recent_selected: None,
         weather: WeatherState::default(),
+        observer_snapshot: None,
+        observer_disarmed: false,
+        observer_selected: 0,
     }
 }
 

@@ -29,6 +29,7 @@ pub enum Tab {
     Analytics,
     Viewer,
     Weather,
+    Observer,
 }
 
 #[derive(Debug, Clone)]
@@ -434,6 +435,12 @@ pub struct App {
 
     // Weather tab — forecast grid over weather markets
     pub weather: WeatherState,
+
+    // Observer tab — METAR-driven stop-loss read-only view.
+    // None when no observer.toml is loaded; Some when the runtime is up.
+    pub observer_snapshot: Option<crate::observer::ObserverSnapshot>,
+    pub observer_disarmed: bool,
+    pub observer_selected: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -652,6 +659,10 @@ impl App {
             viewer_recent_selected: None,
 
             weather: WeatherState::default(),
+
+            observer_snapshot: None,
+            observer_disarmed: false,
+            observer_selected: 0,
         }
     }
 
@@ -1187,6 +1198,9 @@ pub enum AppEvent {
     NetWorthLogSkipped,
     /// Startup-only: net worth history loaded from DB (no new data point written).
     NetWorthHistoryLoaded(Vec<(f64, f64)>),
+
+    /// Observer runtime published a new snapshot.
+    ObserverSnapshot(crate::observer::ObserverSnapshot),
 
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),
