@@ -13,6 +13,7 @@
 
 pub mod audit;
 pub mod config;
+pub mod executor;
 pub mod metar;
 pub mod persist;
 pub mod runtime;

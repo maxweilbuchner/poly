@@ -1141,6 +1141,9 @@ fn handle_observer_key(
         // the read-only observer (spec §9).
         KeyCode::Char('o') => {
             app.observer_disarmed = !app.observer_disarmed;
+            if let Some(flag) = &app.observer_disarmed_flag {
+                flag.store(app.observer_disarmed, std::sync::atomic::Ordering::Relaxed);
+            }
             let msg = if app.observer_disarmed {
                 "observer DISARMED — auto-exit suspended"
             } else {

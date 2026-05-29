@@ -440,6 +440,9 @@ pub struct App {
     // None when no observer.toml is loaded; Some when the runtime is up.
     pub observer_snapshot: Option<crate::observer::ObserverSnapshot>,
     pub observer_disarmed: bool,
+    /// Shared with the observer runtime — flipped by the `o` keypress so the
+    /// executor sees the kill switch without going through the TUI event loop.
+    pub observer_disarmed_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub observer_selected: usize,
 }
 
@@ -662,6 +665,7 @@ impl App {
 
             observer_snapshot: None,
             observer_disarmed: false,
+            observer_disarmed_flag: None,
             observer_selected: 0,
         }
     }

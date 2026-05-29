@@ -12,14 +12,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 
+use crate::client::PolyClient;
 use crate::observer::audit::{classification_record, AuditLog};
 use crate::observer::config::ObserverConfig;
+use crate::observer::executor::{spawn_executor, ExitStateMap, RiskEvent};
 use crate::observer::metar::{fetch_observations, MetarObservation};
-use crate::observer::persist::replay_observed_max;
+use crate::observer::persist::{load_exit_states, replay_observed_max};
 use crate::observer::signal::{classify, PositionStatus};
-use crate::observer::state::{ObserverSnapshot, WatchedMarketSnapshot, WatchedPosition};
+use crate::observer::state::{
+    bucket_index_of, ObserverSnapshot, PositionSide, WatchedMarketSnapshot, WatchedPosition,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -43,11 +47,56 @@ struct MarketState {
 /// PR 2 is read-only: no position is auto-exited from this loop. PR 3 wires
 /// the executor on top of the same snapshot stream.
 pub fn spawn_observer_runtime(
+    client: Arc<PolyClient>,
     config: Arc<ObserverConfig>,
     audit: Arc<AuditLog>,
+    disarmed: Arc<std::sync::atomic::AtomicBool>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> watch::Receiver<ObserverSnapshot> {
     let (snapshot_tx, snapshot_rx) = watch::channel(ObserverSnapshot::default());
+
+    // Persisted per-position exit state, shared with the executor.
+    let exit_states: ExitStateMap = Arc::new(Mutex::new(load_exit_states()));
+
+    // RiskEvent channel: classifier → executor.
+    let (risk_tx, risk_rx) = mpsc::unbounded_channel::<RiskEvent>();
+
+    spawn_executor(
+        Arc::clone(&client),
+        Arc::clone(&audit),
+        config.execution.clone(),
+        Arc::clone(&exit_states),
+        Arc::clone(&disarmed),
+        risk_rx,
+        cancel.clone(),
+    );
+
+    // Live position cache, refreshed every 60 s by a portfolio-sync task
+    // (spec §6.4). The classifier joins on `token_id` to find the held side
+    // + bucket index per market.
+    let live_positions: Arc<Mutex<Vec<crate::types::Position>>> = Arc::new(Mutex::new(Vec::new()));
+    let positions_clone = Arc::clone(&live_positions);
+    let client_for_sync = Arc::clone(&client);
+    let cancel_for_sync = cancel.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = cancel_for_sync.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+            match client_for_sync.get_positions().await {
+                Ok(p) => {
+                    let mut guard = positions_clone.lock().await;
+                    *guard = p;
+                }
+                Err(e) => {
+                    tracing::warn!("observer position sync failed: {}", e);
+                }
+            }
+        }
+    });
 
     // Per-market mutable state, keyed by `condition_id`. Each poller task
     // owns one entry through a clone of the `Arc<Mutex<_>>`.
@@ -123,10 +172,12 @@ pub fn spawn_observer_runtime(
     }
 
     // 2) Classification loop: every 10 s, read each market's current state,
-    //    classify, publish snapshot, write audit records.
+    //    join live positions, classify, publish snapshot, fire RiskEvents.
     let config_c = Arc::clone(&config);
     let states_c = Arc::clone(&states);
     let audit_c = Arc::clone(&audit);
+    let positions_c = Arc::clone(&live_positions);
+    let disarmed_c = Arc::clone(&disarmed);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(10));
         loop {
@@ -135,18 +186,22 @@ pub fn spawn_observer_runtime(
                 _ = ticker.tick() => {}
             }
 
-            let mut snapshot = ObserverSnapshot::default();
+            let positions_snapshot = positions_c.lock().await.clone();
+
+            let mut snapshot = ObserverSnapshot {
+                disarmed: disarmed_c.load(std::sync::atomic::Ordering::Relaxed),
+                ..ObserverSnapshot::default()
+            };
             for market in &config_c.markets {
                 let Some(state) = states_c.get(&market.condition_id) else {
                     continue;
                 };
                 let s = state.lock().await;
-                // PR 2 has no portfolio join yet — surface every configured
-                // market with no position. PR 3 will join on token_id.
-                let position: Option<WatchedPosition> = None;
 
-                let status = match (&position, s.observed_max_c) {
-                    (Some(p), _) => classify(
+                let position = join_position(market, positions_snapshot.as_slice());
+
+                let status = match &position {
+                    Some(p) => classify(
                         p.side,
                         p.bucket_index,
                         &market.buckets,
@@ -154,7 +209,7 @@ pub fn spawn_observer_runtime(
                         s.forecast_high_c,
                         minutes_left_in_local_day(&market.timezone),
                     ),
-                    _ => PositionStatus::Safe,
+                    None => PositionStatus::Safe,
                 };
 
                 if let Some(p) = &position {
@@ -169,6 +224,29 @@ pub fn spawn_observer_runtime(
                         &status,
                         s.latest_metar.as_ref(),
                     ));
+
+                    // Only HardKill ever reaches the executor (spec §2).
+                    if status == PositionStatus::HardKill {
+                        // Look up the token_id of the *held* bucket so the
+                        // executor knows what to sell.
+                        let held_token = market
+                            .buckets
+                            .get(p.bucket_index)
+                            .map(|b| b.token_id.clone())
+                            .unwrap_or_default();
+                        let _ = risk_tx.send(RiskEvent {
+                            condition_id: market.condition_id.clone(),
+                            label: market.label.clone(),
+                            icao: market.icao.clone(),
+                            token_id: held_token,
+                            // PR 3.x adjusts when neg-risk weather markets land —
+                            // none today.
+                            neg_risk: false,
+                            side_held: p.side,
+                            size: p.size,
+                            triggered_at: Utc::now(),
+                        });
+                    }
                 }
 
                 snapshot.markets.push(WatchedMarketSnapshot {
@@ -186,7 +264,6 @@ pub fn spawn_observer_runtime(
                 });
             }
             if snapshot_tx.send(snapshot).is_err() {
-                // All receivers gone — TUI gone, time to exit.
                 break;
             }
         }
@@ -194,6 +271,50 @@ pub fn spawn_observer_runtime(
     });
 
     snapshot_rx
+}
+
+/// Find the user's held position (if any) in this configured market by
+/// matching `token_id` against the bucket ladder. The `outcome` field
+/// ("Yes"/"No"/"Yes (24°)" etc.) tells us which side they're on.
+fn join_position(
+    market: &crate::observer::config::MarketConfig,
+    positions: &[crate::types::Position],
+) -> Option<WatchedPosition> {
+    for pos in positions {
+        let Some(idx) = market
+            .buckets
+            .iter()
+            .position(|b| b.token_id == pos.token_id)
+        else {
+            continue;
+        };
+        let side = if pos.outcome.to_lowercase().starts_with("yes") {
+            PositionSide::Yes
+        } else if pos.outcome.to_lowercase().starts_with("no") {
+            PositionSide::No
+        } else {
+            tracing::warn!(
+                outcome = %pos.outcome,
+                cid = %market.condition_id,
+                "observer: unrecognised outcome label; skipping join"
+            );
+            continue;
+        };
+        return Some(WatchedPosition {
+            side,
+            bucket_index: idx,
+            size: pos.size,
+            avg_entry: pos.avg_price,
+        });
+    }
+    None
+}
+
+// Suppress the "unused" warning for `bucket_index_of` until a future bot
+// reuses the helper directly from this module.
+#[allow(dead_code)]
+fn _anchor_bucket_index_of() {
+    let _ = bucket_index_of as fn(i32, &[crate::observer::state::Bucket]) -> Option<usize>;
 }
 
 /// Minutes remaining until `00:00` local at `tz`. Used by the SoftAdverse

@@ -221,9 +221,18 @@ async fn run_app(
                         }
                     };
                     let cancel = tokio_util::sync::CancellationToken::new();
+                    // Disarm flag shared between the TUI (`o` keypress flips
+                    // `app.observer_disarmed`) and the executor. We mirror
+                    // it into this atomic on every Tick so the executor
+                    // doesn't need a TUI handle.
+                    let disarmed =
+                        Arc::new(std::sync::atomic::AtomicBool::new(app.observer_disarmed));
+                    app.observer_disarmed_flag = Some(Arc::clone(&disarmed));
                     let mut rx = crate::observer::spawn_observer_runtime(
+                        Arc::clone(&client),
                         Arc::clone(&cfg),
                         Arc::clone(&audit),
+                        Arc::clone(&disarmed),
                         cancel.clone(),
                     );
                     // Seed the TUI with an empty snapshot so the tab shows
@@ -425,6 +434,7 @@ pub fn test_app() -> App {
         weather: WeatherState::default(),
         observer_snapshot: None,
         observer_disarmed: false,
+        observer_disarmed_flag: None,
         observer_selected: 0,
     }
 }

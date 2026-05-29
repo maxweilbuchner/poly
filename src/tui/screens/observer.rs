@@ -156,6 +156,24 @@ fn render_table(f: &mut Frame, area: Rect, markets: &[WatchedMarketSnapshot]) {
                 format!("{:<28} ", truncate(&m.label, 28)),
                 Style::default().fg(theme::TEXT),
             ));
+            // Position chip — side + bucket index + size — so you can see
+            // the live portfolio join at a glance.
+            let pos_str = match &m.position {
+                Some(p) => {
+                    let side = match p.side {
+                        crate::observer::PositionSide::Yes => "YES",
+                        crate::observer::PositionSide::No => "NO",
+                    };
+                    format!("{} b{} {:>5.2} ", side, p.bucket_index, p.size)
+                }
+                None => "  (no position)    ".to_string(),
+            };
+            let pos_color = if m.position.is_some() {
+                theme::CYAN
+            } else {
+                theme::VERY_DIM
+            };
+            spans.push(Span::styled(pos_str, Style::default().fg(pos_color)));
             spans.push(Span::styled("max ", Style::default().fg(theme::VERY_DIM)));
             spans.push(Span::styled(
                 match m.observed_max_c {
