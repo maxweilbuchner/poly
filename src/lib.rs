@@ -3,6 +3,7 @@ pub mod client;
 pub mod db;
 pub mod error;
 pub mod forecast;
+pub mod observer;
 pub mod persist;
 pub mod setup;
 pub mod tui;
