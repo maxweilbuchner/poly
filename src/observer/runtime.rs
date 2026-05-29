@@ -171,6 +171,44 @@ pub fn spawn_observer_runtime(
         });
     }
 
+    // 1b) One forecast task per watched market — 15 min cadence (Open-Meteo
+    //     ensemble + deterministic models). Resolution date = today in the
+    //     market's local timezone.
+    for market in &config.markets {
+        let market = market.clone();
+        let state = Arc::clone(states.get(&market.condition_id).expect("state present"));
+        let http = Arc::clone(&http);
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let tz: chrono_tz::Tz = match market.timezone.parse() {
+                Ok(tz) => tz,
+                Err(_) => return,
+            };
+            let Some(airport) = crate::weather::lookup_airport(&market.icao) else {
+                tracing::warn!(icao = %market.icao, "forecast task: unknown ICAO");
+                return;
+            };
+            let mut ticker = tokio::time::interval(Duration::from_secs(900));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = ticker.tick() => {}
+                }
+                let today_local = Utc::now().with_timezone(&tz).date_naive();
+                match crate::forecast::fetch_forecast(&http, airport, today_local).await {
+                    Ok(f) => {
+                        let mut s = state.lock().await;
+                        s.forecast_high_c = Some(f.high_anchor);
+                    }
+                    Err(e) => {
+                        tracing::warn!(icao = %market.icao, "forecast fetch failed: {}", e);
+                    }
+                }
+            }
+        });
+    }
+
     // 2) Classification loop: every 10 s, read each market's current state,
     //    join live positions, classify, publish snapshot, fire RiskEvents.
     let config_c = Arc::clone(&config);
@@ -249,11 +287,16 @@ pub fn spawn_observer_runtime(
                     }
                 }
 
+                let held_bucket_label = position
+                    .as_ref()
+                    .and_then(|p| market.buckets.get(p.bucket_index))
+                    .map(|b| b.label());
                 snapshot.markets.push(WatchedMarketSnapshot {
                     condition_id: market.condition_id.clone(),
                     label: market.label.clone(),
                     icao: market.icao.clone(),
                     position,
+                    held_bucket_label,
                     observed_max_c: s.observed_max_c,
                     latest_metar_at: s.latest_metar.as_ref().map(|o| o.observed_at),
                     latest_metar_raw: s.latest_metar.as_ref().map(|o| o.raw.clone()),
@@ -337,6 +380,7 @@ pub fn initial_snapshot(config: &ObserverConfig) -> ObserverSnapshot {
                 label: m.label.clone(),
                 icao: m.icao.clone(),
                 position: None,
+                held_bucket_label: None,
                 observed_max_c: None,
                 latest_metar_at: None,
                 latest_metar_raw: None,

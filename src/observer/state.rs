@@ -36,6 +36,19 @@ pub struct Bucket {
 }
 
 impl Bucket {
+    /// Render the bucket as a short label suitable for table display:
+    /// open-ended ends become `"≤23°C"` / `"≥29°C"`, single-degree shows
+    /// as `"24°C"`, ranges as `"24–26°C"`.
+    pub fn label(&self) -> String {
+        match (self.lower, self.upper) {
+            (None, Some(u)) => format!("≤{}°C", u),
+            (Some(l), None) => format!("≥{}°C", l),
+            (Some(l), Some(u)) if l == u => format!("{}°C", l),
+            (Some(l), Some(u)) => format!("{}–{}°C", l, u),
+            (None, None) => "any".to_string(),
+        }
+    }
+
     /// True iff `temp_c` falls inside this bucket.
     pub fn contains(&self, temp_c: i32) -> bool {
         let lo_ok = self.lower.is_none_or(|lo| temp_c >= lo);
@@ -86,6 +99,9 @@ pub struct WatchedMarketSnapshot {
     pub label: String,
     pub icao: String,
     pub position: Option<WatchedPosition>,
+    /// Human-readable label for the held bucket, e.g. `"26°C"`, `"≤23°C"`,
+    /// `"≥29°C"`. None when no position is mapped or the bucket is unknown.
+    pub held_bucket_label: Option<String>,
     pub observed_max_c: Option<i32>,
     pub latest_metar_at: Option<chrono::DateTime<chrono::Utc>>,
     pub latest_metar_raw: Option<String>,
