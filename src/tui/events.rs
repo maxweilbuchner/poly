@@ -104,6 +104,10 @@ pub(super) fn handle_event(
                 }
             }
 
+            // Observer bootstrap — runs once, when markets + positions are both loaded.
+            // Idempotent: subsequent Ticks no-op until `observer_runtime_started` flips.
+            super::bootstrap_observer_runtime(app, Arc::clone(&client), tx);
+
             // 10-minute net worth logging.
             // First run: ~30 s after startup.
             // Subsequent runs: 5 min after the last completed log (wall-clock).

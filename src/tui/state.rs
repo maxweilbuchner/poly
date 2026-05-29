@@ -444,6 +444,9 @@ pub struct App {
     /// executor sees the kill switch without going through the TUI event loop.
     pub observer_disarmed_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub observer_selected: usize,
+    /// True once the deferred observer bootstrap has spawned the runtime.
+    /// Prevents the Tick handler from re-bootstrapping on every Tick.
+    pub observer_runtime_started: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -667,6 +670,7 @@ impl App {
             observer_disarmed: false,
             observer_disarmed_flag: None,
             observer_selected: 0,
+            observer_runtime_started: false,
         }
     }
 

@@ -192,74 +192,11 @@ async fn run_app(
     app.loading = true;
     tasks::spawn_load_markets(Arc::clone(&client), tx.clone(), app.max_markets);
 
-    // Observer runtime — opt-in via $XDG_CONFIG_HOME/poly/observer.toml.
-    // We load and validate the config here so a parse error shows up at
-    // startup rather than silently leaving the tab empty. The runtime
-    // itself is spawned only if the config is valid; the watch→mpsc bridge
-    // forwards each new snapshot as `AppEvent::ObserverSnapshot`.
-    {
-        let cfg_path = crate::observer::ObserverConfig::default_path();
-        if cfg_path.exists() {
-            match crate::observer::ObserverConfig::load_from(&cfg_path) {
-                Ok(cfg) => {
-                    let cfg = Arc::new(cfg);
-                    let audit = match crate::observer::AuditLog::open(
-                        crate::observer::AuditLog::default_path(),
-                    ) {
-                        Ok(a) => Arc::new(a),
-                        Err(e) => {
-                            tracing::warn!("observer audit log open failed: {}", e);
-                            app.set_flash(format!("observer audit log unavailable: {}", e));
-                            // Continue without an audit log — the runtime
-                            // still surfaces classifications to the TUI.
-                            Arc::new(
-                                crate::observer::AuditLog::open(
-                                    std::env::temp_dir().join("poly_observer_audit.jsonl"),
-                                )
-                                .expect("temp audit log"),
-                            )
-                        }
-                    };
-                    let cancel = tokio_util::sync::CancellationToken::new();
-                    // Disarm flag shared between the TUI (`o` keypress flips
-                    // `app.observer_disarmed`) and the executor. We mirror
-                    // it into this atomic on every Tick so the executor
-                    // doesn't need a TUI handle.
-                    let disarmed =
-                        Arc::new(std::sync::atomic::AtomicBool::new(app.observer_disarmed));
-                    app.observer_disarmed_flag = Some(Arc::clone(&disarmed));
-                    let mut rx = crate::observer::spawn_observer_runtime(
-                        Arc::clone(&client),
-                        Arc::clone(&cfg),
-                        Arc::clone(&audit),
-                        Arc::clone(&disarmed),
-                        cancel.clone(),
-                    );
-                    // Seed the TUI with an empty snapshot so the tab shows
-                    // configured markets immediately instead of "no data".
-                    app.observer_snapshot = Some(crate::observer::initial_snapshot(cfg.as_ref()));
-                    let tx_obs = tx.clone();
-                    tokio::spawn(async move {
-                        // Forward every published snapshot into the TUI's
-                        // event loop. `changed()` returns Err only when the
-                        // sender is dropped, which means the runtime exited.
-                        while rx.changed().await.is_ok() {
-                            let snap = rx.borrow().clone();
-                            if tx_obs.send(AppEvent::ObserverSnapshot(snap)).is_err() {
-                                break;
-                            }
-                        }
-                        // TUI gone; cancel the runtime so its tasks unwind.
-                        cancel.cancel();
-                    });
-                }
-                Err(e) => {
-                    tracing::warn!("observer config invalid: {}", e);
-                    app.set_flash(format!("observer.toml invalid: {}", e));
-                }
-            }
-        }
-    }
+    // Observer runtime bootstrap is deferred until both app.markets and
+    // app.positions are loaded — that's when auto-discovery has enough
+    // information to build the configured ladder per held weather event.
+    // The Tick handler in events.rs polls for that condition and calls
+    // `bootstrap_observer_runtime` once.
 
     // Preload all tabs in the background so data is ready when the user switches.
     tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
@@ -339,6 +276,112 @@ async fn run_app(
     }
 
     (Ok(()), app.setup_complete)
+}
+
+// ── Observer bootstrap ───────────────────────────────────────────────────────
+
+/// Spawn the observer runtime once `app.markets` and `app.positions` are
+/// both loaded. Idempotent — sets `app.observer_runtime_started = true`
+/// so subsequent Ticks no-op. Called from the Tick handler.
+///
+/// Markets are auto-discovered from held weather positions. A manual
+/// `~/.config/poly/observer.toml` still overrides if present (advanced
+/// users who want non-discovered markets or custom execution settings).
+pub(crate) fn bootstrap_observer_runtime(
+    app: &mut App,
+    client: Arc<PolyClient>,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    if app.observer_runtime_started {
+        return;
+    }
+    if app.markets.is_empty() || app.positions_refreshed_at.is_none() {
+        return;
+    }
+
+    // 1) Discover from live positions × all markets.
+    let mut discovered = crate::observer::auto_discover_markets(&app.positions, &app.markets);
+    // 2) Manual override from observer.toml: replaces discovered entries
+    //    with the same condition_id, then appends any new ones.
+    let manual_cfg_path = crate::observer::ObserverConfig::default_path();
+    let (execution, manual_label) = if manual_cfg_path.exists() {
+        match crate::observer::ObserverConfig::load_from(&manual_cfg_path) {
+            Ok(cfg) => {
+                for m in cfg.markets {
+                    if let Some(idx) = discovered
+                        .iter()
+                        .position(|d| d.condition_id == m.condition_id)
+                    {
+                        discovered[idx] = m;
+                    } else {
+                        discovered.push(m);
+                    }
+                }
+                (cfg.execution, "manual override active")
+            }
+            Err(e) => {
+                tracing::warn!("observer.toml invalid: {}", e);
+                app.set_flash(format!("observer.toml invalid: {}", e));
+                (crate::observer::ExecutionConfig::default(), "auto-discover")
+            }
+        }
+    } else {
+        (crate::observer::ExecutionConfig::default(), "auto-discover")
+    };
+
+    if discovered.is_empty() {
+        // No held weather positions and no manual config — nothing to do.
+        // Don't mark started so we re-try after the next position fetch.
+        return;
+    }
+
+    let cfg = Arc::new(crate::observer::ObserverConfig {
+        markets: discovered,
+        execution,
+    });
+
+    let audit_path = crate::observer::AuditLog::default_path();
+    let audit = match crate::observer::AuditLog::open(audit_path) {
+        Ok(a) => Arc::new(a),
+        Err(e) => {
+            tracing::warn!("observer audit log open failed: {}", e);
+            Arc::new(
+                crate::observer::AuditLog::open(
+                    std::env::temp_dir().join("poly_observer_audit.jsonl"),
+                )
+                .expect("temp audit log"),
+            )
+        }
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let disarmed = Arc::new(std::sync::atomic::AtomicBool::new(app.observer_disarmed));
+    app.observer_disarmed_flag = Some(Arc::clone(&disarmed));
+
+    let mut rx = crate::observer::spawn_observer_runtime(
+        Arc::clone(&client),
+        Arc::clone(&cfg),
+        Arc::clone(&audit),
+        Arc::clone(&disarmed),
+        cancel.clone(),
+    );
+    app.observer_snapshot = Some(crate::observer::initial_snapshot(cfg.as_ref()));
+    app.observer_runtime_started = true;
+    app.set_flash(format!(
+        "observer started: {} markets ({})",
+        cfg.markets.len(),
+        manual_label
+    ));
+
+    let tx_obs = tx.clone();
+    tokio::spawn(async move {
+        while rx.changed().await.is_ok() {
+            let snap = rx.borrow().clone();
+            if tx_obs.send(AppEvent::ObserverSnapshot(snap)).is_err() {
+                break;
+            }
+        }
+        cancel.cancel();
+    });
 }
 
 // ── Test helpers ─────────────────────────────────────────────────────────────
@@ -436,6 +479,7 @@ pub fn test_app() -> App {
         observer_disarmed: false,
         observer_disarmed_flag: None,
         observer_selected: 0,
+        observer_runtime_started: false,
     }
 }
 

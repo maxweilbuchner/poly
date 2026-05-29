@@ -13,6 +13,7 @@
 
 pub mod audit;
 pub mod config;
+pub mod discover;
 pub mod executor;
 pub mod metar;
 pub mod persist;
@@ -22,6 +23,7 @@ pub mod state;
 
 pub use audit::{AuditKind, AuditLog, AuditRecord};
 pub use config::{ExecutionConfig, ExecutionMode, MarketConfig, ObserverConfig};
+pub use discover::auto_discover_markets;
 pub use metar::{fetch_observations, is_implausible, parse_metar, MetarObservation};
 pub use persist::{load_exit_states, replay_observed_max, save_exit_states};
 pub use runtime::{initial_snapshot, spawn_observer_runtime};

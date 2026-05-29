@@ -22,7 +22,7 @@ use crate::observer::metar::{fetch_observations, MetarObservation};
 use crate::observer::persist::{load_exit_states, replay_observed_max};
 use crate::observer::signal::{classify, PositionStatus};
 use crate::observer::state::{
-    bucket_index_of, ObserverSnapshot, PositionSide, WatchedMarketSnapshot, WatchedPosition,
+    bucket_index_of, ObserverSnapshot, WatchedMarketSnapshot, WatchedPosition,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -227,12 +227,12 @@ pub fn spawn_observer_runtime(
 
                     // Only HardKill ever reaches the executor (spec §2).
                     if status == PositionStatus::HardKill {
-                        // Look up the token_id of the *held* bucket so the
-                        // executor knows what to sell.
+                        // HardKill only fires for YES-held positions per
+                        // spec §2, so the YES-side token is what we sell.
                         let held_token = market
                             .buckets
                             .get(p.bucket_index)
-                            .map(|b| b.token_id.clone())
+                            .map(|b| b.yes_token_id.clone())
                             .unwrap_or_default();
                         let _ = risk_tx.send(RiskEvent {
                             condition_id: market.condition_id.clone(),
@@ -281,31 +281,16 @@ fn join_position(
     positions: &[crate::types::Position],
 ) -> Option<WatchedPosition> {
     for pos in positions {
-        let Some(idx) = market
-            .buckets
-            .iter()
-            .position(|b| b.token_id == pos.token_id)
-        else {
-            continue;
-        };
-        let side = if pos.outcome.to_lowercase().starts_with("yes") {
-            PositionSide::Yes
-        } else if pos.outcome.to_lowercase().starts_with("no") {
-            PositionSide::No
-        } else {
-            tracing::warn!(
-                outcome = %pos.outcome,
-                cid = %market.condition_id,
-                "observer: unrecognised outcome label; skipping join"
-            );
-            continue;
-        };
-        return Some(WatchedPosition {
-            side,
-            bucket_index: idx,
-            size: pos.size,
-            avg_entry: pos.avg_price,
-        });
+        for (idx, bucket) in market.buckets.iter().enumerate() {
+            if let Some(side) = bucket.side_of(&pos.token_id) {
+                return Some(WatchedPosition {
+                    side,
+                    bucket_index: idx,
+                    size: pos.size,
+                    avg_entry: pos.avg_price,
+                });
+            }
+        }
     }
     None
 }
