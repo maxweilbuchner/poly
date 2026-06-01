@@ -447,6 +447,16 @@ pub struct App {
     /// True once the deferred observer bootstrap has spawned the runtime.
     /// Prevents the Tick handler from re-bootstrapping on every Tick.
     pub observer_runtime_started: bool,
+    /// Cancellation token for the currently-running observer runtime. We
+    /// keep a handle so re-discovery can tear it down before spawning a
+    /// fresh runtime against an expanded market set.
+    pub observer_runtime_cancel: Option<tokio_util::sync::CancellationToken>,
+    /// `condition_id` of each market the current runtime is watching, so
+    /// re-discovery can short-circuit when nothing has changed.
+    pub observer_market_keys: std::collections::HashSet<String>,
+    /// Tick counter at the last discovery run, used to throttle re-discovery
+    /// to ~5 s cadence rather than every Tick.
+    pub observer_last_discovery_tick: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -671,6 +681,9 @@ impl App {
             observer_disarmed_flag: None,
             observer_selected: 0,
             observer_runtime_started: false,
+            observer_runtime_cancel: None,
+            observer_market_keys: std::collections::HashSet::new(),
+            observer_last_discovery_tick: 0,
         }
     }
 

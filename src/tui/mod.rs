@@ -280,24 +280,39 @@ async fn run_app(
 
 // ── Observer bootstrap ───────────────────────────────────────────────────────
 
-/// Spawn the observer runtime once `app.markets` and `app.positions` are
-/// both loaded. Idempotent — sets `app.observer_runtime_started = true`
-/// so subsequent Ticks no-op. Called from the Tick handler.
+/// Throttle re-discovery to ~5 s cadence. At 50 ms per Tick that's 100
+/// Ticks. Cheap enough to not matter on the render thread, but rare
+/// enough to avoid thrashing the spawned task tree.
+const OBSERVER_DISCOVERY_INTERVAL_TICKS: u64 = 100;
+
+/// Spawn or re-spawn the observer runtime against the latest auto-
+/// discovered + manual-override set of markets. Called from the Tick
+/// handler.
 ///
-/// Markets are auto-discovered from held weather positions. A manual
-/// `~/.config/poly/observer.toml` still overrides if present (advanced
-/// users who want non-discovered markets or custom execution settings).
+/// Re-runs discovery every ~5 s (throttled by Tick counter). If the
+/// discovered set has changed from what the current runtime is watching
+/// (e.g. more weather markets just finished paginating into
+/// `app.markets`, or the user closed a position), we cancel the running
+/// runtime and spawn a fresh one against the full set. This is the
+/// load-bearing fix for the "observer only sees 1 of my 8 positions"
+/// bug: previously bootstrap ran once and locked in whatever was in the
+/// cache at that instant.
 pub(crate) fn bootstrap_observer_runtime(
     app: &mut App,
     client: Arc<PolyClient>,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
-    if app.observer_runtime_started {
+    // Throttle: only re-discover every N Ticks.
+    if app.observer_runtime_started
+        && app.tick.saturating_sub(app.observer_last_discovery_tick)
+            < OBSERVER_DISCOVERY_INTERVAL_TICKS
+    {
         return;
     }
     if app.markets.is_empty() || app.positions_refreshed_at.is_none() {
         return;
     }
+    app.observer_last_discovery_tick = app.tick;
 
     // 1) Discover from live positions × all markets.
     let mut discovered = crate::observer::auto_discover_markets(&app.positions, &app.markets);
@@ -330,9 +345,21 @@ pub(crate) fn bootstrap_observer_runtime(
     };
 
     if discovered.is_empty() {
-        // No held weather positions and no manual config — nothing to do.
-        // Don't mark started so we re-try after the next position fetch.
         return;
+    }
+
+    // Did the watched-market set actually change? Skip the heavy spawn
+    // dance when nothing's new.
+    let new_keys: std::collections::HashSet<String> =
+        discovered.iter().map(|m| m.condition_id.clone()).collect();
+    if app.observer_runtime_started && new_keys == app.observer_market_keys {
+        return;
+    }
+
+    // Tear down any prior runtime so its per-market tasks unwind before
+    // we spawn duplicates.
+    if let Some(old_cancel) = app.observer_runtime_cancel.take() {
+        old_cancel.cancel();
     }
 
     let cfg = Arc::new(crate::observer::ObserverConfig {
@@ -365,12 +392,26 @@ pub(crate) fn bootstrap_observer_runtime(
         cancel.clone(),
     );
     app.observer_snapshot = Some(crate::observer::initial_snapshot(cfg.as_ref()));
+    let was_started = app.observer_runtime_started;
     app.observer_runtime_started = true;
-    app.set_flash(format!(
-        "observer started: {} markets ({})",
-        cfg.markets.len(),
-        manual_label
-    ));
+    app.observer_runtime_cancel = Some(cancel.clone());
+    let added = new_keys.difference(&app.observer_market_keys).count();
+    let removed = app.observer_market_keys.difference(&new_keys).count();
+    app.observer_market_keys = new_keys;
+    if was_started {
+        app.set_flash(format!(
+            "observer updated: {} markets (+{} -{})",
+            cfg.markets.len(),
+            added,
+            removed,
+        ));
+    } else {
+        app.set_flash(format!(
+            "observer started: {} markets ({})",
+            cfg.markets.len(),
+            manual_label
+        ));
+    }
 
     let tx_obs = tx.clone();
     tokio::spawn(async move {
@@ -480,6 +521,9 @@ pub fn test_app() -> App {
         observer_disarmed_flag: None,
         observer_selected: 0,
         observer_runtime_started: false,
+        observer_runtime_cancel: None,
+        observer_market_keys: std::collections::HashSet::new(),
+        observer_last_discovery_tick: 0,
     }
 }
 
