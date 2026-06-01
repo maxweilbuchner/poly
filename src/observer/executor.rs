@@ -429,11 +429,18 @@ async fn recheck_live_size(client: &PolyClient, event: &RiskEvent) -> Result<f64
         .unwrap_or(0.0);
     // If the live size has shifted by more than 1 % vs the snapshot, refuse
     // and force the operator to review — a manual partial fill has happened.
-    let drift = (live - event.size).abs();
-    if drift > (event.size.abs() * 0.01).max(0.1) {
+    // Compare on integer hundredths so the f64 subtraction of two API-sourced
+    // sizes can't tip the threshold on float-representation noise (H1).
+    let live_h = size_hundredths(live);
+    let snap_h = size_hundredths(event.size);
+    let drift_h = (live_h - snap_h).abs();
+    let tolerance_h = ((snap_h.abs() as f64 * 0.01).round() as i64).max(10);
+    if drift_h > tolerance_h {
         return Err(format!(
-            "live size {:.4} differs from snapshot {:.4} (drift {:.4})",
-            live, event.size, drift
+            "live size {:.2} differs from snapshot {:.2} (drift {:.2})",
+            live,
+            event.size,
+            drift_h as f64 / 100.0
         ));
     }
     Ok(live)
@@ -496,6 +503,12 @@ fn round_size(s: f64) -> f64 {
     (s * 100.0).floor() / 100.0
 }
 
+/// Sizes are 2-dp; convert to integer hundredths so size comparisons are exact
+/// and a float subtraction can't tip a threshold on representation noise (H1).
+fn size_hundredths(s: f64) -> i64 {
+    (s * 100.0).round() as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,6 +553,26 @@ mod tests {
         let limit = (best_bid * (1.0 - 800.0 / 10_000.0)).max(0.02);
         // 0.03 * 0.92 = 0.0276 → floor wins
         assert!((limit - 0.0276).abs() < 1e-4);
+    }
+
+    #[test]
+    fn size_hundredths_is_exact_under_float_noise() {
+        // 0.1 + 0.2 != 0.3 in f64, but both must map to the same hundredths.
+        assert_eq!(size_hundredths(0.1 + 0.2), size_hundredths(0.3));
+        assert_eq!(size_hundredths(5.27), 527);
+        assert_eq!(size_hundredths(5.0), 500);
+    }
+
+    #[test]
+    fn drift_tolerance_matches_one_percent_or_ten_hundredths() {
+        // snapshot 5.00 → 1% = 5 hundredths, floored by the 10-hundredths min.
+        let snap_h = size_hundredths(5.0);
+        let tol = ((snap_h.abs() as f64 * 0.01).round() as i64).max(10);
+        assert_eq!(tol, 10);
+        // snapshot 50.00 → 1% = 50 hundredths > the 10 minimum.
+        let snap_h = size_hundredths(50.0);
+        let tol = ((snap_h.abs() as f64 * 0.01).round() as i64).max(10);
+        assert_eq!(tol, 50);
     }
 
     #[test]
