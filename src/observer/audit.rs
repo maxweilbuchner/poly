@@ -146,6 +146,33 @@ pub fn classification_record(
     }
 }
 
+/// Helper: build a `GuardRejected` record for a reading the data-quality
+/// guard refused to bank into the daily max (spec §9).
+pub fn guard_rejected_record(
+    condition_id: &str,
+    label: &str,
+    icao: &str,
+    temp_c: i32,
+    observed_at: DateTime<Utc>,
+    raw: &str,
+    reason: &str,
+) -> AuditRecord {
+    AuditRecord {
+        version: 1,
+        ts: Utc::now(),
+        kind: AuditKind::GuardRejected,
+        condition_id: condition_id.to_string(),
+        label: label.to_string(),
+        icao: icao.to_string(),
+        details: serde_json::json!({
+            "temp_c": temp_c,
+            "observed_at": observed_at,
+            "raw": raw,
+            "reason": reason,
+        }),
+    }
+}
+
 fn status_serial(s: &PositionStatus) -> serde_json::Value {
     match s {
         PositionStatus::Safe => serde_json::json!({"kind": "safe"}),

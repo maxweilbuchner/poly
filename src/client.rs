@@ -11,8 +11,8 @@ use tokio::sync::Semaphore;
 use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
-    Market, MarketStatus, Order, OrderBook, OrderStatus, OrderType, Outcome, PlaceOrderParams,
-    Position, PriceLevel, PricePoint, Side,
+    Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
+    PlaceOrderParams, Position, PriceLevel, PricePoint, Side,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -418,6 +418,22 @@ impl PolyClient {
             .await
             .expect("semaphore closed");
         send_with_retry(build).await
+    }
+
+    /// Send a single request respecting the concurrency limit but with NO
+    /// automatic retry. Use this for non-idempotent writes (order placement)
+    /// where a blind retry of a 429/5xx could double-submit if the first
+    /// attempt actually landed server-side.
+    async fn throttled_send_once<F>(&self, build: F) -> reqwest::Result<reqwest::Response>
+    where
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        let _permit = self
+            .api_semaphore
+            .acquire()
+            .await
+            .expect("semaphore closed");
+        build().send().await
     }
 
     // ── Market search / discovery ─────────────────────────────────────────────
@@ -1046,6 +1062,48 @@ impl PolyClient {
         Ok(resp.json().await?)
     }
 
+    /// Fetch fill status for a single order by ID.
+    ///
+    /// Returns `Ok(None)` when the order is not found (a fully-matched FOK can
+    /// drop out of the live `/data/order` store); callers should then fall back
+    /// to matched-order history. Used by the executor to confirm a sell filled.
+    pub async fn get_order_status(&self, order_id: &str) -> Result<Option<OrderFillStatus>> {
+        let (auth, wallet) = self.require_auth()?;
+        let path = format!("/data/order/{}", order_id);
+        let url = format!("{}{}", self.clob_url, path);
+        let signer_str = format!("{:#x}", wallet.address());
+        let headers = auth.headers("GET", &path, None, &signer_str)?;
+
+        let resp = self
+            .throttled_send(|| self.http.get(&url).headers(headers.clone()))
+            .await
+            .map_err(net_err)?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(api_err(resp).await);
+        }
+        let body: serde_json::Value = resp.json().await?;
+        // The endpoint may wrap the order in `{"data": {...}}` or return it bare.
+        let obj = body
+            .get("data")
+            .cloned()
+            .filter(|v| v.is_object())
+            .unwrap_or(body);
+        if !obj.is_object() {
+            return Ok(None);
+        }
+        let status = parse_order_status(obj.get("status").and_then(|v| v.as_str()));
+        let size_matched = parse_value_f64(&obj.get("size_matched").cloned()).unwrap_or(0.0);
+        let original_size = parse_value_f64(&obj.get("original_size").cloned()).unwrap_or(0.0);
+        Ok(Some(OrderFillStatus {
+            status,
+            size_matched,
+            original_size,
+        }))
+    }
+
     // ── Positions ─────────────────────────────────────────────────────────────
 
     /// List current positions for the authenticated user.
@@ -1314,6 +1372,12 @@ impl PolyClient {
     /// `params.price` is in [0.01, 0.99].
     /// `params.size` is the number of shares (min 5, min $1 USDC).
     /// Returns the CLOB `orderID` on success.
+    ///
+    /// Sent via [`throttled_send_once`] with NO automatic retry: this is a
+    /// non-idempotent write, and a blind retry of a 429/5xx could double-submit
+    /// if the first attempt landed server-side. The `salt` is generated once
+    /// outside the send closure, so even an exchange-side replay would hash to
+    /// the same order and be rejected as a duplicate rather than filled twice.
     #[tracing::instrument(skip(self), fields(token_id = %params.token_id, side = ?params.side, price = params.price, size = params.size))]
     pub async fn place_order(&self, params: &PlaceOrderParams) -> Result<String> {
         let token_id = params.token_id.as_str();
@@ -1427,7 +1491,7 @@ impl PolyClient {
 
         let clob_url = self.clob_url.clone();
         let resp = self
-            .throttled_send(|| {
+            .throttled_send_once(|| {
                 self.http
                     .post(format!("{}/order", clob_url))
                     .headers(headers.clone())

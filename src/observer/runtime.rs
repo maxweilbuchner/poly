@@ -15,11 +15,11 @@ use chrono::Utc;
 use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::client::PolyClient;
-use crate::observer::audit::{classification_record, AuditLog};
+use crate::observer::audit::{classification_record, guard_rejected_record, AuditLog};
 use crate::observer::config::ObserverConfig;
 use crate::observer::executor::{spawn_executor, ExitStateMap, RiskEvent};
 use crate::observer::metar::{fetch_observations, MetarObservation};
-use crate::observer::persist::{load_exit_states, replay_observed_max};
+use crate::observer::persist::{load_exit_states, replay_observed_max_guarded};
 use crate::observer::signal::{classify, PositionStatus};
 use crate::observer::state::{
     bucket_index_of, ObserverSnapshot, WatchedMarketSnapshot, WatchedPosition,
@@ -117,11 +117,16 @@ pub fn spawn_observer_runtime(
         .expect("reqwest client build");
     let http = Arc::new(http);
 
+    // Authoritative freshness window for the feed-fresh flag; the executor
+    // enforces the same bound independently before any sell.
+    let staleness_secs = config.execution.metar_staleness_secs;
+
     // 1) One poller task per watched market.
     for market in &config.markets {
         let market = market.clone();
         let state = Arc::clone(states.get(&market.condition_id).expect("state present"));
         let http = Arc::clone(&http);
+        let audit = Arc::clone(&audit);
         let cancel = cancel.clone();
         tokio::spawn(async move {
             let tz: chrono_tz::Tz = match market.timezone.parse() {
@@ -154,12 +159,27 @@ pub fn spawn_observer_runtime(
                 // Rebuild observed_max from the 24 h window. Re-computing
                 // every minute is cheap (≤ 48 readings) and recovers
                 // correctly if a poll skipped some intermediate observations.
+                // Each reading passes the §9 plausibility guard before banking,
+                // so a garbled spike can never inflate the daily max.
                 let today_local = now.with_timezone(&tz).date_naive();
-                let observed_max = replay_observed_max(&observations, tz, today_local);
+                let forecast_high = state.lock().await.forecast_high_c;
+                let (observed_max, rejected) =
+                    replay_observed_max_guarded(&observations, tz, today_local, forecast_high);
+                for r in &rejected {
+                    audit.append(&guard_rejected_record(
+                        &market.condition_id,
+                        &market.label,
+                        &market.icao,
+                        r.temp_c,
+                        r.observed_at,
+                        &r.raw,
+                        r.reason,
+                    ));
+                }
                 let latest = observations.first().cloned();
                 let feed_fresh = latest
                     .as_ref()
-                    .is_some_and(|o| (now - o.observed_at).num_seconds() < 2400);
+                    .is_some_and(|o| (now - o.observed_at).num_seconds() < staleness_secs as i64);
 
                 let mut s = state.lock().await;
                 s.observed_max_c = observed_max;
@@ -282,6 +302,8 @@ pub fn spawn_observer_runtime(
                             neg_risk: false,
                             side_held: p.side,
                             size: p.size,
+                            observed_at: s.latest_metar.as_ref().map(|o| o.observed_at),
+                            feed_fresh: s.feed_fresh,
                             triggered_at: Utc::now(),
                         });
                     }

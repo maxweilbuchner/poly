@@ -141,6 +141,17 @@ pub struct Position {
     pub redeemable: bool,
 }
 
+/// Terminal-ish fill state of a single order, fetched from `/data/order/<id>`.
+/// Used by the StopLossExecutor to confirm a FOK sell actually filled before
+/// recording the position as exited.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct OrderFillStatus {
+    pub status: OrderStatus,
+    pub size_matched: f64,
+    pub original_size: f64,
+}
+
 // ── Order Type ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Default)]

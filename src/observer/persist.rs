@@ -97,6 +97,16 @@ pub fn replay_observed_max(
     tz: Tz,
     local_day: NaiveDate,
 ) -> Option<i32> {
+    let (day_start_utc, day_end_utc) = local_day_window_utc(tz, local_day)?;
+    observations
+        .iter()
+        .filter(|o| o.observed_at >= day_start_utc && o.observed_at < day_end_utc)
+        .filter_map(|o| o.temp_c)
+        .max()
+}
+
+/// The UTC `[start, end)` instants bounding `local_day` at `tz`.
+fn local_day_window_utc(tz: Tz, local_day: NaiveDate) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     let day_start_local = tz
         .from_local_datetime(&local_day.and_hms_opt(0, 0, 0)?)
         .single()?;
@@ -104,14 +114,63 @@ pub fn replay_observed_max(
     let day_end_local = tz
         .from_local_datetime(&next_day.and_hms_opt(0, 0, 0)?)
         .single()?;
-    let day_start_utc: DateTime<Utc> = day_start_local.with_timezone(&Utc);
-    let day_end_utc: DateTime<Utc> = day_end_local.with_timezone(&Utc);
+    Some((
+        day_start_local.with_timezone(&Utc),
+        day_end_local.with_timezone(&Utc),
+    ))
+}
 
-    observations
+/// A reading the data-quality guard refused to bank into the daily max.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RejectedReading {
+    pub temp_c: i32,
+    pub observed_at: DateTime<Utc>,
+    pub raw: String,
+    pub reason: &'static str,
+}
+
+/// Like [`replay_observed_max`], but runs each in-window reading through the
+/// spec §9 plausibility guard ([`crate::observer::metar::is_implausible`])
+/// before banking it. Readings are processed chronologically so the running
+/// max each reading is checked against is the one banked so far. A spurious
+/// spike (jump > 4 °C above the banked max, or > 4 °C above forecast) is
+/// dropped and returned in the rejected list for the caller to audit — it
+/// never inflates the daily max and so can never trigger a HardKill sell.
+pub fn replay_observed_max_guarded(
+    observations: &[MetarObservation],
+    tz: Tz,
+    local_day: NaiveDate,
+    forecast_high: Option<f64>,
+) -> (Option<i32>, Vec<RejectedReading>) {
+    let Some((day_start_utc, day_end_utc)) = local_day_window_utc(tz, local_day) else {
+        return (None, Vec::new());
+    };
+    // Oldest → newest so the running max only ever reflects earlier readings.
+    let mut in_window: Vec<&MetarObservation> = observations
         .iter()
         .filter(|o| o.observed_at >= day_start_utc && o.observed_at < day_end_utc)
-        .filter_map(|o| o.temp_c)
-        .max()
+        .filter(|o| o.temp_c.is_some())
+        .collect();
+    in_window.sort_by_key(|o| o.observed_at);
+
+    let mut running_max: Option<i32> = None;
+    let mut rejected = Vec::new();
+    for o in in_window {
+        let temp = o.temp_c.expect("filtered to Some above");
+        if let Some(reason) =
+            crate::observer::metar::is_implausible(running_max, temp, forecast_high)
+        {
+            rejected.push(RejectedReading {
+                temp_c: temp,
+                observed_at: o.observed_at,
+                raw: o.raw.clone(),
+                reason,
+            });
+            continue;
+        }
+        running_max = Some(running_max.map_or(temp, |m| m.max(temp)));
+    }
+    (running_max, rejected)
 }
 
 #[cfg(test)]
@@ -156,6 +215,37 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 5, 27, 0, 0, 0).unwrap(),
         )];
         assert_eq!(replay_observed_max(&observations, tz, day), None);
+    }
+
+    #[test]
+    fn guarded_replay_rejects_implausible_spike() {
+        let tz: Tz = "Asia/Shanghai".parse().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 5, 29).unwrap();
+        // 14:00 local = 06:00 UTC; readings climb 25 → 27 then a garbled 40.
+        let observations = vec![
+            obs(25, Utc.with_ymd_and_hms(2026, 5, 29, 4, 0, 0).unwrap()),
+            obs(27, Utc.with_ymd_and_hms(2026, 5, 29, 6, 0, 0).unwrap()),
+            obs(40, Utc.with_ymd_and_hms(2026, 5, 29, 7, 0, 0).unwrap()),
+        ];
+        let (max, rejected) = replay_observed_max_guarded(&observations, tz, day, None);
+        assert_eq!(max, Some(27), "spike must not inflate the banked max");
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].temp_c, 40);
+    }
+
+    #[test]
+    fn guarded_replay_matches_plain_when_all_plausible() {
+        let tz: Tz = "Asia/Shanghai".parse().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 5, 29).unwrap();
+        let observations = vec![
+            obs(22, Utc.with_ymd_and_hms(2026, 5, 29, 2, 0, 0).unwrap()),
+            obs(25, Utc.with_ymd_and_hms(2026, 5, 29, 4, 0, 0).unwrap()),
+            obs(27, Utc.with_ymd_and_hms(2026, 5, 29, 6, 0, 0).unwrap()),
+        ];
+        let (max, rejected) = replay_observed_max_guarded(&observations, tz, day, None);
+        assert_eq!(max, replay_observed_max(&observations, tz, day));
+        assert_eq!(max, Some(27));
+        assert!(rejected.is_empty());
     }
 
     #[test]

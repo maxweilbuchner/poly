@@ -21,7 +21,7 @@ use crate::observer::audit::{AuditKind, AuditLog, AuditRecord};
 use crate::observer::config::{ExecutionConfig, ExecutionMode};
 use crate::observer::persist::save_exit_states;
 use crate::observer::state::{ExitState, PositionSide};
-use crate::types::{OrderType, PlaceOrderParams, Side};
+use crate::types::{OrderStatus, OrderType, PlaceOrderParams, Side};
 
 /// One trigger event from the classifier into the executor. Only `HardKill`
 /// reaches the executor; SoftAdverse stays alert-only forever per spec.
@@ -34,6 +34,13 @@ pub struct RiskEvent {
     pub neg_risk: bool,
     pub side_held: PositionSide,
     pub size: f64,
+    /// Timestamp of the latest METAR backing this trigger. `None` when no
+    /// observation has been seen yet — the executor refuses to act on a sell
+    /// it can't anchor to a fresh reading.
+    pub observed_at: Option<chrono::DateTime<Utc>>,
+    /// The poller's view of feed freshness at trigger time (display/debug).
+    /// The executor re-derives staleness from `observed_at` authoritatively.
+    pub feed_fresh: bool,
     /// When the classifier emitted this event, for staleness debug.
     pub triggered_at: chrono::DateTime<Utc>,
 }
@@ -96,6 +103,40 @@ pub fn spawn_executor(
                 }
                 map.insert(event.condition_id.clone(), ExitState::Triggered);
                 save_exit_states(&map);
+            }
+
+            // ── Staleness guard (spec §9) ────────────────────────────────
+            // Never act on a sell we can't anchor to a fresh METAR. A wedged
+            // NOAA feed must not let an hours-old overshoot fire a real order.
+            match event.observed_at {
+                Some(obs_at) => {
+                    let age = (Utc::now() - obs_at).num_seconds();
+                    if age < 0 || age as u64 > cfg.metar_staleness_secs {
+                        let reason = format!(
+                            "METAR stale: {}s old (max {}s)",
+                            age, cfg.metar_staleness_secs
+                        );
+                        write_skip(&audit, &event, &reason);
+                        transition(
+                            &exit_states,
+                            &event.condition_id,
+                            ExitState::Blocked { reason },
+                        )
+                        .await;
+                        continue;
+                    }
+                }
+                None => {
+                    let reason = "no METAR observation — cannot confirm freshness".to_string();
+                    write_skip(&audit, &event, &reason);
+                    transition(
+                        &exit_states,
+                        &event.condition_id,
+                        ExitState::Blocked { reason },
+                    )
+                    .await;
+                    continue;
+                }
             }
 
             // ── Pre-trade rechecks ───────────────────────────────────────
@@ -232,18 +273,52 @@ pub fn spawn_executor(
                         best_bid,
                         Some(order_id.clone()),
                     ));
-                    // FAK either fills fully or is cancelled. Without a fill
-                    // callback we mark Exited optimistically; PR 3.x adds a
-                    // status poll to confirm the filled size. The audit log
-                    // record already carries the order_id for reconciliation.
-                    transition(
-                        &exit_states,
-                        &event.condition_id,
-                        ExitState::Exited {
-                            filled_size: params.size,
-                        },
-                    )
-                    .await;
+                    // A FOK either fills fully or is cancelled, but `place_order`
+                    // returns only an ID — so confirm the real outcome before
+                    // recording it. We must never mark `Exited` on an order that
+                    // didn't fill (the idempotency guard would then refuse to
+                    // ever retry the still-held losing position).
+                    match confirm_fill(&client, &order_id, params.size).await {
+                        FillOutcome::Filled(filled_size) => {
+                            audit.append(&fill_record(&event, &order_id, filled_size));
+                            transition(
+                                &exit_states,
+                                &event.condition_id,
+                                ExitState::Exited { filled_size },
+                            )
+                            .await;
+                        }
+                        FillOutcome::NotFilled(reason) => {
+                            let reason = format!("order did not fill: {}", reason);
+                            tracing::warn!(cid = %event.condition_id, oid = %order_id, "{}", reason);
+                            write_skip(&audit, &event, &reason);
+                            // Retryable: a later tick can re-price and re-submit.
+                            transition(
+                                &exit_states,
+                                &event.condition_id,
+                                ExitState::Blocked { reason },
+                            )
+                            .await;
+                        }
+                        FillOutcome::Indeterminate(reason) => {
+                            // We placed an order but can't confirm its fate.
+                            // Stay `Submitting` so we never double-sell — the
+                            // operator reconciles from the audit log + order_id.
+                            tracing::error!(
+                                cid = %event.condition_id,
+                                oid = %order_id,
+                                "fill UNCONFIRMED ({}); leaving Submitting for manual review",
+                                reason
+                            );
+                            write_skip(&audit, &event, &format!("fill unconfirmed: {}", reason));
+                            transition(
+                                &exit_states,
+                                &event.condition_id,
+                                ExitState::Submitting { filled_size: 0.0 },
+                            )
+                            .await;
+                        }
+                    }
                 }
                 Err(e) => {
                     let reason = format!("place_order failed: {}", e);
@@ -268,6 +343,78 @@ pub fn spawn_executor(
         }
         tracing::debug!("executor exiting");
     });
+}
+
+/// Outcome of confirming a placed order actually filled.
+enum FillOutcome {
+    /// Confirmed matched, carrying the real filled size.
+    Filled(f64),
+    /// Confirmed the order did not fill (cancelled / zero matched) — retryable.
+    NotFilled(String),
+    /// Could not determine the fate of the order — do NOT retry (double-sell
+    /// risk); leave for manual reconciliation.
+    Indeterminate(String),
+}
+
+/// Poll the CLOB for the fate of a just-placed FOK sell. FOK orders settle
+/// immediately, but the status may take a beat to be queryable, so we poll a
+/// handful of times. A fully-matched FOK can drop out of the live order store
+/// (404 → `Ok(None)`); in that case we reconcile against matched history.
+async fn confirm_fill(client: &PolyClient, order_id: &str, requested_size: f64) -> FillOutcome {
+    const MAX_ATTEMPTS: u32 = 6;
+    for attempt in 0..MAX_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        match client.get_order_status(order_id).await {
+            Ok(Some(st)) => match st.status {
+                OrderStatus::Filled => {
+                    let filled = if st.size_matched > 0.0 {
+                        st.size_matched
+                    } else {
+                        requested_size
+                    };
+                    return FillOutcome::Filled(filled);
+                }
+                OrderStatus::Cancelled => {
+                    return FillOutcome::NotFilled("FOK cancelled without fill".into());
+                }
+                // Still settling — keep polling.
+                OrderStatus::Live | OrderStatus::PartiallyFilled | OrderStatus::Unknown => {}
+            },
+            Ok(None) => {
+                // Not in the live store — likely a fully-matched FOK that has
+                // already rolled into history. Reconcile by ID there.
+                if let Ok(history) = client.get_order_history(50).await {
+                    if let Some(o) = history.iter().find(|o| o.id == order_id) {
+                        if o.size_matched > 0.0 {
+                            return FillOutcome::Filled(o.size_matched);
+                        }
+                        return FillOutcome::NotFilled("order found in history, 0 matched".into());
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(oid = %order_id, "order-status poll failed: {}", e);
+            }
+        }
+    }
+    FillOutcome::Indeterminate("fill status unconfirmed after polling".into())
+}
+
+fn fill_record(event: &RiskEvent, order_id: &str, filled_size: f64) -> AuditRecord {
+    AuditRecord {
+        version: 1,
+        ts: Utc::now(),
+        kind: AuditKind::Fill,
+        condition_id: event.condition_id.clone(),
+        label: event.label.clone(),
+        icao: event.icao.clone(),
+        details: serde_json::json!({
+            "order_id": order_id,
+            "filled_size": filled_size,
+        }),
+    }
 }
 
 async fn recheck_live_size(client: &PolyClient, event: &RiskEvent) -> Result<f64, String> {
@@ -362,6 +509,8 @@ mod tests {
             neg_risk: false,
             side_held: PositionSide::Yes,
             size: 5.0,
+            observed_at: Some(Utc::now()),
+            feed_fresh: true,
             triggered_at: Utc::now(),
         }
     }
