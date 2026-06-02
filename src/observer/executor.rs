@@ -1,7 +1,7 @@
 //! StopLossExecutor — the only task allowed to place orders.
 //!
 //! Consumes `RiskEvent::HardKill` from an mpsc, runs pre-trade rechecks,
-//! prices a marketable-FAK sell against the live book, places it via
+//! prices a marketable IOC (fill-and-kill) sell against the live book, places it via
 //! `PolyClient::place_order`, and persists the resulting `ExitState`. All
 //! safety rails (slippage cap, floor, staleness guard, circuit breaker,
 //! kill switch, idempotency, dry_run gate) live in this file so trade
@@ -164,7 +164,7 @@ pub fn spawn_executor(
                 continue;
             }
 
-            // ── Price the marketable-limit FAK sell ──────────────────────
+            // ── Price the marketable-limit IOC sell ──────────────────────
             let book = match client.get_order_book(&event.token_id).await {
                 Ok(b) => b,
                 Err(e) => {
@@ -227,7 +227,7 @@ pub fn spawn_executor(
                 tracing::info!(
                     cid = %event.condition_id,
                     icao = %event.icao,
-                    "dry_run: HardKill would place FAK sell at {:.4} x {:.2}",
+                    "dry_run: HardKill would place IOC sell at {:.4} x {:.2}",
                     limit_price,
                     real_size
                 );
@@ -260,7 +260,12 @@ pub fn spawn_executor(
                 price: priced,
                 size: sized,
                 side: Side::Sell,
-                order_type: OrderType::Fok,
+                // IOC (fill-and-kill): take whatever the book offers at or above
+                // our slippage-capped limit *now*, cancel the rest. A stop-loss
+                // must not be all-or-nothing — a FOK gets rejected wholesale on a
+                // thin/falling book (exactly when we need out), leaving the losing
+                // position fully exposed. A partial exit is strictly better.
+                order_type: OrderType::Ioc,
                 expiry: None,
                 neg_risk: event.neg_risk,
             };
@@ -274,11 +279,12 @@ pub fn spawn_executor(
                         best_bid,
                         Some(order_id.clone()),
                     ));
-                    // A FOK either fills fully or is cancelled, but `place_order`
-                    // returns only an ID — so confirm the real outcome before
-                    // recording it. We must never mark `Exited` on an order that
-                    // didn't fill (the idempotency guard would then refuse to
-                    // ever retry the still-held losing position).
+                    // An IOC fills what the book offers immediately and cancels
+                    // the rest, but `place_order` returns only an ID — so confirm
+                    // the real outcome before recording it. We must never mark
+                    // `Exited` on an order that didn't fill (the idempotency guard
+                    // would then refuse to ever retry the still-held losing
+                    // position). A partial fill is recorded with the matched size.
                     match confirm_fill(&client, &order_id, params.size).await {
                         FillOutcome::Filled(filled_size) => {
                             audit.append(&fill_record(&event, &order_id, filled_size));
@@ -352,34 +358,50 @@ enum FillOutcome {
     Indeterminate(String),
 }
 
-/// Poll the CLOB for the fate of a just-placed FOK sell. FOK orders settle
-/// immediately, but the status may take a beat to be queryable, so we poll a
-/// handful of times. A fully-matched FOK can drop out of the live order store
-/// (404 → `Ok(None)`); in that case we reconcile against matched history.
+/// Poll the CLOB for the fate of a just-placed IOC sell. IOC orders settle
+/// immediately — matching what the book offers now and cancelling the rest —
+/// but the status may take a beat to be queryable, so we poll a handful of
+/// times. The order can resolve three ways: fully matched, partially matched
+/// (remainder cancelled), or zero matched. We treat *any* matched size as a
+/// fill so the executor records the shares actually sold; only a genuine
+/// zero-match is `NotFilled`. A fully-matched order can drop out of the live
+/// store (404 → `Ok(None)`); in that case we reconcile against matched history.
 async fn confirm_fill(client: &PolyClient, order_id: &str, requested_size: f64) -> FillOutcome {
     const MAX_ATTEMPTS: u32 = 6;
+    // Largest matched size seen across polls. If we exhaust attempts without a
+    // terminal status but have observed a partial match, that match is real and
+    // must be recorded rather than left Indeterminate.
+    let mut best_matched = 0.0_f64;
     for attempt in 0..MAX_ATTEMPTS {
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         match client.get_order_status(order_id).await {
-            Ok(Some(st)) => match st.status {
-                OrderStatus::Filled => {
-                    let filled = if st.size_matched > 0.0 {
-                        st.size_matched
-                    } else {
-                        requested_size
-                    };
-                    return FillOutcome::Filled(filled);
+            Ok(Some(st)) => {
+                best_matched = best_matched.max(st.size_matched);
+                match st.status {
+                    OrderStatus::Filled => {
+                        let filled = if st.size_matched > 0.0 {
+                            st.size_matched
+                        } else {
+                            requested_size
+                        };
+                        return FillOutcome::Filled(filled);
+                    }
+                    // Terminal for an IOC: the unmatched remainder is cancelled.
+                    // A non-zero match is a real partial exit, not a failure.
+                    OrderStatus::Cancelled => {
+                        if st.size_matched > 0.0 {
+                            return FillOutcome::Filled(st.size_matched);
+                        }
+                        return FillOutcome::NotFilled("IOC cancelled with 0 matched".into());
+                    }
+                    // Still settling — keep polling.
+                    OrderStatus::Live | OrderStatus::PartiallyFilled | OrderStatus::Unknown => {}
                 }
-                OrderStatus::Cancelled => {
-                    return FillOutcome::NotFilled("FOK cancelled without fill".into());
-                }
-                // Still settling — keep polling.
-                OrderStatus::Live | OrderStatus::PartiallyFilled | OrderStatus::Unknown => {}
-            },
+            }
             Ok(None) => {
-                // Not in the live store — likely a fully-matched FOK that has
+                // Not in the live store — likely a matched order that has
                 // already rolled into history. Reconcile by ID there.
                 if let Ok(history) = client.get_order_history(50).await {
                     if let Some(o) = history.iter().find(|o| o.id == order_id) {
@@ -394,6 +416,11 @@ async fn confirm_fill(client: &PolyClient, order_id: &str, requested_size: f64) 
                 tracing::warn!(oid = %order_id, "order-status poll failed: {}", e);
             }
         }
+    }
+    if best_matched > 0.0 {
+        // We saw a partial match but never a terminal status. The shares moved,
+        // so record the exit rather than risk re-selling them on a retry.
+        return FillOutcome::Filled(best_matched);
     }
     FillOutcome::Indeterminate("fill status unconfirmed after polling".into())
 }

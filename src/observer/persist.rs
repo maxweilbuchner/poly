@@ -7,6 +7,7 @@
 //!   running daily max for a given station + local day.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -80,8 +81,32 @@ fn save_exit_states_to(path: &std::path::Path, entries: &HashMap<String, ExitSta
         version: EXIT_STATES_VERSION,
         entries: entries.clone(),
     };
-    if let Ok(text) = serde_json::to_string(&file) {
-        let _ = std::fs::write(path, text);
+    let Ok(text) = serde_json::to_string(&file) else {
+        return;
+    };
+    // Atomic write. A crash mid-write must never leave a truncated file: the
+    // loader treats an unparseable file as an empty map (forward-compat), so a
+    // torn write would *forget* an in-flight `Submitting` exit and let the
+    // executor re-fire it on restart — a double-sell. Write to a sibling temp
+    // file, fsync it, then rename over the target (atomic on the same fs), so a
+    // reader always sees either the old file or the fully-written new one.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let wrote = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    match wrote {
+        Ok(()) => {
+            let _ = std::fs::rename(&tmp, path);
+        }
+        Err(e) => {
+            tracing::warn!("failed to persist exit states: {}", e);
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -265,6 +290,32 @@ mod tests {
             loaded.get("0xdef"),
             Some(&ExitState::Exited { filled_size: 10.0 })
         );
+    }
+
+    #[test]
+    fn atomic_save_overwrites_and_leaves_no_temp() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path();
+
+        let mut first = HashMap::new();
+        first.insert("0xabc".into(), ExitState::Triggered);
+        save_exit_states_to(path, &first);
+
+        // Overwrite with new state; the rename must replace it atomically.
+        let mut second = HashMap::new();
+        second.insert("0xabc".into(), ExitState::Exited { filled_size: 7.0 });
+        save_exit_states_to(path, &second);
+
+        let loaded = load_exit_states_from(path);
+        assert_eq!(
+            loaded.get("0xabc"),
+            Some(&ExitState::Exited { filled_size: 7.0 })
+        );
+
+        // The sibling temp file must not survive a successful write.
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(".tmp");
+        assert!(!std::path::PathBuf::from(sidecar).exists());
     }
 
     #[test]
