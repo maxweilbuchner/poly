@@ -462,12 +462,17 @@ fn build_position_items(
 
 /// Unified status for a position: "won"/"lost" once resolved, "pending" once past
 /// close but unresolved, otherwise the time-to-expiry label ("exp 3h" etc.).
+///
+/// Win/loss reads the actual market resolution (`Position::won`), never a
+/// last-trade-price heuristic — a position that won but last traded below 1.0
+/// must still show "won".
 fn compute_status(p: &Position, end: Option<&str>) -> (String, Color) {
     if p.market_closed {
-        return if p.current_price > 0.95 {
-            ("won".to_string(), theme::GREEN)
-        } else {
-            ("lost".to_string(), theme::RED)
+        return match p.won {
+            Some(true) => ("won".to_string(), theme::GREEN),
+            Some(false) => ("lost".to_string(), theme::RED),
+            // Closed but resolution not yet available — don't guess.
+            None => ("pending".to_string(), theme::YELLOW),
         };
     }
     match end {
@@ -759,4 +764,51 @@ fn auth_error_paragraph<'a>(err: &'a str, block: Block<'a>) -> Paragraph<'a> {
         }
     }
     Paragraph::new(lines).block(block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pos(market_closed: bool, won: Option<bool>, current_price: f64) -> Position {
+        Position {
+            market_id: "0xabc".to_string(),
+            market_question: "q".to_string(),
+            outcome: "Yes".to_string(),
+            token_id: "1".to_string(),
+            size: 10.0,
+            avg_price: 0.5,
+            current_price,
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: false,
+            market_closed,
+            won,
+            redeemable: false,
+        }
+    }
+
+    #[test]
+    fn won_position_below_threshold_still_reads_won() {
+        // Genuinely won but last traded at 0.93 — must not be mislabelled "lost".
+        let (label, color) = compute_status(&pos(true, Some(true), 0.93), None);
+        assert_eq!(label, "won");
+        assert_eq!(color, theme::GREEN);
+    }
+
+    #[test]
+    fn lost_position_reads_lost() {
+        let (label, color) = compute_status(&pos(true, Some(false), 0.07), None);
+        assert_eq!(label, "lost");
+        assert_eq!(color, theme::RED);
+    }
+
+    #[test]
+    fn closed_without_resolution_reads_pending() {
+        // High last-trade price must not be taken as a win when unresolved.
+        let (label, color) = compute_status(&pos(true, None, 0.99), None);
+        assert_eq!(label, "pending");
+        assert_eq!(color, theme::YELLOW);
+    }
 }

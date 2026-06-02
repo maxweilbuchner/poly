@@ -1162,6 +1162,7 @@ impl PolyClient {
                 end_date: None,
                 neg_risk: false,
                 market_closed: false,
+                won: None,
                 redeemable: false,
             })
             .collect();
@@ -1187,37 +1188,53 @@ impl PolyClient {
                 let sem = self.api_semaphore.clone();
                 let cid = cid.clone();
                 async move {
-                    let result: Option<(Option<String>, bool, bool)> = async {
+                    let result: Option<(Option<String>, bool, bool, Option<String>)> = async {
                         let _permit = sem.acquire().await.expect("semaphore closed");
                         let r = send_with_retry(|| http.get(&url)).await.ok()?;
                         if !r.status().is_success() {
                             return None;
                         }
                         let gm: GammaMarket = r.json().await.ok()?;
-                        Some((gm.end_date, gm.neg_risk, gm.closed))
+                        let resolution =
+                            derive_resolution(gm.outcomes.as_deref(), gm.outcome_prices.as_deref());
+                        Some((gm.end_date, gm.neg_risk, gm.closed, resolution))
                     }
                     .await;
-                    let (end_date, neg_risk, closed) = result.unwrap_or((None, false, false));
-                    (cid, end_date, neg_risk, closed)
+                    let (end_date, neg_risk, closed, resolution) =
+                        result.unwrap_or((None, false, false, None));
+                    (cid, end_date, neg_risk, closed, resolution)
                 }
             })
             .collect();
 
-        let market_map: HashMap<String, (Option<String>, bool, bool)> = join_all(futs)
-            .await
-            .into_iter()
-            .map(|(cid, end_date, neg_risk, closed)| (cid, (end_date, neg_risk, closed)))
-            .collect();
+        let market_map: HashMap<String, (Option<String>, bool, bool, Option<String>)> =
+            join_all(futs)
+                .await
+                .into_iter()
+                .map(|(cid, end_date, neg_risk, closed, resolution)| {
+                    (cid, (end_date, neg_risk, closed, resolution))
+                })
+                .collect();
 
         for p in &mut positions {
-            if let Some((end_date, neg_risk, closed)) = market_map.get(&p.market_id) {
+            if let Some((end_date, neg_risk, closed, resolution)) = market_map.get(&p.market_id) {
                 p.end_date = end_date.clone();
                 p.neg_risk = *neg_risk;
                 p.market_closed = *closed;
-                // A position is redeemable when the market is closed (resolved) and this
-                // outcome won (curPrice → 1.0).  neg-risk markets use a different adapter
-                // contract not yet supported here.
-                p.redeemable = *closed && p.current_price > 0.95 && !*neg_risk;
+                // Win/loss is the actual market resolution (winning outcome from
+                // `outcomePrices`), not a last-trade-price guess: a position that
+                // truly won but last traded at 0.93 must still read "won" and be
+                // redeemable. A position is redeemable when the market is closed,
+                // this outcome won, and the market is not neg-risk (which uses a
+                // different adapter contract not yet supported here).
+                p.won = if *closed {
+                    resolution
+                        .as_ref()
+                        .map(|win| win.eq_ignore_ascii_case(&p.outcome))
+                } else {
+                    None
+                };
+                p.redeemable = *closed && p.won == Some(true) && !*neg_risk;
             }
         }
 
@@ -1276,6 +1293,7 @@ impl PolyClient {
                 end_date: None,
                 neg_risk: false,
                 market_closed: false,
+                won: None,
                 redeemable: false,
             })
             .collect();
@@ -1299,34 +1317,49 @@ impl PolyClient {
                 let sem = self.api_semaphore.clone();
                 let cid = cid.clone();
                 async move {
-                    let result: Option<(Option<String>, bool, bool)> = async {
+                    let result: Option<(Option<String>, bool, bool, Option<String>)> = async {
                         let _permit = sem.acquire().await.expect("semaphore closed");
                         let r = send_with_retry(|| http.get(&url)).await.ok()?;
                         if !r.status().is_success() {
                             return None;
                         }
                         let gm: GammaMarket = r.json().await.ok()?;
-                        Some((gm.end_date, gm.neg_risk, gm.closed))
+                        let resolution =
+                            derive_resolution(gm.outcomes.as_deref(), gm.outcome_prices.as_deref());
+                        Some((gm.end_date, gm.neg_risk, gm.closed, resolution))
                     }
                     .await;
-                    let (end_date, neg_risk, closed) = result.unwrap_or((None, false, false));
-                    (cid, end_date, neg_risk, closed)
+                    let (end_date, neg_risk, closed, resolution) =
+                        result.unwrap_or((None, false, false, None));
+                    (cid, end_date, neg_risk, closed, resolution)
                 }
             })
             .collect();
 
-        let market_map: HashMap<String, (Option<String>, bool, bool)> = join_all(futs)
-            .await
-            .into_iter()
-            .map(|(cid, end_date, neg_risk, closed)| (cid, (end_date, neg_risk, closed)))
-            .collect();
+        let market_map: HashMap<String, (Option<String>, bool, bool, Option<String>)> =
+            join_all(futs)
+                .await
+                .into_iter()
+                .map(|(cid, end_date, neg_risk, closed, resolution)| {
+                    (cid, (end_date, neg_risk, closed, resolution))
+                })
+                .collect();
 
         for p in &mut positions {
-            if let Some((end_date, neg_risk, closed)) = market_map.get(&p.market_id) {
+            if let Some((end_date, neg_risk, closed, resolution)) = market_map.get(&p.market_id) {
                 p.end_date = end_date.clone();
                 p.neg_risk = *neg_risk;
                 p.market_closed = *closed;
-                p.redeemable = *closed && p.current_price > 0.95 && !*neg_risk;
+                // Win/loss from the actual resolution, not a price cutoff (see
+                // `get_positions`).
+                p.won = if *closed {
+                    resolution
+                        .as_ref()
+                        .map(|win| win.eq_ignore_ascii_case(&p.outcome))
+                } else {
+                    None
+                };
+                p.redeemable = *closed && p.won == Some(true) && !*neg_risk;
             }
         }
 

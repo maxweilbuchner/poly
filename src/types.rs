@@ -136,6 +136,11 @@ pub struct Position {
     pub neg_risk: bool,
     /// True when the market has closed/resolved (regardless of win/loss).
     pub market_closed: bool,
+    /// Won/lost truth once the market has resolved, derived from the market's
+    /// settlement `outcomePrices` (the winning outcome settles to 1.0) — not a
+    /// last-trade-price guess. `Some(true)` = this outcome won, `Some(false)` =
+    /// lost, `None` = unresolved or resolution data unavailable.
+    pub won: Option<bool>,
     /// True when the market is resolved and this position holds the winning outcome.
     /// Eligible for on-chain redemption via ConditionalTokens.redeemPositions().
     pub redeemable: bool,
