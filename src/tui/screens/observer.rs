@@ -1,8 +1,10 @@
 //! Observer tab — read-only view of the METAR-driven stop-loss observer.
 //!
-//! Layout: one fixed-width row per watched market plus a dim sub-row with
-//! the raw METAR string. Columns are right-aligned for numbers and padded
-//! to fixed widths so eyes can scan a column without drift.
+//! Layout: one row per watched market plus a dim sub-row with the raw METAR
+//! string. Every column is a fixed width except Location, which flexes with
+//! the terminal so the table fills the panel; the Age column is pinned to the
+//! right edge (see `flexible_widths`). Numbers are right-aligned so eyes can
+//! scan a column without drift.
 
 use chrono::Utc;
 use ratatui::{
@@ -45,6 +47,26 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     render_header(f, chunks[0], app, snapshot.markets.len());
     render_column_titles(f, chunks[1]);
     render_table(f, chunks[2], snapshot.markets.as_slice());
+}
+
+// ── Responsive column geometry ────────────────────────────────────────────────
+// Every column except Location is fixed-width. Location absorbs the slack up to
+// `LOC_MAX`, and any width beyond that becomes a spacer in front of the Age
+// column so Age always hugs the right edge as the terminal is resized.
+const LOC_MIN: usize = 14;
+const LOC_MAX: usize = 40;
+
+/// `(location_width, spacer_before_age, metar_width)` for a given inner width.
+fn flexible_widths(width: u16) -> (usize, usize, usize) {
+    const FIXED: usize =
+        2 + ICAO_W + DATE_W + SIDE_W + BUCKET_W + SIZE_W + MAX_W + FCST_W + STATUS_W + AGE_W;
+    let total = width as usize;
+    let avail = total.saturating_sub(FIXED);
+    let loc = avail.clamp(LOC_MIN, LOC_MAX);
+    let spacer = avail.saturating_sub(loc);
+    // METAR sub-line spans the full width less the "    ↳ " indent.
+    let metar = total.saturating_sub(6).max(8);
+    (loc, spacer, metar)
 }
 
 fn render_disabled(f: &mut Frame, area: Rect) {
@@ -125,12 +147,12 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, market_count: usize) {
 }
 
 // ── Column geometry ──────────────────────────────────────────────────────────
-// Right edge of each column. Used by the title row and the data rows so the
+// Fixed widths for every column except Location (which flexes — see
+// `flexible_widths`). Shared by the title row and the data rows so the
 // alignment can't drift.
 const ICAO_W: usize = 5; // "ZGGG "
-const LOC_W: usize = 18; // "Guangzhou high    "
 const DATE_W: usize = 11; // "2026-05-29 "
-const SIDE_W: usize = 4; // "YES " or "NO  "
+const SIDE_W: usize = 5; // "YES  " or "NO   " (trailing gap before Bucket)
 const BUCKET_W: usize = 8; // "≤23°C   " / "26°C    " / "≥29°C   "
 const SIZE_W: usize = 7; // "  5.00 "
 const MAX_W: usize = 6; // " 27°C "
@@ -139,13 +161,14 @@ const STATUS_W: usize = 14; // " HARD KILL    "
 const AGE_W: usize = 8; // " 17m ago"
 
 fn render_column_titles(f: &mut Frame, area: Rect) {
-    let title = |s: &'static str, w: usize| {
+    let (loc_w, spacer_w, _) = flexible_widths(area.width);
+    let title = |s: &str, w: usize| {
         Span::styled(
             format!("{:<w$}", s, w = w),
             Style::default().fg(theme::VERY_DIM),
         )
     };
-    let title_r = |s: &'static str, w: usize| {
+    let title_r = |s: &str, w: usize| {
         Span::styled(
             format!("{:>w$}", s, w = w),
             Style::default().fg(theme::VERY_DIM),
@@ -154,14 +177,15 @@ fn render_column_titles(f: &mut Frame, area: Rect) {
     let line = Line::from(vec![
         Span::raw("  "),
         title("ICAO", ICAO_W),
-        title("Location", LOC_W),
+        title("Location", loc_w),
         title("Date", DATE_W),
         title("Side", SIDE_W),
         title("Bucket", BUCKET_W),
         title_r("Size", SIZE_W),
-        title_r(" Max", MAX_W),
-        title_r(" Fcst", FCST_W),
-        title("  Status", STATUS_W),
+        title_r("Max", MAX_W),
+        title_r("Fcst", FCST_W),
+        title(" Status", STATUS_W),
+        Span::raw(" ".repeat(spacer_w)),
         title_r("Age", AGE_W),
     ]);
     f.render_widget(Paragraph::new(line), area);
@@ -184,11 +208,12 @@ fn render_table(f: &mut Frame, area: Rect, markets: &[WatchedMarketSnapshot]) {
     let mut sorted: Vec<&WatchedMarketSnapshot> = markets.iter().collect();
     sorted.sort_by_key(|m| status_priority(&m.status));
 
+    let (loc_w, spacer_w, metar_w) = flexible_widths(area.width);
     let now = Utc::now();
     let mut items: Vec<ListItem> = Vec::with_capacity(sorted.len() * 2);
     for m in &sorted {
-        items.push(ListItem::new(row_main(m, now)));
-        items.push(ListItem::new(row_metar(m)));
+        items.push(ListItem::new(row_main(m, now, loc_w, spacer_w)));
+        items.push(ListItem::new(row_metar(m, metar_w)));
     }
 
     let list = List::new(items);
@@ -204,17 +229,22 @@ fn status_priority(s: &PositionStatus) -> u8 {
     }
 }
 
-fn row_main(m: &WatchedMarketSnapshot, now: chrono::DateTime<Utc>) -> Line<'static> {
+fn row_main(
+    m: &WatchedMarketSnapshot,
+    now: chrono::DateTime<Utc>,
+    loc_w: usize,
+    spacer_w: usize,
+) -> Line<'static> {
     let (city, date) = split_label(&m.label);
     let (side_str, side_color) = match &m.position {
         Some(p) => {
             let s = match p.side {
-                crate::observer::PositionSide::Yes => "YES ",
-                crate::observer::PositionSide::No => "NO  ",
+                crate::observer::PositionSide::Yes => "YES",
+                crate::observer::PositionSide::No => "NO",
             };
             (s.to_string(), theme::CYAN)
         }
-        None => ("—   ".to_string(), theme::VERY_DIM),
+        None => ("—".to_string(), theme::VERY_DIM),
     };
 
     let bucket_str = m
@@ -253,7 +283,11 @@ fn row_main(m: &WatchedMarketSnapshot, now: chrono::DateTime<Utc>) -> Line<'stat
             Style::default().fg(theme::CYAN),
         ),
         Span::styled(
-            format!("{:<w$}", truncate(&city, LOC_W - 1), w = LOC_W),
+            format!(
+                "{:<w$}",
+                truncate(&city, loc_w.saturating_sub(1)),
+                w = loc_w
+            ),
             Style::default().fg(theme::TEXT),
         ),
         Span::styled(
@@ -283,6 +317,7 @@ fn row_main(m: &WatchedMarketSnapshot, now: chrono::DateTime<Utc>) -> Line<'stat
             Style::default().fg(fcst_color),
         ),
         status_pill(&m.status),
+        Span::raw(" ".repeat(spacer_w)),
         Span::styled(
             format!("{:>w$}", freshness_str(m, now), w = AGE_W),
             Style::default().fg(if m.feed_fresh {
@@ -294,11 +329,11 @@ fn row_main(m: &WatchedMarketSnapshot, now: chrono::DateTime<Utc>) -> Line<'stat
     ])
 }
 
-fn row_metar(m: &WatchedMarketSnapshot) -> Line<'static> {
+fn row_metar(m: &WatchedMarketSnapshot, metar_w: usize) -> Line<'static> {
     // METAR sub-line: dim raw report under the data row so the operator can
     // sanity-check the temp group without leaving the tab.
     let text = match &m.latest_metar_raw {
-        Some(raw) => format!("    ↳ {}", truncate(raw, 180)),
+        Some(raw) => format!("    ↳ {}", truncate(raw, metar_w)),
         None => "    ↳ no METAR received yet".to_string(),
     };
     Line::from(Span::styled(
@@ -354,5 +389,45 @@ fn truncate(s: &str, max: usize) -> String {
     } else {
         let cut: String = s.chars().take(max.saturating_sub(1)).collect();
         format!("{}…", cut)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Fixed columns + 2-col left margin, mirrored from `flexible_widths`.
+    const FIXED: usize =
+        2 + ICAO_W + DATE_W + SIDE_W + BUCKET_W + SIZE_W + MAX_W + FCST_W + STATUS_W + AGE_W;
+
+    #[test]
+    fn wide_window_caps_location_and_pins_age_right() {
+        let (loc, spacer, _) = flexible_widths(150);
+        assert_eq!(loc, LOC_MAX, "location is capped on a wide terminal");
+        // The whole row (fixed columns + location + spacer) fills the width,
+        // so the right-aligned Age column hugs the right edge.
+        assert_eq!(FIXED + loc + spacer, 150);
+    }
+
+    #[test]
+    fn medium_window_grows_location_with_no_spacer() {
+        let (loc, spacer, _) = flexible_widths(100);
+        assert!((LOC_MIN..=LOC_MAX).contains(&loc));
+        assert_eq!(spacer, 0);
+        assert_eq!(FIXED + loc + spacer, 100);
+    }
+
+    #[test]
+    fn narrow_window_holds_location_floor() {
+        let (loc, spacer, _) = flexible_widths(80);
+        assert_eq!(loc, LOC_MIN, "location never shrinks below its floor");
+        assert_eq!(spacer, 0);
+    }
+
+    #[test]
+    fn metar_width_tracks_window() {
+        let (_, _, narrow) = flexible_widths(60);
+        let (_, _, wide) = flexible_widths(200);
+        assert!(wide > narrow);
     }
 }
