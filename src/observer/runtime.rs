@@ -256,21 +256,40 @@ pub fn spawn_observer_runtime(
                 };
                 let s = state.lock().await;
 
-                let position = join_position(market, positions_snapshot.as_slice());
+                let held = join_positions(market, positions_snapshot.as_slice());
 
-                let status = match &position {
-                    Some(p) => classify(
+                if held.is_empty() {
+                    // No held buckets in this group: emit a single "safe/monitored"
+                    // row so the location still shows up in the table.
+                    snapshot.markets.push(WatchedMarketSnapshot {
+                        condition_id: market.condition_id.clone(),
+                        label: market.label.clone(),
+                        icao: market.icao.clone(),
+                        position: None,
+                        held_bucket_label: None,
+                        observed_max_c: s.observed_max_c,
+                        latest_metar_at: s.latest_metar.as_ref().map(|o| o.observed_at),
+                        latest_metar_raw: s.latest_metar.as_ref().map(|o| o.raw.clone()),
+                        forecast_high_c: s.forecast_high_c,
+                        status: PositionStatus::Safe,
+                        feed_fresh: s.feed_fresh,
+                        last_polled_at: s.last_polled_at.unwrap_or_else(Utc::now),
+                    });
+                    continue;
+                }
+
+                // One snapshot row per held bucket — each classified, audited,
+                // and (if HardKill) escalated independently.
+                for p in &held {
+                    let status = classify(
                         p.side,
                         p.bucket_index,
                         &market.buckets,
                         s.observed_max_c,
                         s.forecast_high_c,
                         minutes_left_in_local_day(&market.timezone),
-                    ),
-                    None => PositionStatus::Safe,
-                };
+                    );
 
-                if let Some(p) = &position {
                     audit_c.append(&classification_record(
                         &market.condition_id,
                         &market.label,
@@ -307,26 +326,23 @@ pub fn spawn_observer_runtime(
                             triggered_at: Utc::now(),
                         });
                     }
-                }
 
-                let held_bucket_label = position
-                    .as_ref()
-                    .and_then(|p| market.buckets.get(p.bucket_index))
-                    .map(|b| b.label());
-                snapshot.markets.push(WatchedMarketSnapshot {
-                    condition_id: market.condition_id.clone(),
-                    label: market.label.clone(),
-                    icao: market.icao.clone(),
-                    position,
-                    held_bucket_label,
-                    observed_max_c: s.observed_max_c,
-                    latest_metar_at: s.latest_metar.as_ref().map(|o| o.observed_at),
-                    latest_metar_raw: s.latest_metar.as_ref().map(|o| o.raw.clone()),
-                    forecast_high_c: s.forecast_high_c,
-                    status,
-                    feed_fresh: s.feed_fresh,
-                    last_polled_at: s.last_polled_at.unwrap_or_else(Utc::now),
-                });
+                    let held_bucket_label = market.buckets.get(p.bucket_index).map(|b| b.label());
+                    snapshot.markets.push(WatchedMarketSnapshot {
+                        condition_id: market.condition_id.clone(),
+                        label: market.label.clone(),
+                        icao: market.icao.clone(),
+                        position: Some(p.clone()),
+                        held_bucket_label,
+                        observed_max_c: s.observed_max_c,
+                        latest_metar_at: s.latest_metar.as_ref().map(|o| o.observed_at),
+                        latest_metar_raw: s.latest_metar.as_ref().map(|o| o.raw.clone()),
+                        forecast_high_c: s.forecast_high_c,
+                        status,
+                        feed_fresh: s.feed_fresh,
+                        last_polled_at: s.last_polled_at.unwrap_or_else(Utc::now),
+                    });
+                }
             }
             if snapshot_tx.send(snapshot).is_err() {
                 break;
@@ -338,17 +354,21 @@ pub fn spawn_observer_runtime(
     snapshot_rx
 }
 
-/// Find the user's held position (if any) in this configured market by
-/// matching `token_id` against the bucket ladder. The `outcome` field
-/// ("Yes"/"No"/"Yes (24°)" etc.) tells us which side they're on.
-fn join_position(
+/// Find every position the user holds (if any) in this configured market by
+/// matching `token_id` against the bucket ladder. A single (icao, date) market
+/// group spans the full bucket ladder, so the user may hold several buckets at
+/// once (e.g. 27°C and 28°C for the same city) — each is returned as its own
+/// `WatchedPosition`. The `outcome` field ("Yes"/"No"/"Yes (24°)" etc.) tells
+/// us which side they're on.
+fn join_positions(
     market: &crate::observer::config::MarketConfig,
     positions: &[crate::types::Position],
-) -> Option<WatchedPosition> {
+) -> Vec<WatchedPosition> {
+    let mut held = Vec::new();
     for pos in positions {
         for (idx, bucket) in market.buckets.iter().enumerate() {
             if let Some(side) = bucket.side_of(&pos.token_id) {
-                return Some(WatchedPosition {
+                held.push(WatchedPosition {
                     side,
                     bucket_index: idx,
                     size: pos.size,
@@ -357,7 +377,7 @@ fn join_position(
             }
         }
     }
-    None
+    held
 }
 
 // Suppress the "unused" warning for `bucket_index_of` until a future bot
@@ -413,5 +433,90 @@ pub fn initial_snapshot(config: &ObserverConfig) -> ObserverSnapshot {
             })
             .collect(),
         disarmed: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::observer::config::MarketConfig;
+    use crate::observer::state::{Bucket, PositionSide};
+    use crate::types::Position;
+
+    fn bucket(deg: i32, yes: &str, no: &str) -> Bucket {
+        Bucket {
+            yes_token_id: yes.into(),
+            no_token_id: Some(no.into()),
+            lower: Some(deg),
+            upper: Some(deg),
+        }
+    }
+
+    fn market_with_buckets(buckets: Vec<Bucket>) -> MarketConfig {
+        MarketConfig {
+            condition_id: "ZSPD-2026-06-02".into(),
+            label: "Shanghai".into(),
+            icao: "ZSPD".into(),
+            latitude: 0.0,
+            longitude: 0.0,
+            timezone: "Asia/Shanghai".into(),
+            buckets,
+        }
+    }
+
+    fn held(token_id: &str, size: f64) -> Position {
+        Position {
+            market_id: String::new(),
+            market_question: String::new(),
+            outcome: "Yes".into(),
+            token_id: token_id.into(),
+            size,
+            avg_price: 0.5,
+            current_price: 0.5,
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: false,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+        }
+    }
+
+    #[test]
+    fn join_positions_returns_every_held_bucket_in_group() {
+        // User holds YES on both the 27°C and 28°C buckets of the same
+        // (icao, date) group — the original first-match join dropped one.
+        let market = market_with_buckets(vec![
+            bucket(27, "yes27", "no27"),
+            bucket(28, "yes28", "no28"),
+            bucket(29, "yes29", "no29"),
+        ]);
+        let positions = vec![held("yes27", 5.0), held("yes28", 7.0)];
+
+        let held = join_positions(&market, &positions);
+
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].bucket_index, 0);
+        assert_eq!(held[0].side, PositionSide::Yes);
+        assert!((held[0].size - 5.0).abs() < 1e-9);
+        assert_eq!(held[1].bucket_index, 1);
+        assert!((held[1].size - 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn join_positions_empty_when_no_bucket_held() {
+        let market = market_with_buckets(vec![bucket(27, "yes27", "no27")]);
+        let positions = vec![held("some-other-token", 5.0)];
+        assert!(join_positions(&market, &positions).is_empty());
+    }
+
+    #[test]
+    fn join_positions_matches_no_side() {
+        let market = market_with_buckets(vec![bucket(27, "yes27", "no27")]);
+        let positions = vec![held("no27", 5.0)];
+        let held = join_positions(&market, &positions);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].side, PositionSide::No);
     }
 }

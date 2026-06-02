@@ -45,8 +45,13 @@ pub struct RiskEvent {
     pub triggered_at: chrono::DateTime<Utc>,
 }
 
-/// Shared map of per-condition exit state. The runtime persists it after
-/// every transition so a restart never double-fires.
+/// Shared map of per-position exit state, keyed by `token_id`. A single
+/// (icao, date) market group shares one synthetic `condition_id` across its
+/// whole bucket ladder, so two held buckets in the same group would collide
+/// if keyed by condition — one firing would block the other. `token_id` is
+/// unique per YES bucket, so keying on it lets each held bucket exit
+/// independently. The runtime persists the map after every transition so a
+/// restart never double-fires.
 pub type ExitStateMap = Arc<Mutex<HashMap<String, ExitState>>>;
 
 /// Spawn the executor task. Runs until either `cancel` fires or `rx` is
@@ -97,19 +102,21 @@ pub fn spawn_executor(
 
             // ── Idempotency ──────────────────────────────────────────────
             // Refuse to re-fire on a position that's already mid-exit or
-            // fully out. We snapshot-then-update under the lock so two
-            // events for the same condition_id can't both pass this check.
+            // fully out. Keyed by `token_id` (not condition_id) so two held
+            // buckets in the same market group exit independently. We
+            // snapshot-then-update under the lock so two events for the same
+            // bucket can't both pass this check.
             {
                 let mut map = exit_states.lock().await;
                 if map
-                    .get(&event.condition_id)
+                    .get(&event.token_id)
                     .is_some_and(|s| s.is_terminal_or_pending())
                 {
                     drop(map);
                     write_skip(&audit, &event, "exit state already pending/terminal");
                     continue;
                 }
-                map.insert(event.condition_id.clone(), ExitState::Triggered);
+                map.insert(event.token_id.clone(), ExitState::Triggered);
                 save_exit_states(&map);
             }
 
@@ -125,24 +132,15 @@ pub fn spawn_executor(
                             age, cfg.metar_staleness_secs
                         );
                         write_skip(&audit, &event, &reason);
-                        transition(
-                            &exit_states,
-                            &event.condition_id,
-                            ExitState::Blocked { reason },
-                        )
-                        .await;
+                        transition(&exit_states, &event.token_id, ExitState::Blocked { reason })
+                            .await;
                         continue;
                     }
                 }
                 None => {
                     let reason = "no METAR observation — cannot confirm freshness".to_string();
                     write_skip(&audit, &event, &reason);
-                    transition(
-                        &exit_states,
-                        &event.condition_id,
-                        ExitState::Blocked { reason },
-                    )
-                    .await;
+                    transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                     continue;
                 }
             }
@@ -155,24 +153,14 @@ pub fn spawn_executor(
                 Ok(s) => s,
                 Err(reason) => {
                     write_skip(&audit, &event, &reason);
-                    transition(
-                        &exit_states,
-                        &event.condition_id,
-                        ExitState::Blocked { reason },
-                    )
-                    .await;
+                    transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                     continue;
                 }
             };
             if real_size <= 0.0 {
                 let reason = "live position size is 0 (already exited externally)".to_string();
                 write_skip(&audit, &event, &reason);
-                transition(
-                    &exit_states,
-                    &event.condition_id,
-                    ExitState::Blocked { reason },
-                )
-                .await;
+                transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                 continue;
             }
 
@@ -182,12 +170,7 @@ pub fn spawn_executor(
                 Err(e) => {
                     let reason = format!("order-book fetch failed: {}", e);
                     write_skip(&audit, &event, &reason);
-                    transition(
-                        &exit_states,
-                        &event.condition_id,
-                        ExitState::Blocked { reason },
-                    )
-                    .await;
+                    transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                     continue;
                 }
             };
@@ -201,12 +184,7 @@ pub fn spawn_executor(
                     best_bid, cfg.floor_price
                 );
                 write_skip(&audit, &event, &reason);
-                transition(
-                    &exit_states,
-                    &event.condition_id,
-                    ExitState::Blocked { reason },
-                )
-                .await;
+                transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                 continue;
             }
 
@@ -221,12 +199,7 @@ pub fn spawn_executor(
             let priced = round_price(limit_price);
             if let Some(reason) = clob_minimum_violation(sized, priced) {
                 write_skip(&audit, &event, &reason);
-                transition(
-                    &exit_states,
-                    &event.condition_id,
-                    ExitState::Blocked { reason },
-                )
-                .await;
+                transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                 continue;
             }
 
@@ -277,7 +250,7 @@ pub fn spawn_executor(
             // ── Submit real order ────────────────────────────────────────
             transition(
                 &exit_states,
-                &event.condition_id,
+                &event.token_id,
                 ExitState::Submitting { filled_size: 0.0 },
             )
             .await;
@@ -311,7 +284,7 @@ pub fn spawn_executor(
                             audit.append(&fill_record(&event, &order_id, filled_size));
                             transition(
                                 &exit_states,
-                                &event.condition_id,
+                                &event.token_id,
                                 ExitState::Exited { filled_size },
                             )
                             .await;
@@ -323,7 +296,7 @@ pub fn spawn_executor(
                             // Retryable: a later tick can re-price and re-submit.
                             transition(
                                 &exit_states,
-                                &event.condition_id,
+                                &event.token_id,
                                 ExitState::Blocked { reason },
                             )
                             .await;
@@ -341,7 +314,7 @@ pub fn spawn_executor(
                             write_skip(&audit, &event, &format!("fill unconfirmed: {}", reason));
                             transition(
                                 &exit_states,
-                                &event.condition_id,
+                                &event.token_id,
                                 ExitState::Submitting { filled_size: 0.0 },
                             )
                             .await;
@@ -360,12 +333,7 @@ pub fn spawn_executor(
                         icao: event.icao.clone(),
                         details: serde_json::json!({"reason": reason}),
                     });
-                    transition(
-                        &exit_states,
-                        &event.condition_id,
-                        ExitState::Blocked { reason },
-                    )
-                    .await;
+                    transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
                 }
             }
         }
@@ -474,9 +442,9 @@ async fn recheck_live_size(client: &PolyClient, event: &RiskEvent) -> Result<f64
     Ok(live)
 }
 
-async fn transition(states: &ExitStateMap, condition_id: &str, new_state: ExitState) {
+async fn transition(states: &ExitStateMap, key: &str, new_state: ExitState) {
     let mut map = states.lock().await;
-    map.insert(condition_id.to_string(), new_state);
+    map.insert(key.to_string(), new_state);
     save_exit_states(&map);
 }
 
