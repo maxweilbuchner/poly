@@ -85,6 +85,20 @@ impl AuditLog {
         })
     }
 
+    /// Count records of `kind` whose timestamp is at or after `since`. Used on
+    /// startup to seed the circuit breaker from durable history so a crash-loop
+    /// can't reset the per-session auto-sell budget by relaunching (H2).
+    /// Unparseable lines are skipped — the audit log is forward-compatible.
+    pub fn count_kind_since(&self, kind: AuditKind, since: DateTime<Utc>) -> u32 {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return 0;
+        };
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<AuditRecord>(l).ok())
+            .filter(|r| r.kind == kind && r.ts >= since)
+            .count() as u32
+    }
+
     /// Append one record. Errors are swallowed and logged via `tracing` —
     /// audit-log failures must never block trading decisions, but they're
     /// loud enough that operators notice.
@@ -209,6 +223,33 @@ mod tests {
         let parsed: AuditRecord = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed.kind, AuditKind::Classification);
         assert_eq!(parsed.icao, "ZSPD");
+    }
+
+    #[test]
+    fn count_kind_since_filters_by_kind_and_time() {
+        use chrono::Duration;
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let log = AuditLog::open(tmp.path().to_path_buf()).unwrap();
+        let now = Utc::now();
+        let rec = |kind: AuditKind, ts: DateTime<Utc>| AuditRecord {
+            version: 1,
+            ts,
+            kind,
+            condition_id: "0xabc".into(),
+            label: "x".into(),
+            icao: "ZSPD".into(),
+            details: serde_json::json!({}),
+        };
+        log.append(&rec(AuditKind::OrderSubmitted, now - Duration::hours(2)));
+        log.append(&rec(AuditKind::OrderSubmitted, now - Duration::minutes(1)));
+        // Older than the cutoff — excluded.
+        log.append(&rec(AuditKind::OrderSubmitted, now - Duration::hours(48)));
+        // Right kind window but wrong kind — excluded.
+        log.append(&rec(AuditKind::WouldOrder, now));
+
+        let since = now - Duration::hours(24);
+        assert_eq!(log.count_kind_since(AuditKind::OrderSubmitted, since), 2);
+        assert_eq!(log.count_kind_since(AuditKind::WouldOrder, since), 1);
     }
 
     #[test]

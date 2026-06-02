@@ -64,7 +64,15 @@ pub fn spawn_executor(
         // Per-session circuit breaker. Decremented on every real *or*
         // would-be order; dry_run still counts so the operator can see how
         // often the executor would have fired.
-        let mut remaining_autosells = cfg.max_autosells_per_session;
+        //
+        // "Session" is the current UTC calendar day. We seed `remaining` from
+        // the count of real orders already submitted today (read back from the
+        // audit log) so a crash-loop can't bypass the breaker by resetting the
+        // budget on every relaunch (H2). Only `OrderSubmitted` is counted, so
+        // dry_run — which never submits — always starts the day with a full
+        // budget, while Auto mode resumes where the last process left off.
+        let used_today = audit.count_kind_since(AuditKind::OrderSubmitted, start_of_utc_day());
+        let mut remaining_autosells = cfg.max_autosells_per_session.saturating_sub(used_today);
 
         loop {
             let event = tokio::select! {
@@ -202,6 +210,26 @@ pub fn spawn_executor(
                 continue;
             }
 
+            // ── CLOB minimum-order guard (H3) ────────────────────────────
+            // `round_size` floors the held size, which can drop it below the
+            // CLOB minimums (5 shares / $1.00 notional). A sub-minimum order is
+            // rejected by the exchange, so submitting one is pointless and —
+            // before the fill-confirmation fix — would have been mis-recorded
+            // as `Exited`. Block with a clear reason rather than burn breaker
+            // budget or log a doomed would-be order.
+            let sized = round_size(real_size);
+            let priced = round_price(limit_price);
+            if let Some(reason) = clob_minimum_violation(sized, priced) {
+                write_skip(&audit, &event, &reason);
+                transition(
+                    &exit_states,
+                    &event.condition_id,
+                    ExitState::Blocked { reason },
+                )
+                .await;
+                continue;
+            }
+
             // Always log the would-be order so the §13.2 shadow-run gate has
             // priced-and-sized intent to verify, even in dry_run.
             let would_order_record = build_order_record(
@@ -256,8 +284,8 @@ pub fn spawn_executor(
 
             let params = PlaceOrderParams {
                 token_id: event.token_id.clone(),
-                price: round_price(limit_price),
-                size: round_size(real_size),
+                price: priced,
+                size: sized,
                 side: Side::Sell,
                 order_type: OrderType::Fok,
                 expiry: None,
@@ -492,6 +520,41 @@ fn build_order_record(
     }
 }
 
+/// Midnight UTC at the start of the current day — the boundary of the
+/// per-session circuit-breaker budget (H2).
+fn start_of_utc_day() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|naive| chrono::DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc))
+        .unwrap_or_else(Utc::now)
+}
+
+/// CLOB minimums (CLAUDE.md "Key Constraints"): an order must be at least
+/// 5 shares and $1.00 notional or it is rejected outright.
+const MIN_ORDER_SHARES: f64 = 5.0;
+const MIN_ORDER_USD: f64 = 1.0;
+
+/// Returns a rejection reason if the rounded order violates a CLOB minimum
+/// (5 shares / $1.00 notional). Flooring the held size can drop a position
+/// under the threshold, so a doomed order would otherwise be submitted (H3).
+fn clob_minimum_violation(sized: f64, priced: f64) -> Option<String> {
+    if sized < MIN_ORDER_SHARES {
+        return Some(format!(
+            "size {:.2} below {:.0}-share CLOB minimum",
+            sized, MIN_ORDER_SHARES
+        ));
+    }
+    if sized * priced < MIN_ORDER_USD {
+        return Some(format!(
+            "order notional ${:.2} below ${:.2} CLOB minimum",
+            sized * priced,
+            MIN_ORDER_USD
+        ));
+    }
+    None
+}
+
 /// CLOB requires prices on the configured tick (smallest is 0.001).
 /// Round down to the 3rd decimal so we never exceed the slippage cap.
 fn round_price(p: f64) -> f64 {
@@ -573,6 +636,27 @@ mod tests {
         let snap_h = size_hundredths(50.0);
         let tol = ((snap_h.abs() as f64 * 0.01).round() as i64).max(10);
         assert_eq!(tol, 50);
+    }
+
+    #[test]
+    fn clob_minimum_blocks_sub_five_shares() {
+        let r = clob_minimum_violation(4.99, 0.50);
+        assert!(r.is_some());
+        assert!(r.unwrap().contains("5-share"));
+    }
+
+    #[test]
+    fn clob_minimum_blocks_sub_dollar_notional() {
+        // 5 shares * $0.10 = $0.50 < $1.00.
+        let r = clob_minimum_violation(5.0, 0.10);
+        assert!(r.is_some());
+        assert!(r.unwrap().contains("notional"));
+    }
+
+    #[test]
+    fn clob_minimum_allows_valid_order() {
+        // 5 shares * $0.50 = $2.50, both minimums satisfied.
+        assert!(clob_minimum_violation(5.0, 0.50).is_none());
     }
 
     #[test]
