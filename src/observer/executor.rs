@@ -17,6 +17,7 @@ use chrono::Utc;
 use tokio::sync::{mpsc, Mutex};
 
 use crate::client::PolyClient;
+use crate::error::AppError;
 use crate::observer::audit::{AuditKind, AuditLog, AuditRecord};
 use crate::observer::config::{ExecutionConfig, ExecutionMode};
 use crate::observer::persist::save_exit_states;
@@ -329,17 +330,37 @@ pub fn spawn_executor(
                 }
                 Err(e) => {
                     let reason = format!("place_order failed: {}", e);
-                    tracing::warn!(cid = %event.condition_id, "{}", reason);
-                    audit.append(&AuditRecord {
-                        version: 1,
-                        ts: Utc::now(),
-                        kind: AuditKind::Skip,
-                        condition_id: event.condition_id.clone(),
-                        label: event.label.clone(),
-                        icao: event.icao.clone(),
-                        details: serde_json::json!({"reason": reason}),
-                    });
-                    transition(&exit_states, &event.token_id, ExitState::Blocked { reason }).await;
+                    // A retry re-submits with a fresh salt, so it must only
+                    // happen when the order *definitely* never landed. A server
+                    // rejection (`Api`/`Auth`) is safe to retry; a transport
+                    // timeout/drop (`Network`/`Other`) leaves the order's fate
+                    // unknown — it may have rested or matched — so retrying
+                    // risks a double-sell. Refuse: stay `Submitting` (which the
+                    // idempotency guard treats as pending and never re-fires)
+                    // and leave it for manual reconciliation against the audit.
+                    if placement_definitely_failed(&e) {
+                        tracing::warn!(cid = %event.condition_id, "{}", reason);
+                        write_skip(&audit, &event, &reason);
+                        transition(&exit_states, &event.token_id, ExitState::Blocked { reason })
+                            .await;
+                    } else {
+                        tracing::error!(
+                            cid = %event.condition_id,
+                            "order placement UNCONFIRMED ({}); leaving Submitting for manual review",
+                            reason
+                        );
+                        write_skip(
+                            &audit,
+                            &event,
+                            &format!("placement unconfirmed: {}", reason),
+                        );
+                        transition(
+                            &exit_states,
+                            &event.token_id,
+                            ExitState::Submitting { filled_size: 0.0 },
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -550,6 +571,22 @@ fn clob_minimum_violation(sized: f64, priced: f64) -> Option<String> {
     None
 }
 
+/// Classify a `place_order` failure for retry safety. A retry re-submits with a
+/// fresh salt, so it must only be allowed when the order *definitely* never
+/// landed server-side — otherwise a timeout on an order that actually rested or
+/// matched would re-sell the position (double-sell).
+///
+/// - `Api` — the exchange responded with a non-2xx or `success:false`, so the
+///   order never rested or matched. Safe to retry.
+/// - `Auth` — fails in `require_auth` before any network call. Safe to retry.
+/// - `Network` — timeout / connection drop: the request may have reached the
+///   exchange and landed. Fate unknown → do NOT retry.
+/// - `Other` — e.g. a response body we couldn't parse *after* a 2xx, where the
+///   order most likely landed. Fate unknown → do NOT retry.
+fn placement_definitely_failed(e: &AppError) -> bool {
+    matches!(e, AppError::Api { .. } | AppError::Auth(_))
+}
+
 /// CLOB requires prices on the configured tick (smallest is 0.001).
 /// Round down to the 3rd decimal so we never exceed the slippage cap.
 fn round_price(p: f64) -> f64 {
@@ -652,6 +689,35 @@ mod tests {
     fn clob_minimum_allows_valid_order() {
         // 5 shares * $0.50 = $2.50, both minimums satisfied.
         assert!(clob_minimum_violation(5.0, 0.50).is_none());
+    }
+
+    #[test]
+    fn server_rejection_is_safe_to_retry() {
+        // The exchange responded with a rejection — the order never landed.
+        assert!(placement_definitely_failed(&AppError::Api {
+            status: 400,
+            message: "invalid order".into(),
+        }));
+        assert!(placement_definitely_failed(&AppError::Api {
+            status: 200,
+            message: "order rejected by exchange".into(),
+        }));
+        // Auth fails before any network call goes out.
+        assert!(placement_definitely_failed(&AppError::Auth(
+            "no creds".into()
+        )));
+    }
+
+    #[test]
+    fn transport_failure_is_not_safe_to_retry() {
+        // Timeout / connection drop: the order may have landed — must not retry.
+        assert!(!placement_definitely_failed(&AppError::Network(
+            "request timed out".into()
+        )));
+        // Unparseable response after a 2xx: the order most likely landed.
+        assert!(!placement_definitely_failed(&AppError::other(
+            std::io::Error::other("decode error")
+        )));
     }
 
     #[test]
