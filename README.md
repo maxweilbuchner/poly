@@ -61,7 +61,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Positions | `2` | View open positions and orders, close/cancel/redeem |
 | Balance | `3` | Cash, allowance, positions, net worth summary + chart |
 | Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
-| Weather | `5` | Forecast grid over weather markets — implied distribution per city/date |
+| Observer | `5` | METAR-driven stop-loss monitor for held weather markets (read-only) |
 | Viewer | `6` | Browse any wallet's portfolio by address |
 
 ### Key Bindings
@@ -105,12 +105,9 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `↑↓` / `jk` navigate positions, `Enter` open market detail
 - `r` refresh
 
-**Weather**
-- `d` cycle date forward (`D` backward)
-- `m` cycle mode: high → low → both (rows split by metric when "both")
-- `t` cycle unit: metric → imperial → both (columns split by unit when "both")
-- `←→↑↓` move cell selection (rows = cities sorted by local time-of-day)
-- `Enter` open the selected cell's market, `r` refresh
+**Observer**
+- `↑↓` navigate the monitored-market list
+- `o` arm/disarm the stop-loss executor (kill switch)
 
 ## CLI Commands
 

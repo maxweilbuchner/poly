@@ -160,7 +160,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 
 **Key types in `state.rs`:**
 - `App` — all TUI state (markets, positions, balance, filters, UI state)
-- `Tab` — `Markets | Positions | Balance | Analytics | Viewer`
+- `Tab` — `Markets | Positions | Balance | Analytics | Observer | Viewer`
 - `Screen` — `MarketList | MarketDetail | OrderEntry | Help | QuitConfirm | Setup | ...`
 - `AppEvent` — all events (data loads, user actions, errors, WebSocket updates)
 

@@ -45,7 +45,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             Tab::Balance => "balance",
             Tab::Analytics => "analytics",
             Tab::Viewer => "portfolio",
-            Tab::Weather => "weather",
             Tab::Observer => "observer",
         };
         Some(format!(" {} loading {}…  ", spin, what))
@@ -308,15 +307,6 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                     }
                 ),
             );
-            push_hint(&mut s, "q", "menu");
-        }
-        Tab::Weather => {
-            push_hint(&mut s, "d", "date");
-            push_hint(&mut s, "m", "high/low");
-            push_hint(&mut s, "t", "°C/°F");
-            push_hint(&mut s, "←→↑↓", "select");
-            push_hint(&mut s, "Enter", "open");
-            push_hint(&mut s, "r", "refresh");
             push_hint(&mut s, "q", "menu");
         }
         Tab::Viewer => {

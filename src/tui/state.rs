@@ -27,9 +27,8 @@ pub enum Tab {
     Positions,
     Balance,
     Analytics,
-    Viewer,
-    Weather,
     Observer,
+    Viewer,
 }
 
 #[derive(Debug, Clone)]
@@ -433,9 +432,6 @@ pub struct App {
     /// means the user is typing freely; `Some(i)` means an MRU entry is highlighted.
     pub viewer_recent_selected: Option<usize>,
 
-    // Weather tab — forecast grid over weather markets
-    pub weather: WeatherState,
-
     // Observer tab — METAR-driven stop-loss read-only view.
     // None when no observer.toml is loaded; Some when the runtime is up.
     pub observer_snapshot: Option<crate::observer::ObserverSnapshot>,
@@ -457,109 +453,6 @@ pub struct App {
     /// Tick counter at the last discovery run, used to throttle re-discovery
     /// to ~5 s cadence rather than every Tick.
     pub observer_last_discovery_tick: u64,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct WeatherState {
-    /// Index into the visible-dates list. Anchored to first available date if stale.
-    pub selected_date_idx: usize,
-    /// Filter on metric (high / low / both).
-    pub metric_filter: MetricFilter,
-    /// Filter on unit system (metric / imperial / both).
-    pub unit_filter: UnitFilter,
-    /// Selected city row in the forecast grid.
-    pub selected_row: usize,
-    /// Selected temperature column in the visible-columns list.
-    pub selected_col: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum WxMetric {
-    #[default]
-    HighTemp,
-    LowTemp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MetricFilter {
-    #[default]
-    High,
-    Low,
-    Both,
-}
-
-impl MetricFilter {
-    pub fn label(&self) -> &'static str {
-        match self {
-            MetricFilter::High => "high",
-            MetricFilter::Low => "low",
-            MetricFilter::Both => "both",
-        }
-    }
-    pub fn cycle(&self) -> Self {
-        match self {
-            MetricFilter::High => MetricFilter::Low,
-            MetricFilter::Low => MetricFilter::Both,
-            MetricFilter::Both => MetricFilter::High,
-        }
-    }
-    pub fn matches(&self, m: WxMetric) -> bool {
-        matches!(
-            (self, m),
-            (MetricFilter::High, WxMetric::HighTemp)
-                | (MetricFilter::Low, WxMetric::LowTemp)
-                | (MetricFilter::Both, _)
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TempUnit {
-    #[default]
-    Celsius,
-    Fahrenheit,
-}
-
-impl TempUnit {
-    pub fn short(&self) -> &'static str {
-        match self {
-            TempUnit::Celsius => "C",
-            TempUnit::Fahrenheit => "F",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UnitFilter {
-    #[default]
-    Metric,
-    Imperial,
-    Both,
-}
-
-impl UnitFilter {
-    pub fn label(&self) -> &'static str {
-        match self {
-            UnitFilter::Metric => "metric",
-            UnitFilter::Imperial => "imperial",
-            UnitFilter::Both => "both",
-        }
-    }
-    pub fn cycle(&self) -> Self {
-        match self {
-            UnitFilter::Metric => UnitFilter::Imperial,
-            UnitFilter::Imperial => UnitFilter::Both,
-            UnitFilter::Both => UnitFilter::Metric,
-        }
-    }
-    pub fn matches(&self, u: TempUnit) -> bool {
-        matches!(
-            (self, u),
-            (UnitFilter::Metric, TempUnit::Celsius)
-                | (UnitFilter::Imperial, TempUnit::Fahrenheit)
-                | (UnitFilter::Both, _)
-        )
-    }
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -673,8 +566,6 @@ impl App {
             viewer_list_state: ratatui::widgets::ListState::default(),
             viewer_recent: crate::persist::load_viewer_recent(),
             viewer_recent_selected: None,
-
-            weather: WeatherState::default(),
 
             observer_snapshot: None,
             observer_disarmed: false,

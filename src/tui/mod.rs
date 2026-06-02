@@ -9,7 +9,6 @@ pub mod screens {
     pub mod setup;
     pub mod util;
     pub mod viewer;
-    pub mod weather;
 }
 
 pub mod widgets {
@@ -515,7 +514,6 @@ pub fn test_app() -> App {
         viewer_list_state: ratatui::widgets::ListState::default(),
         viewer_recent: Vec::new(),
         viewer_recent_selected: None,
-        weather: WeatherState::default(),
         observer_snapshot: None,
         observer_disarmed: false,
         observer_disarmed_flag: None,
