@@ -635,7 +635,12 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
         }
     }
 
-    // Validate price and size
+    // Validate price and size. Reject non-finite values first: every comparison
+    // with NaN is false, so a `nan`/`inf` parsed from input would slip past the
+    // range checks below and reach order signing.
+    if !price.is_finite() || !size.is_finite() {
+        return Err("Price and size must be finite numbers".into());
+    }
     if price <= 0.0 || price >= 1.0 {
         return Err("Price must be between 0.01 and 0.99".into());
     }

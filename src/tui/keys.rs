@@ -677,6 +677,12 @@ fn submit_order(app: &mut App, client: Arc<PolyClient>, tx: &UnboundedSender<App
         (p, app.order_form.order_type)
     };
 
+    // Reject non-finite values first: every comparison with NaN is false, so a
+    // `nan`/`inf` typed into the field would slip past the checks below.
+    if !price.is_finite() || !size.is_finite() {
+        app.set_flash("Price and size must be finite numbers");
+        return;
+    }
     if size < 5.0 {
         app.set_flash("Minimum size is 5 shares");
         return;
@@ -693,6 +699,17 @@ fn submit_order(app: &mut App, client: Arc<PolyClient>, tx: &UnboundedSender<App
             return;
         }
     };
+
+    // A sell can never exceed the shares actually held. `max_size` is set when
+    // the order form is opened from a position; guard against a fat-finger size.
+    if matches!(side, Side::Sell) {
+        if let Some(max) = app.order_form.max_size {
+            if size > max + 1e-9 {
+                app.set_flash(format!("Size {:.2} exceeds held {:.2} shares", size, max));
+                return;
+            }
+        }
+    }
 
     if app.order_form.dry_run {
         let cost = size * price;
