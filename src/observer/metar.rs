@@ -7,8 +7,8 @@
 //! round-trip of the main group.
 //!
 //! Also exposes the data-quality guard from spec §9: a single observation
-//! that is physically implausible (jump > 4 °C from prior, or > 4 °C above
-//! forecast) must never trigger a sell.
+//! that is physically implausible (outside an absolute sanity band, a jump
+//! > 4 °C from prior, or > 4 °C above forecast) must never trigger a sell.
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 
@@ -167,6 +167,17 @@ pub fn is_implausible(
     this_temp_c: i32,
     forecast_high: Option<f64>,
 ) -> Option<&'static str> {
+    // Absolute physical sanity band, enforced unconditionally. The relative
+    // guards below only fire once there's a prior banked max or a forecast to
+    // compare against — but the *first* reading of the day has neither (the
+    // forecast task populates on a 15 min cadence and may still be empty at a
+    // fresh start), so a garbled spike as that first reading would otherwise
+    // set the daily max unguarded and persist (every later reading is "below"
+    // it), driving a spurious HardKill. No inhabited weather station resolving
+    // a Polymarket market reports outside this range.
+    if !(-90..=60).contains(&this_temp_c) {
+        return Some("reading outside physical range (-90..60 °C)");
+    }
     if let Some(fh) = forecast_high {
         if (this_temp_c as f64) > fh + 4.0 {
             return Some("reading > forecast high + 4°C");
@@ -365,5 +376,16 @@ mod tests {
     fn implausible_above_forecast_rejected() {
         assert!(is_implausible(None, 35, Some(28.0)).is_some()); // 35 vs 28 forecast
         assert!(is_implausible(None, 30, Some(28.0)).is_none()); // 30 vs 28 fine (within +4)
+    }
+
+    #[test]
+    fn absolute_sanity_band_rejects_first_reading_with_no_context() {
+        // The dangerous case: first reading of the day — no prior max, no
+        // forecast — so only the absolute band can catch a garbled spike.
+        assert!(is_implausible(None, 120, None).is_some());
+        assert!(is_implausible(None, -100, None).is_some());
+        // Plausible extremes inside the band still pass with no context.
+        assert!(is_implausible(None, 55, None).is_none());
+        assert!(is_implausible(None, -40, None).is_none());
     }
 }
