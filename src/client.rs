@@ -1420,6 +1420,24 @@ impl PolyClient {
         let order_type = params.order_type;
         let expiry = params.expiry;
         let neg_risk = params.neg_risk;
+
+        // Defensive backstop: this is the single chokepoint every order source
+        // (CLI, TUI, autonomous executor) funnels through, so validate here
+        // rather than trust each caller. NaN/inf slip past range checks (all
+        // comparisons with NaN are false) and `as u64` saturates them to a junk
+        // amount, so reject non-finite values before anything is signed.
+        if !price.is_finite() || !size.is_finite() {
+            return Err(AppError::Other("price and size must be finite".into()));
+        }
+        if price <= 0.0 || price >= 1.0 {
+            return Err(AppError::Other(
+                "price must be between 0.01 and 0.99".into(),
+            ));
+        }
+        if size <= 0.0 {
+            return Err(AppError::Other("size must be positive".into()));
+        }
+
         // V2: fees are protocol-set at match time and not part of the signed order.
         let (auth, wallet) = self.require_auth()?;
 

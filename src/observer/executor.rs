@@ -209,6 +209,7 @@ pub fn spawn_executor(
             let would_order_record = build_order_record(
                 AuditKind::WouldOrder,
                 &event,
+                OrderType::Ioc,
                 limit_price,
                 real_size,
                 best_bid,
@@ -271,6 +272,7 @@ pub fn spawn_executor(
                     audit.append(&build_order_record(
                         AuditKind::OrderSubmitted,
                         &event,
+                        params.order_type,
                         params.price,
                         params.size,
                         best_bid,
@@ -514,6 +516,7 @@ fn write_skip(audit: &AuditLog, event: &RiskEvent, reason: &str) {
 fn build_order_record(
     kind: AuditKind,
     event: &RiskEvent,
+    order_type: OrderType,
     price: f64,
     size: f64,
     best_bid: f64,
@@ -529,7 +532,7 @@ fn build_order_record(
         details: serde_json::json!({
             "token_id": event.token_id,
             "side": "sell",
-            "order_type": "fok",
+            "order_type": order_type.to_string().to_lowercase(),
             "price": price,
             "size": size,
             "best_bid": best_bid,
@@ -728,6 +731,7 @@ mod tests {
         let r = build_order_record(
             AuditKind::OrderSubmitted,
             &evt(),
+            OrderType::Ioc,
             0.45,
             5.0,
             0.50,
@@ -736,5 +740,7 @@ mod tests {
         assert_eq!(r.kind, AuditKind::OrderSubmitted);
         assert_eq!(r.details["order_id"], "ord-1");
         assert_eq!(r.details["price"], 0.45);
+        // Stop-loss orders are IOC, not FOK — the audit log must reflect it.
+        assert_eq!(r.details["order_type"], "ioc");
     }
 }
