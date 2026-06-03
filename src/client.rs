@@ -1740,9 +1740,11 @@ impl PolyClient {
         interval: &str,
         fidelity: u32,
     ) -> Result<Vec<PricePoint>> {
+        // The prices-history endpoint lives on the CLOB host and accepts either a
+        // CLOB token ID or a condition ID in `market=`. (`data_url` 404s here.)
         let url = format!(
             "{}/prices-history?market={}&interval={}&fidelity={}",
-            self.data_url, condition_id, interval, fidelity
+            self.clob_url, condition_id, interval, fidelity
         );
         let resp = self
             .throttled_send(|| self.http.get(&url))

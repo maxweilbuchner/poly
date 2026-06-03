@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `poly order <id>` — fetch fill status (status, size matched / original) for a single order. Closes the monitor-fills gap for scripted/agent use: after `poly buy` returns an order ID, the fill can now be polled directly instead of diffing `orders`/`positions`. Supports `--json`.
+- `poly redeem <condition-id>` — redeem a resolved winning position on-chain via `ConditionalTokens.redeemPositions` (requires `POLY_PRIVATE_KEY` + `POLYGON_RPC_URL`). Surfaces the existing proxy/funder limitation as an error. Supports `--json` (`{ "tx_hash": … }`).
+- `poly price-history <id>` — print a market outcome's price history with `--interval` / `--fidelity`. Supports `--json`.
+- `poly market <id>` now also accepts a CLOB token ID (auto-detected as a long all-digit identifier), not just a slug or condition ID — agents typically hold a token ID from `positions`/`orders`.
+- `poly buy`/`poly sell --dry-run` now include an estimated taker fee (`fee` / `fee_rate_bps` in JSON, `est. fee` in text) so the cost can be previewed before submitting.
+- `poly doctor --json` — machine-readable health check (`{ ok, failures, checks: [{ name, status, ok, detail }] }`) for agent preflight; preserves the non-zero exit on failure.
+
+### Fixed
+- Price-history requests now hit the CLOB host (`clob.polymarket.com/prices-history`) instead of `data-api.polymarket.com`, which 404s for this endpoint. This also repairs the TUI market-detail price chart, which silently rendered empty because the request always failed.
+
 ### Removed
 - Weather tab (formerly `5`) and its forecast-grid view. Weather *markets* are still fully supported — they show up in the Markets list, the detail view still renders the forecast block, and the Observer tab monitors held weather positions. Only the standalone matrix screen and its tab-local state/filters were removed.
 

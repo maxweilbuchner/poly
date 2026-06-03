@@ -116,21 +116,25 @@ Running `poly` with no subcommand opens the interactive dashboard.
 poly search "Trump" --limit 10
 poly market will-trump-win-2024
 poly market 0x<condition-id> --book
+poly market <token-id>                     # also accepts a CLOB token ID
 poly top --limit 20 --category politics
 poly book <token-id>
+poly price-history <token-id> --interval 1w --fidelity 60
 
 # Trade
 poly buy <token-id> 10 0.65                # 10 shares at $0.65
 poly buy <token-id> 10 --market            # market order (FOK at best ask)
 poly sell <token-id> 10 0.90
-poly buy <token-id> 10 0.65 --dry-run      # validate without submitting
+poly buy <token-id> 10 0.65 --dry-run      # validate (includes est. fee)
 
 # Manage
 poly orders
+poly order <order-id>                      # fill status for one order
 poly positions
 poly cancel <order-id>
 poly cancel-all
 poly cancel-market <condition-id>
+poly redeem <condition-id>                 # claim a resolved winning position
 poly balance
 poly history --limit 20
 
@@ -141,6 +145,7 @@ poly export orders
 # Utilities
 poly setup                                 # interactive credential wizard
 poly doctor                                # diagnose config, credentials, on-chain state
+poly doctor --json                         # machine-readable health check (for agents)
 poly derive-keys                           # derive CLOB API keys from private key
 poly watch <token-id> --interval 2         # live order book
 poly migrate                               # import legacy CSV data to SQLite

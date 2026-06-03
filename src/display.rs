@@ -376,6 +376,58 @@ pub fn print_cancelled_all() {
     println!("  {} all open orders.", "Cancelled".yellow().bold());
 }
 
+pub fn print_order_status(order_id: &str, status: Option<&crate::types::OrderFillStatus>) {
+    println!();
+    match status {
+        Some(s) => {
+            let remaining = (s.original_size - s.size_matched).max(0.0);
+            println!("  Order {}", order_id.cyan().bold());
+            println!("  Status:    {}", s.status.to_string().yellow());
+            println!(
+                "  Filled:    {} / {} ({} remaining)",
+                format!("{}", s.size_matched).green(),
+                s.original_size,
+                remaining
+            );
+        }
+        None => {
+            println!("  Order {}", order_id.cyan().bold());
+            println!(
+                "  {}",
+                "Not in the live order store (fully filled/cancelled, or unknown ID).".dimmed()
+            );
+        }
+    }
+    println!();
+}
+
+pub fn print_redeem(tx_hash: &str) {
+    println!();
+    println!("  {} winning position", "Redeemed".green().bold());
+    println!("  Tx: {}", tx_hash.cyan().bold());
+    println!(
+        "  {}",
+        format!("https://polygonscan.com/tx/{}", tx_hash).dimmed()
+    );
+    println!();
+}
+
+pub fn print_price_history(points: &[crate::types::PricePoint]) {
+    if points.is_empty() {
+        print_info("No price history available.");
+        return;
+    }
+    println!();
+    println!("  {:<22} {}", "Time (UTC)".bold(), "Price".bold());
+    for (ts, price) in points {
+        let when = chrono::DateTime::from_timestamp(*ts as i64, 0)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| ts.to_string());
+        println!("  {:<22} {}", when, format!("{:.4}", price).yellow());
+    }
+    println!();
+}
+
 // ── Error / info helpers ──────────────────────────────────────────────────────
 
 pub fn print_error(msg: &str) {

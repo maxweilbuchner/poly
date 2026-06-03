@@ -212,6 +212,43 @@ enum Command {
         limit: usize,
     },
 
+    /// Show fill status for a single order
+    #[command(display_order = 17)]
+    Order {
+        /// Order ID (from `poly orders` or a `poly buy`/`sell` response)
+        order_id: String,
+    },
+
+    /// Redeem a resolved winning position on-chain
+    ///
+    /// Calls ConditionalTokens.redeemPositions for the market's condition ID.
+    /// Requires POLY_PRIVATE_KEY and POLYGON_RPC_URL. Irreversible.
+    #[command(display_order = 19)]
+    Redeem {
+        /// Market condition ID (hex, with or without 0x prefix)
+        condition_id: String,
+    },
+
+    /// Show price history for a market outcome
+    #[command(
+        display_order = 6,
+        long_about = "Show price history for a market outcome\n\n\
+            Accepts a CLOB token ID (or a condition ID).\n  \
+            e.g.  poly price-history <token-id> --interval 1w --fidelity 60"
+    )]
+    PriceHistory {
+        /// CLOB token ID (or condition ID)
+        id: String,
+
+        /// Time window: e.g. "1d", "1w", "1m", "max"
+        #[arg(long, default_value = "1d")]
+        interval: String,
+
+        /// Resolution in minutes per data point
+        #[arg(long, default_value_t = 60)]
+        fidelity: u32,
+    },
+
     /// Watch an order book, refreshing in-place until Ctrl+C
     #[command(display_order = 5)]
     Watch {
@@ -417,6 +454,13 @@ async fn main() {
         Command::CancelAll => cmd_cancel_all(&client, json).await,
         Command::Balance => cmd_balance(&client, json).await,
         Command::History { limit } => cmd_history(&client, limit, json).await,
+        Command::Order { order_id } => cmd_order(&client, &order_id, json).await,
+        Command::Redeem { condition_id } => cmd_redeem(&client, &condition_id, json).await,
+        Command::PriceHistory {
+            id,
+            interval,
+            fidelity,
+        } => cmd_price_history(&client, &id, &interval, fidelity, json).await,
         Command::Watch {
             token_id,
             label,
@@ -433,7 +477,7 @@ async fn main() {
         Command::Migrate => cmd_migrate().await,
         Command::Compact => cmd_compact().await,
         Command::Prune { keep_days } => cmd_prune(keep_days).await,
-        Command::Doctor => cmd_doctor(&client).await,
+        Command::Doctor => cmd_doctor(&client, json).await,
         Command::Setup | Command::Completions { .. } => unreachable!(),
     };
 
@@ -499,7 +543,7 @@ async fn cmd_market(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        display::print_error("Invalid market identifier. Expected a slug (e.g. \"will-trump-win\") or condition ID (0x…).");
+        display::print_error("Invalid market identifier. Expected a slug (e.g. \"will-trump-win\"), condition ID (0x…), or CLOB token ID.");
         return Ok(());
     }
 
@@ -507,9 +551,14 @@ async fn cmd_market(
         display::print_info(&format!("Fetching market \"{}\"…", id));
     }
 
-    // Try condition ID (64-char hex) first, then slug
-    let markets = if id.len() == 66 || (id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()))
-    {
+    // Route by identifier shape: CLOB token ID (long decimal int) → token lookup,
+    // 64/66-char hex → condition ID, otherwise treat as a slug.
+    let markets = if looks_like_token_id(id) {
+        match client.get_market_by_token_id(id).await? {
+            Some(m) => vec![m],
+            None => vec![],
+        }
+    } else if id.len() == 66 || (id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit())) {
         // Looks like a condition ID
         let cid = id.strip_prefix("0x").unwrap_or(id);
         let full_id = format!("0x{}", cid);
@@ -653,6 +702,8 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
 
     if dry_run {
         let cost = size * price;
+        let fee_rate_bps = client.get_fee_rate(&token_id).await;
+        let fee = fee_rate_bps.map(|bps| PolyClient::calculate_fee(size, price, bps));
         if json {
             println!(
                 "{}",
@@ -663,6 +714,8 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
                     "price": price,
                     "size": size,
                     "cost": cost,
+                    "fee": fee,
+                    "fee_rate_bps": fee_rate_bps,
                     "expiry": expiry,
                 })
             );
@@ -670,9 +723,12 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
             let expiry_note = expiry
                 .map(|e| format!("  expiry: {}", e))
                 .unwrap_or_default();
+            let fee_note = fee
+                .map(|f| format!("  est. fee: ${:.4}", f))
+                .unwrap_or_default();
             display::print_info(&format!(
-                "DRY RUN — {} {} shares of {} @ {:.4} (cost: ${:.4}){}",
-                side, size, token_id, price, cost, expiry_note
+                "DRY RUN — {} {} shares of {} @ {:.4} (cost: ${:.4}){}{}",
+                side, size, token_id, price, cost, fee_note, expiry_note
             ));
         }
         return Ok(());
@@ -861,6 +917,67 @@ async fn cmd_history(client: &PolyClient, limit: usize, json: bool) -> client::R
         );
     } else {
         display::print_history(&orders);
+    }
+    Ok(())
+}
+
+async fn cmd_order(client: &PolyClient, order_id: &str, json: bool) -> client::Result<()> {
+    if !json {
+        display::print_info(&format!("Fetching status for order {}…", order_id));
+    }
+    let status = client.get_order_status(order_id).await?;
+    if json {
+        let value = match &status {
+            Some(s) => serde_json::json!({
+                "found": true,
+                "order_id": order_id,
+                "status": s.status.to_string(),
+                "size_matched": s.size_matched,
+                "original_size": s.original_size,
+            }),
+            None => serde_json::json!({ "found": false, "order_id": order_id }),
+        };
+        println!("{}", value);
+    } else {
+        display::print_order_status(order_id, status.as_ref());
+    }
+    Ok(())
+}
+
+async fn cmd_redeem(client: &PolyClient, condition_id: &str, json: bool) -> client::Result<()> {
+    if !json {
+        display::print_info(&format!("Redeeming position for market {}…", condition_id));
+    }
+    let tx_hash = client.redeem_position(condition_id).await?;
+    if json {
+        println!("{}", serde_json::json!({ "tx_hash": tx_hash }));
+    } else {
+        display::print_redeem(&tx_hash);
+    }
+    Ok(())
+}
+
+async fn cmd_price_history(
+    client: &PolyClient,
+    id: &str,
+    interval: &str,
+    fidelity: u32,
+    json: bool,
+) -> client::Result<()> {
+    if !json {
+        display::print_info(&format!(
+            "Fetching price history for {} (interval {}, fidelity {})…",
+            id, interval, fidelity
+        ));
+    }
+    let points = client.get_price_history(id, interval, fidelity).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&points).map_err(AppError::other)?
+        );
+    } else {
+        display::print_price_history(&points);
     }
     Ok(())
 }
@@ -1107,41 +1224,54 @@ async fn cmd_compact() -> client::Result<()> {
     Ok(())
 }
 
-async fn cmd_doctor(client: &PolyClient) -> client::Result<()> {
-    use colored::Colorize;
+/// Outcome of a single `poly doctor` check.
+enum CheckKind {
+    Pass,
+    Fail,
+    Warn,
+    Skip,
+}
 
-    let mut failures = 0u32;
+struct DoctorCheck {
+    kind: CheckKind,
+    label: String,
+    detail: String,
+}
 
-    fn pass(label: &str, detail: &str) {
-        println!(
-            "  {}  {:<18} {}",
-            "✓".green().bold(),
-            label,
-            detail.dimmed()
-        );
-    }
-    fn fail(failures: &mut u32, label: &str, detail: &str) {
-        *failures += 1;
-        println!("  {}  {:<18} {}", "✗".red().bold(), label, detail.red());
-    }
-    fn warn(label: &str, detail: &str) {
-        println!(
-            "  {}  {:<18} {}",
-            "!".yellow().bold(),
-            label,
-            detail.yellow()
-        );
-    }
-    fn skip(label: &str, detail: &str) {
-        println!(
-            "  {}  {:<18} {}",
-            "○".dimmed(),
-            label.dimmed(),
-            detail.dimmed()
-        );
-    }
+async fn cmd_doctor(client: &PolyClient, json: bool) -> client::Result<()> {
+    let mut checks: Vec<DoctorCheck> = Vec::new();
 
-    println!("\n  {}\n", "poly doctor".bold());
+    // Each macro pushes a check record; macros (not closures) so they can all
+    // borrow `checks` mutably at their call sites without conflicting.
+    macro_rules! record {
+        ($kind:expr, $label:expr, $detail:expr) => {
+            checks.push(DoctorCheck {
+                kind: $kind,
+                label: ($label).to_string(),
+                detail: ($detail).to_string(),
+            })
+        };
+    }
+    macro_rules! pass {
+        ($label:expr, $detail:expr) => {
+            record!(CheckKind::Pass, $label, $detail)
+        };
+    }
+    macro_rules! fail {
+        ($label:expr, $detail:expr) => {
+            record!(CheckKind::Fail, $label, $detail)
+        };
+    }
+    macro_rules! warn {
+        ($label:expr, $detail:expr) => {
+            record!(CheckKind::Warn, $label, $detail)
+        };
+    }
+    macro_rules! skip {
+        ($label:expr, $detail:expr) => {
+            record!(CheckKind::Skip, $label, $detail)
+        };
+    }
 
     // ── Config file ──────────────────────────────────────────────────────────
     match config_path() {
@@ -1154,29 +1284,29 @@ async fn cmd_doctor(client: &PolyClient) -> client::Result<()> {
                     Ok(meta) => {
                         let mode = meta.permissions().mode() & 0o777;
                         if mode & 0o077 != 0 {
-                            warn(
+                            warn!(
                                 "Config file",
-                                &format!(
+                                format!(
                                     "{} (mode {:o} — run: chmod 600 {})",
                                     path_str, mode, path_str
-                                ),
+                                )
                             );
                         } else {
-                            pass("Config file", &format!("{} (mode {:o})", path_str, mode));
+                            pass!("Config file", format!("{} (mode {:o})", path_str, mode));
                         }
                     }
-                    Err(_) => pass("Config file", &path_str),
+                    Err(_) => pass!("Config file", path_str),
                 }
             }
             #[cfg(not(unix))]
-            pass("Config file", &path_str);
+            pass!("Config file", path_str);
         }
         None => {
             if std::env::var("POLY_PRIVATE_KEY").is_ok() || std::env::var("POLY_MARKET_KEY").is_ok()
             {
-                pass("Config file", "none (using environment variables)");
+                pass!("Config file", "none (using environment variables)");
             } else {
-                warn("Config file", "not found — run `poly setup`");
+                warn!("Config file", "not found — run `poly setup`");
             }
         }
     }
@@ -1184,85 +1314,148 @@ async fn cmd_doctor(client: &PolyClient) -> client::Result<()> {
     // ── Wallet / private key ─────────────────────────────────────────────────
     let wallet_addr = client.wallet_address_str();
     if wallet_addr == "<no wallet>" {
-        fail(
-            &mut failures,
+        fail!(
             "Private key",
-            "missing — set POLY_PRIVATE_KEY or run `poly setup`",
+            "missing — set POLY_PRIVATE_KEY or run `poly setup`"
         );
     } else {
-        pass("Private key", &format!("loaded (wallet {})", wallet_addr));
+        pass!("Private key", format!("loaded (wallet {})", wallet_addr));
     }
 
     // ── CLOB API credentials ─────────────────────────────────────────────────
     if client.has_credentials() {
-        pass("API credentials", "key, secret, passphrase present");
+        pass!("API credentials", "key, secret, passphrase present");
     } else if wallet_addr != "<no wallet>" {
-        fail(
-            &mut failures,
+        fail!(
             "API credentials",
-            "missing — run `poly derive-keys` to generate them",
+            "missing — run `poly derive-keys` to generate them"
         );
     } else {
-        fail(&mut failures, "API credentials", "missing");
+        fail!("API credentials", "missing");
     }
 
     // ── CLOB API auth probe ──────────────────────────────────────────────────
     if client.has_credentials() {
         match client.check_credentials().await {
-            None => pass("CLOB API", "credentials accepted"),
-            Some(msg) => fail(&mut failures, "CLOB API", &msg),
+            None => pass!("CLOB API", "credentials accepted"),
+            Some(msg) => fail!("CLOB API", msg),
         }
     } else {
-        skip("CLOB API", "skipped (no credentials)");
+        skip!("CLOB API", "skipped (no credentials)");
     }
 
     // ── USDC balance (requires RPC + wallet) ─────────────────────────────────
     match client.get_balance().await {
-        Ok(balance) => pass("pUSD balance", &format!("${:.4}", balance)),
-        Err(AppError::Auth(msg)) => skip("pUSD balance", &format!("skipped — {}", msg)),
-        Err(e) => fail(&mut failures, "pUSD balance", &format!("{}", e)),
+        Ok(balance) => pass!("pUSD balance", format!("${:.4}", balance)),
+        Err(AppError::Auth(msg)) => skip!("pUSD balance", format!("skipped — {}", msg)),
+        Err(e) => fail!("pUSD balance", format!("{}", e)),
     }
 
     // ── CTF allowance ────────────────────────────────────────────────────────
     match client.get_allowance().await {
         Ok(allowance) => {
             if allowance < 1.0 {
-                warn(
+                warn!(
                     "CTF allowance",
-                    &format!(
+                    format!(
                         "${:.4} — too low to trade (approve pUSD on CTF Exchange)",
                         allowance
-                    ),
+                    )
                 );
             } else if allowance >= 1e15 {
-                pass("CTF allowance", "unlimited");
+                pass!("CTF allowance", "unlimited");
             } else {
-                pass("CTF allowance", &format!("${:.4}", allowance));
+                pass!("CTF allowance", format!("${:.4}", allowance));
             }
         }
-        Err(AppError::Auth(_)) => skip("CTF allowance", "skipped (no RPC)"),
-        Err(e) => fail(&mut failures, "CTF allowance", &format!("{}", e)),
+        Err(AppError::Auth(_)) => skip!("CTF allowance", "skipped (no RPC)"),
+        Err(e) => fail!("CTF allowance", format!("{}", e)),
     }
 
     // ── Data directory ───────────────────────────────────────────────────────
     let db_path = persist::db_path();
     let data_dir = db_path.parent().unwrap_or(&db_path).to_path_buf();
     if data_dir.exists() {
-        pass("Data directory", &data_dir.display().to_string());
+        pass!("Data directory", data_dir.display().to_string());
     } else {
-        skip("Data directory", "will be created on first TUI run");
+        skip!("Data directory", "will be created on first TUI run");
     }
 
-    println!();
+    let failures = checks
+        .iter()
+        .filter(|c| matches!(c.kind, CheckKind::Fail))
+        .count();
+
+    if json {
+        let arr: Vec<serde_json::Value> = checks
+            .iter()
+            .map(|c| {
+                let (status, ok) = match c.kind {
+                    CheckKind::Pass => ("pass", true),
+                    CheckKind::Fail => ("fail", false),
+                    CheckKind::Warn => ("warn", true),
+                    CheckKind::Skip => ("skip", true),
+                };
+                serde_json::json!({
+                    "name": c.label,
+                    "status": status,
+                    "ok": ok,
+                    "detail": c.detail,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": failures == 0,
+                "failures": failures,
+                "checks": arr,
+            }))
+            .map_err(AppError::other)?
+        );
+    } else {
+        use colored::Colorize;
+        println!("\n  {}\n", "poly doctor".bold());
+        for c in &checks {
+            match c.kind {
+                CheckKind::Pass => println!(
+                    "  {}  {:<18} {}",
+                    "✓".green().bold(),
+                    c.label,
+                    c.detail.dimmed()
+                ),
+                CheckKind::Fail => {
+                    println!("  {}  {:<18} {}", "✗".red().bold(), c.label, c.detail.red())
+                }
+                CheckKind::Warn => println!(
+                    "  {}  {:<18} {}",
+                    "!".yellow().bold(),
+                    c.label,
+                    c.detail.yellow()
+                ),
+                CheckKind::Skip => println!(
+                    "  {}  {:<18} {}",
+                    "○".dimmed(),
+                    c.label.dimmed(),
+                    c.detail.dimmed()
+                ),
+            }
+        }
+        println!();
+        if failures == 0 {
+            println!("  {}  All checks passed.\n", "✓".green().bold());
+        } else {
+            println!(
+                "  {}  {} check(s) failed. See messages above.\n",
+                "✗".red().bold(),
+                failures
+            );
+        }
+    }
+
     if failures == 0 {
-        println!("  {}  All checks passed.\n", "✓".green().bold());
         Ok(())
     } else {
-        println!(
-            "  {}  {} check(s) failed. See messages above.\n",
-            "✗".red().bold(),
-            failures
-        );
         Err("poly doctor: one or more checks failed".into())
     }
 }
@@ -1464,9 +1657,18 @@ fn needs_auth(cmd: &Command) -> bool {
             | Command::CancelMarket { .. }
             | Command::Balance
             | Command::History { .. }
+            | Command::Order { .. }
+            | Command::Redeem { .. }
             | Command::Export { .. }
             | Command::DeriveKeys
     )
+}
+
+/// CLOB token IDs are large decimal integers (uint256, ~70+ digits). A purely
+/// numeric identifier this long is unambiguous against hex condition IDs (which
+/// contain hex letters or a 0x prefix and are 64/66 chars) and slugs (hyphens).
+fn looks_like_token_id(id: &str) -> bool {
+    id.len() >= 30 && id.chars().all(|c| c.is_ascii_digit())
 }
 
 fn parse_order_type(s: &str) -> client::Result<OrderType> {
@@ -1475,5 +1677,44 @@ fn parse_order_type(s: &str) -> client::Result<OrderType> {
         "FOK" => Ok(OrderType::Fok),
         "IOC" => Ok(OrderType::Ioc),
         other => Err(format!("Unknown order type: {}. Use GTC, FOK, or IOC.", other).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        // Catches duplicate arg names, bad value parsers, conflicting flags, etc.
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_new_subcommands() {
+        let cli = Cli::try_parse_from(["poly", "order", "0xabc"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Order { .. })));
+
+        let cli = Cli::try_parse_from(["poly", "redeem", "0xdef"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Redeem { .. })));
+
+        let cli =
+            Cli::try_parse_from(["poly", "price-history", "12345", "--interval", "1w"]).unwrap();
+        match cli.command {
+            Some(Command::PriceHistory { interval, .. }) => assert_eq!(interval, "1w"),
+            _ => panic!("expected PriceHistory"),
+        }
+    }
+
+    #[test]
+    fn token_id_detection() {
+        let token = "47942880964158617614279118228047750547985543191564455484169740327839925876869";
+        assert!(looks_like_token_id(token));
+        assert!(!looks_like_token_id(
+            "0x1fad72fae204143ff1c3035e99e7c0f65ea8d5cd9bd1070987bd1a3316f772be"
+        ));
+        assert!(!looks_like_token_id("will-trump-win-2024"));
+        assert!(!looks_like_token_id("12345"));
     }
 }
