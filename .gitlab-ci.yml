@@ -36,6 +36,23 @@ clippy:
     - rustup component add clippy
     - cargo clippy --all-targets -- -D warnings -A clippy::uninlined_format_args
 
+# Supply-chain audit. Reads the ignore-list in .cargo/audit.toml (CARGO_HOME),
+# so it passes on known/deferred advisories but fails on any *new* one.
+audit:
+  stage: check
+  image: rust:1.88
+  cache:
+    - key: ${CI_COMMIT_REF_SLUG}
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+    - key: cargo-audit-bin-v1
+      paths:
+        - .cargo/bin/
+  script:
+    - test -x .cargo/bin/cargo-audit || cargo install cargo-audit --locked
+    - cargo audit
+
 # ── Test stage ────────────────────────────────────────────────────────────────
 
 test:

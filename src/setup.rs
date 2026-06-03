@@ -433,15 +433,15 @@ pub fn write_config(
 
     let mut content = String::new();
     content.push_str("[auth]\n");
-    content.push_str(&format!("private_key    = \"{}\"\n", private_key));
-    content.push_str(&format!("api_key        = \"{}\"\n", api_key));
-    content.push_str(&format!("api_secret     = \"{}\"\n", api_secret));
-    content.push_str(&format!("api_passphrase = \"{}\"\n", api_passphrase));
+    content.push_str(&toml_kv("private_key", private_key));
+    content.push_str(&toml_kv("api_key", api_key));
+    content.push_str(&toml_kv("api_secret", api_secret));
+    content.push_str(&toml_kv("api_passphrase", api_passphrase));
     if let Some(rpc) = rpc_url {
-        content.push_str(&format!("polygon_rpc_url = \"{}\"\n", rpc));
+        content.push_str(&toml_kv("polygon_rpc_url", rpc));
     }
     if let Some(funder) = funder_address {
-        content.push_str(&format!("funder_address = \"{}\"\n", funder));
+        content.push_str(&toml_kv("funder_address", funder));
     }
 
     if !tui_section.is_empty() {
@@ -452,6 +452,14 @@ pub fn write_config(
     }
 
     write_secret_file(path, &content)
+}
+
+/// Render one `key = "value"` line with the value escaped as a proper TOML
+/// basic string. Hand-templating `"{}"` would silently corrupt the file if a
+/// credential ever contained a `"` or `\` (an API passphrase is arbitrary
+/// bytes), so let the `toml` crate emit the quoted/escaped literal.
+fn toml_kv(key: &str, value: &str) -> String {
+    format!("{} = {}\n", key, toml::Value::String(value.to_string()))
 }
 
 /// Write a secrets file (private key + API credentials) without ever leaving it
@@ -516,4 +524,48 @@ pub fn has_config() -> bool {
         return true;
     }
     home.join(".poly").join("config.toml").exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_config_escapes_values_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("poly-setup-test-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        // A passphrase with a quote and a backslash would corrupt a
+        // hand-templated `"{}"` line; the toml serializer must escape it.
+        let passphrase = r#"pa"ss\word"#;
+        write_config(
+            &path,
+            "0xdeadbeef",
+            "api-key-uuid",
+            "c2VjcmV0",
+            passphrase,
+            None,
+            None,
+            "",
+        )
+        .unwrap();
+
+        let parsed: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let auth = parsed.get("auth").unwrap();
+        assert_eq!(auth["private_key"].as_str(), Some("0xdeadbeef"));
+        assert_eq!(auth["api_passphrase"].as_str(), Some(passphrase));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_config_file_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("poly-perm-test-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        write_config(&path, "0xkey", "k", "s", "p", None, None, "").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "secrets file must be owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

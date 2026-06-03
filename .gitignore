@@ -1,8 +1,20 @@
 # Rust
 /target/
 
+# Cargo home used as CI cache; keep only the committed audit config.
+/.cargo/*
+!/.cargo/audit.toml
+
 # Environment / secrets
 .env
+.env.*
+!.env.example
+# App-written credentials file (private key + CLOB API creds). Normally lives
+# under ~/.config/poly/, but guard against a copy being created in-repo for
+# testing so it can never be committed.
+config.toml
+*.key
+*.pem
 
 # IDE
 .idea/
