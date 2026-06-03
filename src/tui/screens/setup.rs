@@ -226,51 +226,33 @@ impl SetupForm {
     }
 
     /// Write the config file. Returns Ok(path) on success.
+    ///
+    /// Delegates to [`crate::setup::write_config`] so the secret-file handling
+    /// (dir perms, atomic `0600` write) lives in one place and can't drift
+    /// between the CLI wizard and this TUI form.
     pub fn save(&self) -> std::io::Result<std::path::PathBuf> {
         let path = crate::setup::config_write_path_for_tui();
 
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
-        }
-
-        // Preserve existing [tui] section if present
+        // Preserve an existing [tui] section so saving creds doesn't clobber
+        // the user's UI preferences.
         let tui_section = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| text.find("\n[tui]").map(|i| text[i..].to_string()))
             .unwrap_or_default();
 
-        let mut content = String::new();
-        content.push_str("[auth]\n");
-        content.push_str(&format!("private_key    = \"{}\"\n", self.private_key));
-        content.push_str(&format!("api_key        = \"{}\"\n", self.api_key));
-        content.push_str(&format!("api_secret     = \"{}\"\n", self.api_secret));
-        content.push_str(&format!("api_passphrase = \"{}\"\n", self.api_passphrase));
-        if !self.rpc_url.is_empty() {
-            content.push_str(&format!("polygon_rpc_url = \"{}\"\n", self.rpc_url));
-        }
-        if !self.funder_address.is_empty() {
-            content.push_str(&format!("funder_address = \"{}\"\n", self.funder_address));
-        }
+        let rpc_url = (!self.rpc_url.is_empty()).then_some(self.rpc_url.as_str());
+        let funder = (!self.funder_address.is_empty()).then_some(self.funder_address.as_str());
 
-        if !tui_section.is_empty() {
-            content.push_str(&tui_section);
-            if !tui_section.ends_with('\n') {
-                content.push('\n');
-            }
-        }
-
-        std::fs::write(&path, &content)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
+        crate::setup::write_config(
+            &path,
+            &self.private_key,
+            &self.api_key,
+            &self.api_secret,
+            &self.api_passphrase,
+            rpc_url,
+            funder,
+            &tui_section,
+        )?;
 
         Ok(path)
     }

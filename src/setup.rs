@@ -1,5 +1,5 @@
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub async fn run() -> crate::client::Result<()> {
     println!();
@@ -413,7 +413,7 @@ fn config_write_path() -> PathBuf {
 /// On Unix the file is chmod'd to 0o600 and the parent directory to 0o700.
 #[allow(clippy::too_many_arguments)]
 pub fn write_config(
-    path: &PathBuf,
+    path: &Path,
     private_key: &str,
     api_key: &str,
     api_secret: &str,
@@ -451,15 +451,45 @@ pub fn write_config(
         }
     }
 
-    std::fs::write(path, &content)?;
+    write_secret_file(path, &content)
+}
 
-    #[cfg(unix)]
+/// Write a secrets file (private key + API credentials) without ever leaving it
+/// world-readable. Plain `fs::write` creates the file under the process umask
+/// (typically `0644`) and only chmods to `0600` afterward, leaving a window —
+/// and a `0644` file if the write fails mid-way. Instead we create a temp file
+/// in the same directory with `0600` from the start, fsync it, then atomically
+/// rename over the destination so a reader always sees either the old file or
+/// the fully-written new one, never a partial or over-permissive one.
+pub fn write_secret_file(path: &std::path::Path, content: &str) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp = parent.join(format!(".{}.tmp", file_name));
+    // Clear any stale temp from a previous crashed write so `create_new` (which
+    // guarantees we own a fresh inode with the mode we ask for) can't fail.
+    let _ = std::fs::remove_file(&tmp);
+
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?
+        };
+        #[cfg(not(unix))]
+        let mut f = std::fs::File::create(&tmp)?;
+
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
     }
 
-    Ok(())
+    std::fs::rename(&tmp, path)
 }
 
 /// Exposed for TUI setup screen to reuse path resolution logic.
