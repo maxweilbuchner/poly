@@ -216,10 +216,6 @@ pub fn spawn_executor(
             );
             audit.append(&would_order_record);
 
-            // Count this against the circuit-breaker budget even in dry_run
-            // so the cap behaves identically across modes.
-            remaining_autosells = remaining_autosells.saturating_sub(1);
-
             // ── Dry-run gate ─────────────────────────────────────────────
             if matches!(cfg.mode, ExecutionMode::DryRun) {
                 // No CLOB call. Stay in `Triggered` so a re-trigger remains
@@ -280,6 +276,13 @@ pub fn spawn_executor(
                         best_bid,
                         Some(order_id.clone()),
                     ));
+                    // Count the breaker budget only against orders that actually
+                    // landed server-side. Decrementing earlier (at WouldOrder)
+                    // let a single position stuck re-triggering every 10 s drain
+                    // the whole day's budget through blocks/dry-runs, disabling
+                    // auto-exit for every market. This matches the audit-log seed,
+                    // which also counts only OrderSubmitted.
+                    remaining_autosells = remaining_autosells.saturating_sub(1);
                     // An IOC fills what the book offers immediately and cancels
                     // the rest, but `place_order` returns only an ID — so confirm
                     // the real outcome before recording it. We must never mark

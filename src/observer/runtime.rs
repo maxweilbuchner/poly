@@ -236,6 +236,7 @@ pub fn spawn_observer_runtime(
     let audit_c = Arc::clone(&audit);
     let positions_c = Arc::clone(&live_positions);
     let disarmed_c = Arc::clone(&disarmed);
+    let exit_states_c = Arc::clone(&exit_states);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(10));
         loop {
@@ -311,20 +312,34 @@ pub fn spawn_observer_runtime(
                             .get(p.bucket_index)
                             .map(|b| b.yes_token_id.clone())
                             .unwrap_or_default();
-                        let _ = risk_tx.send(RiskEvent {
-                            condition_id: market.condition_id.clone(),
-                            label: market.label.clone(),
-                            icao: market.icao.clone(),
-                            token_id: held_token,
-                            // PR 3.x adjusts when neg-risk weather markets land —
-                            // none today.
-                            neg_risk: false,
-                            side_held: p.side,
-                            size: p.size,
-                            observed_at: s.latest_metar.as_ref().map(|o| o.observed_at),
-                            feed_fresh: s.feed_fresh,
-                            triggered_at: Utc::now(),
-                        });
+                        // Suppress re-emission for a position that's already
+                        // exited or mid-exit. The classifier ticks every 10 s, so
+                        // an unfiltered HardKill would enqueue thousands of events
+                        // a day, each costing the executor a Skip audit record.
+                        // Blocked stays retryable, so it is intentionally not
+                        // suppressed here. Keyed by `token_id` to match the
+                        // executor's exit-state map.
+                        let already_handled = exit_states_c
+                            .lock()
+                            .await
+                            .get(&held_token)
+                            .is_some_and(|s| s.is_terminal_or_pending());
+                        if !already_handled {
+                            let _ = risk_tx.send(RiskEvent {
+                                condition_id: market.condition_id.clone(),
+                                label: market.label.clone(),
+                                icao: market.icao.clone(),
+                                token_id: held_token,
+                                // PR 3.x adjusts when neg-risk weather markets
+                                // land — none today.
+                                neg_risk: false,
+                                side_held: p.side,
+                                size: p.size,
+                                observed_at: s.latest_metar.as_ref().map(|o| o.observed_at),
+                                feed_fresh: s.feed_fresh,
+                                triggered_at: Utc::now(),
+                            });
+                        }
                     }
 
                     let held_bucket_label = market.buckets.get(p.bucket_index).map(|b| b.label());
