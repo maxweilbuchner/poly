@@ -2,14 +2,15 @@
 //!
 //! Layout: one row per watched market plus a dim sub-row with the raw METAR
 //! string. Every column is a fixed width except Location, which flexes with
-//! the terminal so the table fills the panel; the Age column is pinned to the
-//! right edge (see `flexible_widths`). Numbers are right-aligned so eyes can
-//! scan a column without drift.
+//! the terminal up to `LOC_MAX`. The columns are left-packed — slack beyond the
+//! capped table becomes right margin rather than a void inside each row — so
+//! Age stays adjacent to Status no matter how wide the terminal gets. Numbers
+//! are right-aligned so eyes can scan a column without drift.
 
 use chrono::Utc;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, List, ListItem, Paragraph},
     Frame,
@@ -51,22 +52,30 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
 // ── Responsive column geometry ────────────────────────────────────────────────
 // Every column except Location is fixed-width. Location absorbs the slack up to
-// `LOC_MAX`, and any width beyond that becomes a spacer in front of the Age
-// column so Age always hugs the right edge as the terminal is resized.
+// `LOC_MAX`; anything beyond a full-width Location is left as right margin so
+// the table never stretches a row into a void. Age trails Status by a fixed gap.
 const LOC_MIN: usize = 14;
 const LOC_MAX: usize = 40;
 
-/// `(location_width, spacer_before_age, metar_width)` for a given inner width.
-fn flexible_widths(width: u16) -> (usize, usize, usize) {
-    const FIXED: usize =
-        2 + ICAO_W + DATE_W + SIDE_W + BUCKET_W + SIZE_W + MAX_W + FCST_W + STATUS_W + AGE_W;
+/// `(location_width, metar_width)` for a given inner width.
+fn flexible_widths(width: u16) -> (usize, usize) {
+    const FIXED: usize = 2
+        + ICAO_W
+        + DATE_W
+        + SIDE_W
+        + BUCKET_W
+        + SIZE_W
+        + MAX_W
+        + FCST_W
+        + STATUS_W
+        + AGE_GAP
+        + AGE_W;
     let total = width as usize;
     let avail = total.saturating_sub(FIXED);
     let loc = avail.clamp(LOC_MIN, LOC_MAX);
-    let spacer = avail.saturating_sub(loc);
     // METAR sub-line spans the full width less the "    ↳ " indent.
     let metar = total.saturating_sub(6).max(8);
-    (loc, spacer, metar)
+    (loc, metar)
 }
 
 fn render_disabled(f: &mut Frame, area: Rect) {
@@ -157,11 +166,12 @@ const BUCKET_W: usize = 8; // "≤23°C   " / "26°C    " / "≥29°C   "
 const SIZE_W: usize = 7; // "  5.00 "
 const MAX_W: usize = 6; // " 27°C "
 const FCST_W: usize = 7; // " 27.5°"
-const STATUS_W: usize = 14; // " HARD KILL    "
+const STATUS_W: usize = 14; // "● HARD KILL   "
 const AGE_W: usize = 8; // " 17m ago"
+const AGE_GAP: usize = 2; // fixed gap between Status and the Age column
 
 fn render_column_titles(f: &mut Frame, area: Rect) {
-    let (loc_w, spacer_w, _) = flexible_widths(area.width);
+    let (loc_w, _) = flexible_widths(area.width);
     let title = |s: &str, w: usize| {
         Span::styled(
             format!("{:<w$}", s, w = w),
@@ -184,8 +194,8 @@ fn render_column_titles(f: &mut Frame, area: Rect) {
         title_r("Size", SIZE_W),
         title_r("Max", MAX_W),
         title_r("Fcst", FCST_W),
-        title(" Status", STATUS_W),
-        Span::raw(" ".repeat(spacer_w)),
+        title("  Status", STATUS_W),
+        Span::raw(" ".repeat(AGE_GAP)),
         title_r("Age", AGE_W),
     ]);
     f.render_widget(Paragraph::new(line), area);
@@ -208,11 +218,11 @@ fn render_table(f: &mut Frame, area: Rect, markets: &[WatchedMarketSnapshot]) {
     let mut sorted: Vec<&WatchedMarketSnapshot> = markets.iter().collect();
     sorted.sort_by_key(|m| status_priority(&m.status));
 
-    let (loc_w, spacer_w, metar_w) = flexible_widths(area.width);
+    let (loc_w, metar_w) = flexible_widths(area.width);
     let now = Utc::now();
     let mut items: Vec<ListItem> = Vec::with_capacity(sorted.len() * 2);
     for m in &sorted {
-        items.push(ListItem::new(row_main(m, now, loc_w, spacer_w)));
+        items.push(ListItem::new(row_main(m, now, loc_w)));
         items.push(ListItem::new(row_metar(m, metar_w)));
     }
 
@@ -229,12 +239,7 @@ fn status_priority(s: &PositionStatus) -> u8 {
     }
 }
 
-fn row_main(
-    m: &WatchedMarketSnapshot,
-    now: chrono::DateTime<Utc>,
-    loc_w: usize,
-    spacer_w: usize,
-) -> Line<'static> {
+fn row_main(m: &WatchedMarketSnapshot, now: chrono::DateTime<Utc>, loc_w: usize) -> Line<'static> {
     let (city, date) = split_label(&m.label);
     let (side_str, side_color) = match &m.position {
         Some(p) => {
@@ -276,7 +281,7 @@ fn row_main(
         None => ("    — ".to_string(), theme::VERY_DIM),
     };
 
-    Line::from(vec![
+    let mut spans = vec![
         Span::raw("  "),
         Span::styled(
             format!("{:<w$}", m.icao, w = ICAO_W),
@@ -316,17 +321,18 @@ fn row_main(
             format!("{:>w$}", fcst_str, w = FCST_W),
             Style::default().fg(fcst_color),
         ),
-        status_pill(&m.status),
-        Span::raw(" ".repeat(spacer_w)),
-        Span::styled(
-            format!("{:>w$}", freshness_str(m, now), w = AGE_W),
-            Style::default().fg(if m.feed_fresh {
-                theme::DIM
-            } else {
-                theme::ERROR
-            }),
-        ),
-    ])
+    ];
+    spans.extend(status_pill(&m.status));
+    spans.push(Span::raw(" ".repeat(AGE_GAP)));
+    spans.push(Span::styled(
+        format!("{:>w$}", freshness_str(m, now), w = AGE_W),
+        Style::default().fg(if m.feed_fresh {
+            theme::DIM
+        } else {
+            theme::ERROR
+        }),
+    ));
+    Line::from(spans)
 }
 
 fn row_metar(m: &WatchedMarketSnapshot, metar_w: usize) -> Line<'static> {
@@ -344,18 +350,35 @@ fn row_metar(m: &WatchedMarketSnapshot, metar_w: usize) -> Line<'static> {
     ))
 }
 
-fn status_pill(status: &PositionStatus) -> Span<'static> {
-    let (label, fg, bg) = match status {
-        PositionStatus::Safe => (" safe         ", theme::TEXT, Color::Reset),
-        PositionStatus::Winning => (" winning      ", theme::GREEN, Color::Reset),
-        PositionStatus::SoftAdverse { .. } => (" soft adverse ", theme::YELLOW, Color::Reset),
-        PositionStatus::HardKill => (" HARD KILL    ", theme::BG, theme::ERROR),
-    };
-    let mut style = Style::default().fg(fg).add_modifier(Modifier::BOLD);
-    if bg != Color::Reset {
-        style = style.bg(bg);
+/// Status badge: a severity-coloured dot plus label, fixed at `STATUS_W` cols.
+/// "safe" is intentionally quiet (dim) so the eye is drawn to escalating
+/// states; HardKill is a filled block to alarm. Returns one span per piece.
+fn status_pill(status: &PositionStatus) -> Vec<Span<'static>> {
+    // HardKill: a solid filled block for maximum alarm.
+    if matches!(status, PositionStatus::HardKill) {
+        return vec![Span::styled(
+            "● HARD KILL   ".to_string(),
+            Style::default()
+                .fg(theme::BG)
+                .bg(theme::ERROR)
+                .add_modifier(Modifier::BOLD),
+        )];
     }
-    Span::styled(label.to_string(), style)
+    let (label, color, bold) = match status {
+        PositionStatus::Safe => ("safe", theme::DIM, false),
+        PositionStatus::Winning => ("winning", theme::GREEN, true),
+        PositionStatus::SoftAdverse { .. } => ("soft adverse", theme::YELLOW, true),
+        PositionStatus::HardKill => unreachable!(),
+    };
+    let label_style = if bold {
+        Style::default().fg(color).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(color)
+    };
+    vec![
+        Span::styled("● ".to_string(), Style::default().fg(color)),
+        Span::styled(format!("{:<12}", label), label_style),
+    ]
 }
 
 fn freshness_str(m: &WatchedMarketSnapshot, now: chrono::DateTime<Utc>) -> String {
@@ -397,37 +420,44 @@ mod tests {
     use super::*;
 
     // Fixed columns + 2-col left margin, mirrored from `flexible_widths`.
-    const FIXED: usize =
-        2 + ICAO_W + DATE_W + SIDE_W + BUCKET_W + SIZE_W + MAX_W + FCST_W + STATUS_W + AGE_W;
+    const FIXED: usize = 2
+        + ICAO_W
+        + DATE_W
+        + SIDE_W
+        + BUCKET_W
+        + SIZE_W
+        + MAX_W
+        + FCST_W
+        + STATUS_W
+        + AGE_GAP
+        + AGE_W;
 
     #[test]
-    fn wide_window_caps_location_and_pins_age_right() {
-        let (loc, spacer, _) = flexible_widths(150);
+    fn wide_window_caps_location_for_left_packed_table() {
+        // Slack beyond a full-width Location becomes right margin, not a void
+        // inside the row, so Location simply caps and the table stays compact.
+        let (loc, _) = flexible_widths(150);
         assert_eq!(loc, LOC_MAX, "location is capped on a wide terminal");
-        // The whole row (fixed columns + location + spacer) fills the width,
-        // so the right-aligned Age column hugs the right edge.
-        assert_eq!(FIXED + loc + spacer, 150);
+        assert!(FIXED + loc <= 150, "table never exceeds the inner width");
     }
 
     #[test]
-    fn medium_window_grows_location_with_no_spacer() {
-        let (loc, spacer, _) = flexible_widths(100);
+    fn medium_window_grows_location() {
+        let (loc, _) = flexible_widths(100);
         assert!((LOC_MIN..=LOC_MAX).contains(&loc));
-        assert_eq!(spacer, 0);
-        assert_eq!(FIXED + loc + spacer, 100);
+        assert_eq!(FIXED + loc, 100);
     }
 
     #[test]
     fn narrow_window_holds_location_floor() {
-        let (loc, spacer, _) = flexible_widths(80);
+        let (loc, _) = flexible_widths(80);
         assert_eq!(loc, LOC_MIN, "location never shrinks below its floor");
-        assert_eq!(spacer, 0);
     }
 
     #[test]
     fn metar_width_tracks_window() {
-        let (_, _, narrow) = flexible_widths(60);
-        let (_, _, wide) = flexible_widths(200);
+        let (_, narrow) = flexible_widths(60);
+        let (_, wide) = flexible_widths(200);
         assert!(wide > narrow);
     }
 }
