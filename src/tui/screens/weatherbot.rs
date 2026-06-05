@@ -45,7 +45,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         Constraint::Length(1), // header
         Constraint::Length(1), // column titles
         Constraint::Min(0),    // rows
-        Constraint::Length(1), // footer / legend
     ])
     .split(inner);
 
@@ -53,7 +52,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     render_header(f, chunks[0], app, &snapshot);
     render_column_titles(f, chunks[1], &cols);
     render_table(f, chunks[2], app, &snapshot, &cols);
-    render_footer(f, chunks[3]);
 }
 
 // ── Responsive column geometry ────────────────────────────────────────────────
@@ -219,6 +217,19 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, snapshot: &WeatherBotSnap
         None => format!(" ({} open)", snapshot.paper_open_count),
     };
     spans.push(Span::styled(wr, Style::default().fg(theme::VERY_DIM)));
+
+    if snapshot
+        .rows
+        .iter()
+        .any(|r| app.weatherbot_unseen.contains(&r.group_key))
+    {
+        spans.push(Span::raw("  ·  "));
+        spans.push(Span::styled("●", Style::default().fg(theme::CYAN)));
+        spans.push(Span::styled(
+            " new METAR",
+            Style::default().fg(theme::VERY_DIM),
+        ));
+    }
 
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -500,23 +511,6 @@ fn freshness_str(m: &WatchedEntryMarket, now: chrono::DateTime<Utc>) -> String {
             }
         }
     }
-}
-
-fn render_footer(f: &mut Frame, area: Rect) {
-    let line = Line::from(vec![
-        Span::raw("  "),
-        Span::styled("↑↓", Style::default().fg(theme::CYAN)),
-        Span::styled(" navigate  ", Style::default().fg(theme::VERY_DIM)),
-        Span::styled("↵", Style::default().fg(theme::CYAN)),
-        Span::styled(" buy flagged  ", Style::default().fg(theme::VERY_DIM)),
-        Span::styled("o", Style::default().fg(theme::CYAN)),
-        Span::styled(" arm/disarm  ", Style::default().fg(theme::VERY_DIM)),
-        Span::styled("?", Style::default().fg(theme::CYAN)),
-        Span::styled(" help   ", Style::default().fg(theme::VERY_DIM)),
-        Span::styled("●", Style::default().fg(theme::CYAN)),
-        Span::styled(" new METAR", Style::default().fg(theme::VERY_DIM)),
-    ]);
-    f.render_widget(Paragraph::new(line), area);
 }
 
 fn truncate(s: &str, max: usize) -> String {
