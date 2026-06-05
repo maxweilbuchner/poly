@@ -1,0 +1,167 @@
+//! Domain state for the weather entry bot: which temperature metric a market
+//! resolves on, the per-bracket entry lifecycle, the emitted entry signal, and
+//! the snapshot rendered by the TUI tab.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+/// Which daily extreme a market resolves against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TempMetric {
+    Highest,
+    Lowest,
+}
+
+impl TempMetric {
+    pub fn label(&self) -> &'static str {
+        match self {
+            TempMetric::Highest => "Highest",
+            TempMetric::Lowest => "Lowest",
+        }
+    }
+    /// One-char column tag.
+    pub fn short(&self) -> &'static str {
+        match self {
+            TempMetric::Highest => "H",
+            TempMetric::Lowest => "L",
+        }
+    }
+}
+
+/// Per-bracket entry lifecycle. Persisted so a restart never double-buys and
+/// never forgets an in-flight buy. Keyed by the bracket's YES token id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryState {
+    /// Nothing has fired for this bracket.
+    #[default]
+    Idle,
+    /// A lock+price signal fired; pre-trade checks not yet complete.
+    Triggered,
+    /// Buy submitted; carries partial-fill progress.
+    Submitting { filled_size: f64 },
+    /// Bracket bought.
+    Bought { filled_size: f64 },
+    /// A guard refused the buy (reason for the row/detail).
+    Blocked { reason: String },
+}
+
+impl EntryState {
+    /// True if the executor must refuse a new order — already bought, or an
+    /// attempt is in-flight. **Never buy the same bracket twice.**
+    pub fn is_terminal_or_pending(&self) -> bool {
+        matches!(
+            self,
+            EntryState::Submitting { .. } | EntryState::Bought { .. }
+        )
+    }
+}
+
+/// A fully-formed buy suggestion: the bracket is locked and priced in-band.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntrySignal {
+    /// Stable per-market group key `"{icao}-{date}-{H|L}"`.
+    pub group_key: String,
+    /// The bracket's real binary-market condition id (not the group key).
+    pub bracket_condition_id: String,
+    /// CLOB YES token id to buy.
+    pub token_id: String,
+    pub neg_risk: bool,
+    pub city: String,
+    pub icao: String,
+    pub metric: TempMetric,
+    pub bracket_label: String,
+    pub observed_extreme_c: i32,
+    /// YES ask used to compute edge — what the executor will try to cross.
+    pub price: f64,
+    /// `1.00 - price`: riskless edge if the lock holds.
+    pub edge_to_one: f64,
+}
+
+/// One row in the WeatherBot tab.
+#[derive(Clone, Debug)]
+pub struct WatchedEntryMarket {
+    pub group_key: String,
+    pub city: String,
+    pub icao: String,
+    pub date: NaiveDate,
+    pub metric: TempMetric,
+    pub observed_extreme_c: Option<i32>,
+    pub winning_bracket_label: Option<String>,
+    pub price: Option<f64>,
+    pub edge_to_one: Option<f64>,
+    pub signal: Option<EntrySignal>,
+    pub entry_state: EntryState,
+    pub feed_fresh: bool,
+    pub latest_metar_at: Option<DateTime<Utc>>,
+    /// True iff a new METAR landed since the user last viewed the tab.
+    pub has_unseen_poll: bool,
+}
+
+/// Snapshot of the whole weather bot for the TUI render loop.
+#[derive(Clone, Debug, Default)]
+pub struct WeatherBotSnapshot {
+    pub rows: Vec<WatchedEntryMarket>,
+    /// True iff the user has hit the kill switch (default true on launch).
+    pub disarmed: bool,
+    /// Realized paper PnL (USD) over resolved shadow trades.
+    pub paper_realized: f64,
+    /// Open paper positions not yet resolved.
+    pub paper_open_count: usize,
+    /// Win rate over resolved paper trades, if any have resolved.
+    pub paper_win_rate: Option<f64>,
+}
+
+/// Live quote for one bracket, plumbed from the markets snapshot into the
+/// classifier loop so the hot path never touches the CLOB.
+#[derive(Clone, Debug)]
+pub struct BracketQuote {
+    pub yes_token: String,
+    pub yes_ask: f64,
+    pub neg_risk: bool,
+}
+
+/// A discovered watched market keyed for runtime bookkeeping. `tz` is carried
+/// so the classifier can compute the local hour for the lock window.
+#[derive(Clone, Debug)]
+pub struct WatchedKey {
+    pub group_key: String,
+    pub icao: String,
+    pub date: NaiveDate,
+    pub metric: TempMetric,
+    pub tz: Tz,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_state_terminal_or_pending() {
+        assert!(!EntryState::Idle.is_terminal_or_pending());
+        assert!(!EntryState::Triggered.is_terminal_or_pending());
+        assert!(EntryState::Submitting { filled_size: 0.0 }.is_terminal_or_pending());
+        assert!(EntryState::Bought { filled_size: 5.0 }.is_terminal_or_pending());
+        assert!(!EntryState::Blocked {
+            reason: "ceiling".into()
+        }
+        .is_terminal_or_pending());
+    }
+
+    #[test]
+    fn entry_state_serde_roundtrip() {
+        let s = EntryState::Bought { filled_size: 7.5 };
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(json, r#"{"kind":"bought","filled_size":7.5}"#);
+        let back: EntryState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn metric_tags() {
+        assert_eq!(TempMetric::Highest.short(), "H");
+        assert_eq!(TempMetric::Lowest.short(), "L");
+    }
+}

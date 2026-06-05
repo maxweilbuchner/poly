@@ -1,0 +1,305 @@
+//! Entry signal engine — pure detection of a "locked favorite" temperature
+//! bracket and the price gate that turns a lock into a buy suggestion.
+//!
+//! The whole edge: once a city's daily extreme is realized and the winning
+//! bracket is near-certain, the market is sometimes slow to converge to $1.00.
+//! Buying the favorite at ~0.90–0.96 collects 1.00. The risk is a *false*
+//! lock buying a losing bracket near 1.00, so detection is deliberately
+//! conservative — three independent gates must all pass.
+
+use crate::observer::state::{bucket_index_of, Bucket};
+use crate::weatherbot::state::{EntrySignal, TempMetric};
+
+/// Whether a market's winning bracket is considered locked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockState {
+    NotLocked {
+        reason: &'static str,
+    },
+    Locked {
+        winning_index: usize,
+        observed_extreme_c: i32,
+    },
+}
+
+/// Detect whether the winning bracket is locked, given the observed daily
+/// extreme so far. Three gates, all conservative:
+///
+/// 1. **Time-window:** the local hour must be at or past `window_end_hour`
+///    (peak-heat end for highs, dawn end for lows) — before that the extreme
+///    can still move into another bracket.
+/// 2. **Bracket-margin:** the observed extreme must sit at least `margin_c`
+///    away from the bracket edge it could cross (upper edge for highs, lower
+///    edge for lows). A reading right on the edge isn't safe.
+/// 3. **Forecast (advisory):** if the forecast still points beyond the
+///    bracket, refuse — the extreme may not be in yet.
+pub fn detect_lock(
+    metric: TempMetric,
+    observed_extreme: Option<i32>,
+    brackets: &[Bucket],
+    local_hour: u32,
+    window_end_hour: u32,
+    margin_c: i32,
+    forecast: Option<f64>,
+) -> LockState {
+    // Gate 1 — time window.
+    if local_hour < window_end_hour {
+        return LockState::NotLocked {
+            reason: "before extreme window",
+        };
+    }
+
+    let Some(observed) = observed_extreme else {
+        return LockState::NotLocked {
+            reason: "no observation yet",
+        };
+    };
+    let Some(idx) = bucket_index_of(observed, brackets) else {
+        return LockState::NotLocked {
+            reason: "observation outside ladder",
+        };
+    };
+    let bucket = &brackets[idx];
+
+    // Gates 2 & 3 — direction-specific margin + forecast.
+    match metric {
+        TempMetric::Highest => {
+            if let Some(upper) = bucket.upper {
+                if upper - observed < margin_c {
+                    return LockState::NotLocked {
+                        reason: "within margin of upper edge",
+                    };
+                }
+            }
+            if let (Some(upper), Some(fc)) = (bucket.upper, forecast) {
+                if fc > upper as f64 {
+                    return LockState::NotLocked {
+                        reason: "forecast above bracket",
+                    };
+                }
+            }
+        }
+        TempMetric::Lowest => {
+            if let Some(lower) = bucket.lower {
+                if observed - lower < margin_c {
+                    return LockState::NotLocked {
+                        reason: "within margin of lower edge",
+                    };
+                }
+            }
+            if let (Some(lower), Some(fc)) = (bucket.lower, forecast) {
+                if fc < lower as f64 {
+                    return LockState::NotLocked {
+                        reason: "forecast below bracket",
+                    };
+                }
+            }
+        }
+    }
+
+    LockState::Locked {
+        winning_index: idx,
+        observed_extreme_c: observed,
+    }
+}
+
+/// Static context needed to build an `EntrySignal` once a lock + price pass.
+pub struct EntryContext<'a> {
+    pub group_key: &'a str,
+    pub bracket_condition_id: &'a str,
+    pub token_id: &'a str,
+    pub neg_risk: bool,
+    pub city: &'a str,
+    pub icao: &'a str,
+    pub metric: TempMetric,
+    pub bracket_label: &'a str,
+}
+
+/// Turn a lock + a live YES ask into a buy suggestion, applying the price
+/// band. Returns `None` when there's no lock, the market disagrees with our
+/// lock (ask below floor — distrust), or there's no edge left (ask above
+/// ceiling).
+pub fn entry_signal(
+    lock: &LockState,
+    price: f64,
+    band: (f64, f64),
+    ctx: &EntryContext,
+) -> Option<EntrySignal> {
+    let LockState::Locked {
+        observed_extreme_c, ..
+    } = lock
+    else {
+        return None;
+    };
+    let (floor, ceiling) = band;
+    if price < floor || price > ceiling {
+        return None;
+    }
+    Some(EntrySignal {
+        group_key: ctx.group_key.to_string(),
+        bracket_condition_id: ctx.bracket_condition_id.to_string(),
+        token_id: ctx.token_id.to_string(),
+        neg_risk: ctx.neg_risk,
+        city: ctx.city.to_string(),
+        icao: ctx.icao.to_string(),
+        metric: ctx.metric,
+        bracket_label: ctx.bracket_label.to_string(),
+        observed_extreme_c: *observed_extreme_c,
+        price,
+        edge_to_one: 1.0 - price,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b(yes: &str, lo: Option<i32>, hi: Option<i32>) -> Bucket {
+        Bucket {
+            yes_token_id: yes.into(),
+            no_token_id: None,
+            lower: lo,
+            upper: hi,
+        }
+    }
+    /// Ladder ≤23 / 24 / 25 / 26 / 27 / 28 / ≥29.
+    fn ladder() -> Vec<Bucket> {
+        vec![
+            b("t0", None, Some(23)),
+            b("t1", Some(24), Some(24)),
+            b("t2", Some(25), Some(25)),
+            b("t3", Some(26), Some(26)),
+            b("t4", Some(27), Some(27)),
+            b("t5", Some(28), Some(28)),
+            b("t6", Some(29), None),
+        ]
+    }
+
+    fn ctx<'a>() -> EntryContext<'a> {
+        EntryContext {
+            group_key: "ZSPD-2026-05-29-H",
+            bracket_condition_id: "0xbracket",
+            token_id: "tok",
+            neg_risk: false,
+            city: "Shanghai",
+            icao: "ZSPD",
+            metric: TempMetric::Highest,
+            bracket_label: "26°C",
+        }
+    }
+
+    #[test]
+    fn highest_locks_mid_bracket_past_window() {
+        // Observed 26, open-low-of-bucket only has upper edge 26 → on the edge.
+        // Use the ≥29 open-high bucket which has no upper edge to lock cleanly.
+        let lock = detect_lock(TempMetric::Highest, Some(31), &ladder(), 18, 17, 1, None);
+        assert_eq!(
+            lock,
+            LockState::Locked {
+                winning_index: 6,
+                observed_extreme_c: 31
+            }
+        );
+    }
+
+    #[test]
+    fn highest_not_locked_before_window() {
+        let lock = detect_lock(TempMetric::Highest, Some(31), &ladder(), 15, 17, 1, None);
+        assert!(matches!(lock, LockState::NotLocked { .. }));
+    }
+
+    #[test]
+    fn highest_not_locked_on_upper_edge() {
+        // Observed 26 sits exactly on bucket 26's upper edge → temp could rise.
+        let lock = detect_lock(TempMetric::Highest, Some(26), &ladder(), 18, 17, 1, None);
+        assert_eq!(
+            lock,
+            LockState::NotLocked {
+                reason: "within margin of upper edge"
+            }
+        );
+    }
+
+    #[test]
+    fn highest_not_locked_when_forecast_above() {
+        // Bucket 24 (upper edge 24), observed 24 — but margin already fails;
+        // pick observed 24 with a wider bucket so the forecast gate is reached.
+        // Use a single-degree bucket where margin passes only if we lower it.
+        let lock = detect_lock(
+            TempMetric::Highest,
+            Some(24),
+            &ladder(),
+            18,
+            17,
+            0,
+            Some(28.0),
+        );
+        assert_eq!(
+            lock,
+            LockState::NotLocked {
+                reason: "forecast above bracket"
+            }
+        );
+    }
+
+    #[test]
+    fn lowest_locks_past_dawn() {
+        // Lowest metric, observed in open-low bucket (no lower edge) → locks.
+        let lock = detect_lock(TempMetric::Lowest, Some(10), &ladder(), 10, 9, 1, None);
+        assert_eq!(
+            lock,
+            LockState::Locked {
+                winning_index: 0,
+                observed_extreme_c: 10
+            }
+        );
+    }
+
+    #[test]
+    fn lowest_not_locked_near_lower_edge() {
+        // Observed 24 sits on bucket 24's lower edge → temp could still drop.
+        let lock = detect_lock(TempMetric::Lowest, Some(24), &ladder(), 10, 9, 1, None);
+        assert_eq!(
+            lock,
+            LockState::NotLocked {
+                reason: "within margin of lower edge"
+            }
+        );
+    }
+
+    #[test]
+    fn entry_signal_in_band_emits() {
+        let lock = LockState::Locked {
+            winning_index: 6,
+            observed_extreme_c: 31,
+        };
+        let sig = entry_signal(&lock, 0.90, (0.85, 0.96), &ctx()).unwrap();
+        assert!((sig.edge_to_one - 0.10).abs() < 1e-9);
+        assert_eq!(sig.observed_extreme_c, 31);
+        assert_eq!(sig.bracket_condition_id, "0xbracket");
+    }
+
+    #[test]
+    fn entry_signal_above_ceiling_none() {
+        let lock = LockState::Locked {
+            winning_index: 6,
+            observed_extreme_c: 31,
+        };
+        assert!(entry_signal(&lock, 0.97, (0.85, 0.96), &ctx()).is_none());
+    }
+
+    #[test]
+    fn entry_signal_below_floor_none() {
+        let lock = LockState::Locked {
+            winning_index: 6,
+            observed_extreme_c: 31,
+        };
+        assert!(entry_signal(&lock, 0.80, (0.85, 0.96), &ctx()).is_none());
+    }
+
+    #[test]
+    fn entry_signal_not_locked_none() {
+        let lock = LockState::NotLocked { reason: "x" };
+        assert!(entry_signal(&lock, 0.90, (0.85, 0.96), &ctx()).is_none());
+    }
+}

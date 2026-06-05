@@ -1,0 +1,625 @@
+//! Weather-bot runtime: discovers every open temperature ladder, polls METAR
+//! per airport, classifies locks, and publishes a `WeatherBotSnapshot` over a
+//! `watch` channel for the TUI.
+//!
+//! Unlike the observer (whose watched markets are a fixed hand-written config),
+//! the weather bot's watched set is *dynamic* — re-discovered from the live
+//! markets list every cycle. A supervisor spawns one METAR poller per distinct
+//! airport ICAO and cancels pollers whose airport leaves the watched set, so
+//! many brackets sharing one airport poll NOAA once, and a stalled fetch for
+//! one city never delays another.
+//!
+//! Prices stay off the hot path: the classifier reads the YES ask already on
+//! the markets snapshot (refreshed by the TUI's market loop), and only the
+//! executor re-fetches the live book at the submit chokepoint.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Timelike, Utc};
+use chrono_tz::Tz;
+use tokio::sync::{mpsc, watch, Mutex};
+
+use crate::client::PolyClient;
+use crate::observer::metar::{fetch_observations, MetarObservation};
+use crate::observer::persist::replay_observed_max_guarded;
+use crate::observer::state::{bucket_index_of, Bucket};
+use crate::types::Market;
+use crate::weatherbot::audit::AuditLog;
+use crate::weatherbot::config::WeatherBotConfig;
+use crate::weatherbot::discover::{discover_open_temp_markets, WeatherBotMarket};
+use crate::weatherbot::executor::{spawn_entry_executor, EntryEvent, EntryStateMap, PaperLedger};
+use crate::weatherbot::persist::{
+    load_entry_states, load_paper_ledger, paper_tally, replay_observed_min_guarded,
+    save_paper_ledger,
+};
+use crate::weatherbot::signal::{detect_lock, entry_signal, EntryContext, LockState};
+use crate::weatherbot::state::{
+    EntrySignal, EntryState, TempMetric, WatchedEntryMarket, WeatherBotSnapshot,
+};
+
+const METAR_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(60);
+const CLASSIFIER_INTERVAL: Duration = Duration::from_secs(10);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Refresh the forecast every N METAR ticks (~15 min at a 60 s cadence).
+const FORECAST_EVERY_N_TICKS: u32 = 15;
+/// Local hour after which a resolution day's extreme is treated as final, so a
+/// shadow paper trade can be settled against the day's realized winner.
+const PAPER_RESOLVE_HOUR: u32 = 23;
+
+/// Per-airport mutable state. One ICAO can back both a Highest and a Lowest
+/// market, so we track both extremes and both forecast anchors.
+#[derive(Debug, Default)]
+struct IcaoState {
+    observed_max_c: Option<i32>,
+    observed_min_c: Option<i32>,
+    latest_metar: Option<MetarObservation>,
+    last_polled_at: Option<DateTime<Utc>>,
+    feed_fresh: bool,
+    forecast_high_c: Option<f64>,
+    forecast_low_c: Option<f64>,
+}
+
+type IcaoStates = Arc<Mutex<HashMap<String, Arc<Mutex<IcaoState>>>>>;
+type Discovered = Arc<Mutex<Vec<WeatherBotMarket>>>;
+
+/// Spawn the weather-bot runtime. `markets` is the live markets list, refreshed
+/// by the caller (the TUI market loop) so discovery and YES asks stay current.
+pub fn spawn_weatherbot_runtime(
+    client: Arc<PolyClient>,
+    config: Arc<WeatherBotConfig>,
+    audit: Arc<AuditLog>,
+    markets: Arc<Mutex<Vec<Market>>>,
+    disarmed: Arc<std::sync::atomic::AtomicBool>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> watch::Receiver<WeatherBotSnapshot> {
+    let (snapshot_tx, snapshot_rx) = watch::channel(WeatherBotSnapshot {
+        disarmed: disarmed.load(std::sync::atomic::Ordering::Relaxed),
+        ..WeatherBotSnapshot::default()
+    });
+
+    let entry_states: EntryStateMap = Arc::new(Mutex::new(load_entry_states()));
+    let paper_ledger: PaperLedger = Arc::new(Mutex::new(load_paper_ledger()));
+    let icao_states: IcaoStates = Arc::new(Mutex::new(HashMap::new()));
+    let discovered: Discovered = Arc::new(Mutex::new(Vec::new()));
+
+    let (event_tx, event_rx) = mpsc::unbounded_channel::<EntryEvent>();
+
+    spawn_entry_executor(
+        Arc::clone(&client),
+        Arc::clone(&audit),
+        config.execution.clone(),
+        Arc::clone(&entry_states),
+        Arc::clone(&paper_ledger),
+        Arc::clone(&disarmed),
+        event_rx,
+        cancel.clone(),
+    );
+
+    let http = Arc::new(
+        reqwest::Client::builder()
+            .timeout(HTTP_TIMEOUT)
+            .build()
+            .expect("reqwest client build"),
+    );
+    let staleness = config.execution.metar_staleness_secs;
+    let max_icaos = config.execution.max_watched_icaos;
+
+    // Supervisor: discover + manage per-airport pollers.
+    spawn_supervisor(
+        Arc::clone(&markets),
+        Arc::clone(&discovered),
+        Arc::clone(&icao_states),
+        Arc::clone(&http),
+        staleness,
+        max_icaos,
+        cancel.clone(),
+    );
+
+    // Classifier: lock detection, signal emission, snapshot publishing.
+    spawn_classifier(
+        Arc::clone(&markets),
+        Arc::clone(&discovered),
+        Arc::clone(&icao_states),
+        Arc::clone(&entry_states),
+        Arc::clone(&paper_ledger),
+        Arc::clone(&config),
+        Arc::clone(&disarmed),
+        event_tx,
+        snapshot_tx,
+        cancel,
+    );
+
+    snapshot_rx
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_supervisor(
+    markets: Arc<Mutex<Vec<Market>>>,
+    discovered: Discovered,
+    icao_states: IcaoStates,
+    http: Arc<reqwest::Client>,
+    staleness: u64,
+    max_icaos: usize,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    tokio::spawn(async move {
+        let mut pollers: HashMap<String, tokio_util::sync::CancellationToken> = HashMap::new();
+        let mut ticker = tokio::time::interval(SUPERVISOR_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+
+            let mkts = markets.lock().await.clone();
+            let found = discover_open_temp_markets(&mkts);
+
+            // Distinct watched airports, capped for NOAA politeness. Iterate in
+            // discovery order so the cap is deterministic across cycles.
+            let mut want: HashMap<String, Tz> = HashMap::new();
+            for m in &found {
+                if want.contains_key(&m.icao) {
+                    continue;
+                }
+                if want.len() >= max_icaos {
+                    break;
+                }
+                want.insert(m.icao.clone(), m.tz);
+            }
+
+            // Spawn pollers for newly-watched airports.
+            for (icao, tz) in &want {
+                if pollers.contains_key(icao) {
+                    continue;
+                }
+                let state = Arc::new(Mutex::new(IcaoState::default()));
+                icao_states
+                    .lock()
+                    .await
+                    .insert(icao.clone(), Arc::clone(&state));
+                let child = cancel.child_token();
+                spawn_poller(
+                    Arc::clone(&http),
+                    icao.clone(),
+                    *tz,
+                    state,
+                    staleness,
+                    child.clone(),
+                );
+                pollers.insert(icao.clone(), child);
+            }
+
+            // Cancel pollers whose airport left the watched set.
+            let stale: Vec<String> = pollers
+                .keys()
+                .filter(|k| !want.contains_key(*k))
+                .cloned()
+                .collect();
+            for icao in stale {
+                if let Some(tok) = pollers.remove(&icao) {
+                    tok.cancel();
+                }
+                icao_states.lock().await.remove(&icao);
+            }
+
+            *discovered.lock().await = found;
+        }
+        tracing::debug!("weatherbot supervisor exiting");
+    });
+}
+
+fn spawn_poller(
+    http: Arc<reqwest::Client>,
+    icao: String,
+    tz: Tz,
+    state: Arc<Mutex<IcaoState>>,
+    staleness: u64,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    tokio::spawn(async move {
+        let airport = crate::weather::lookup_airport(&icao);
+        let mut ticker = tokio::time::interval(METAR_POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut tick: u32 = 0;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+            let now = Utc::now();
+            let today_local = now.with_timezone(&tz).date_naive();
+
+            // Forecast refresh on the first tick and every ~15 min thereafter.
+            if tick.is_multiple_of(FORECAST_EVERY_N_TICKS) {
+                if let Some(ap) = airport {
+                    match crate::forecast::fetch_forecast(&http, ap, today_local).await {
+                        Ok(f) => {
+                            let mut s = state.lock().await;
+                            s.forecast_high_c = Some(f.high_anchor);
+                            s.forecast_low_c = Some(f.low_anchor);
+                        }
+                        Err(e) => {
+                            tracing::warn!(icao = %icao, "forecast fetch failed: {}", e);
+                        }
+                    }
+                }
+            }
+            tick = tick.wrapping_add(1);
+
+            let observations = match fetch_observations(&http, &icao, now).await {
+                Ok(obs) => obs,
+                Err(e) => {
+                    tracing::warn!(icao = %icao, "METAR fetch failed: {}", e);
+                    let mut s = state.lock().await;
+                    s.feed_fresh = false;
+                    s.last_polled_at = Some(now);
+                    continue;
+                }
+            };
+
+            let (fh, fl) = {
+                let s = state.lock().await;
+                (s.forecast_high_c, s.forecast_low_c)
+            };
+            let (observed_max, _) = replay_observed_max_guarded(&observations, tz, today_local, fh);
+            let (observed_min, _) = replay_observed_min_guarded(&observations, tz, today_local, fl);
+            let latest = observations.first().cloned();
+            let feed_fresh = latest
+                .as_ref()
+                .is_some_and(|o| (now - o.observed_at).num_seconds() < staleness as i64);
+
+            let mut s = state.lock().await;
+            s.observed_max_c = observed_max;
+            s.observed_min_c = observed_min;
+            s.latest_metar = latest;
+            s.last_polled_at = Some(now);
+            s.feed_fresh = feed_fresh;
+        }
+        tracing::debug!(icao = %icao, "weatherbot poller exiting");
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_classifier(
+    markets: Arc<Mutex<Vec<Market>>>,
+    discovered: Discovered,
+    icao_states: IcaoStates,
+    entry_states: EntryStateMap,
+    paper_ledger: PaperLedger,
+    config: Arc<WeatherBotConfig>,
+    disarmed: Arc<std::sync::atomic::AtomicBool>,
+    event_tx: mpsc::UnboundedSender<EntryEvent>,
+    snapshot_tx: watch::Sender<WeatherBotSnapshot>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    tokio::spawn(async move {
+        // Per-group memory of the last METAR timestamp we published, to flag a
+        // newly-arrived poll with a dot the user clears by viewing the tab.
+        let mut last_published_obs: HashMap<String, DateTime<Utc>> = HashMap::new();
+        let band = (config.execution.floor_price, config.execution.ceiling_price);
+        let mut ticker = tokio::time::interval(CLASSIFIER_INTERVAL);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+
+            let found = discovered.lock().await.clone();
+            let asks = ask_map(&markets.lock().await);
+            let states_map = icao_states.lock().await.clone();
+            let now = Utc::now();
+
+            let mut rows: Vec<WatchedEntryMarket> = Vec::new();
+            for wm in &found {
+                let Some(state_arc) = states_map.get(&wm.icao) else {
+                    rows.push(empty_row(wm));
+                    continue;
+                };
+                let s = state_arc.lock().await;
+                let today_local = now.with_timezone(&wm.tz).date_naive();
+                let local_hour = now.with_timezone(&wm.tz).hour();
+
+                let observed = match wm.metric {
+                    TempMetric::Highest => s.observed_max_c,
+                    TempMetric::Lowest => s.observed_min_c,
+                };
+                let forecast = match wm.metric {
+                    TempMetric::Highest => s.forecast_high_c,
+                    TempMetric::Lowest => s.forecast_low_c,
+                };
+                let window_end = match wm.metric {
+                    TempMetric::Highest => config.execution.peak_heat_end_hour,
+                    TempMetric::Lowest => config.execution.dawn_end_hour,
+                };
+                let buckets: Vec<Bucket> = wm.brackets.iter().map(|b| b.bucket.clone()).collect();
+
+                // Locks are only meaningful on the market's own resolution day;
+                // the banked extreme is "today" at this airport, so a market
+                // resolving on another date can't be evaluated against it.
+                let lock = if wm.date == today_local {
+                    detect_lock(
+                        wm.metric,
+                        observed,
+                        &buckets,
+                        local_hour,
+                        window_end,
+                        config.execution.margin_c,
+                        forecast,
+                    )
+                } else {
+                    LockState::NotLocked {
+                        reason: "not resolution day",
+                    }
+                };
+
+                let mut winning_label = None;
+                let mut win_token: Option<String> = None;
+                let mut price = None;
+                let mut edge = None;
+                let mut signal: Option<EntrySignal> = None;
+
+                if let LockState::Locked { winning_index, .. } = &lock {
+                    if let Some(wb) = wm.brackets.get(*winning_index) {
+                        let label = wb.bucket.label();
+                        let token = wb.bucket.yes_token_id.clone();
+                        let ask = asks.get(token.as_str()).copied();
+                        winning_label = Some(label.clone());
+                        win_token = Some(token.clone());
+                        price = ask;
+                        edge = ask.map(|a| 1.0 - a);
+                        if let Some(a) = ask {
+                            let ctx = EntryContext {
+                                group_key: &wm.group_key,
+                                bracket_condition_id: &wb.condition_id,
+                                token_id: &token,
+                                neg_risk: wb.neg_risk,
+                                city: &wm.city,
+                                icao: &wm.icao,
+                                metric: wm.metric,
+                                bracket_label: &label,
+                            };
+                            signal = entry_signal(&lock, a, band, &ctx);
+                        }
+                    }
+                }
+
+                // Fire a buy event when a fresh, unhandled signal exists.
+                if let Some(sig) = &signal {
+                    let already = entry_states
+                        .lock()
+                        .await
+                        .get(&sig.token_id)
+                        .is_some_and(|st| st.is_terminal_or_pending());
+                    if !already {
+                        let _ = event_tx.send(EntryEvent {
+                            signal: sig.clone(),
+                            observed_at: s.latest_metar.as_ref().map(|o| o.observed_at),
+                            feed_fresh: s.feed_fresh,
+                            triggered_at: now,
+                        });
+                    }
+                }
+
+                // Unseen-poll dot: did a newer METAR land since we last published?
+                let latest_at = s.latest_metar.as_ref().map(|o| o.observed_at);
+                let has_unseen_poll = match (latest_at, last_published_obs.get(&wm.group_key)) {
+                    (Some(l), Some(p)) => l > *p,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if let Some(l) = latest_at {
+                    last_published_obs.insert(wm.group_key.clone(), l);
+                }
+
+                let entry_state = match &win_token {
+                    Some(t) => entry_states
+                        .lock()
+                        .await
+                        .get(t)
+                        .cloned()
+                        .unwrap_or_default(),
+                    None => EntryState::Idle,
+                };
+
+                rows.push(WatchedEntryMarket {
+                    group_key: wm.group_key.clone(),
+                    city: wm.city.clone(),
+                    icao: wm.icao.clone(),
+                    date: wm.date,
+                    metric: wm.metric,
+                    observed_extreme_c: observed,
+                    winning_bracket_label: winning_label,
+                    price,
+                    edge_to_one: edge,
+                    signal,
+                    entry_state,
+                    feed_fresh: s.feed_fresh,
+                    latest_metar_at: latest_at,
+                    has_unseen_poll,
+                });
+            }
+
+            resolve_paper_trades(&found, &states_map, &paper_ledger, now).await;
+            let tally = {
+                let l = paper_ledger.lock().await;
+                paper_tally(&l)
+            };
+
+            let snapshot = WeatherBotSnapshot {
+                rows,
+                disarmed: disarmed.load(std::sync::atomic::Ordering::Relaxed),
+                paper_realized: tally.realized,
+                paper_open_count: tally.open_count,
+                paper_win_rate: tally.win_rate,
+            };
+            if snapshot_tx.send(snapshot).is_err() {
+                break;
+            }
+        }
+        tracing::debug!("weatherbot classifier exiting");
+    });
+}
+
+/// Settle open shadow trades once their resolution day's extreme is final. We
+/// recompute the winning bracket from the still-current daily extreme (which is
+/// final this late in the day) and mark each trade Won/Lost accordingly.
+async fn resolve_paper_trades(
+    found: &[WeatherBotMarket],
+    states_map: &HashMap<String, Arc<Mutex<IcaoState>>>,
+    paper_ledger: &PaperLedger,
+    now: DateTime<Utc>,
+) {
+    // Map each market's winning YES token (if its day is final) to detect wins.
+    let mut winners: HashMap<String, Option<String>> = HashMap::new();
+    for wm in found {
+        let today_local = now.with_timezone(&wm.tz).date_naive();
+        let local_hour = now.with_timezone(&wm.tz).hour();
+        if wm.date != today_local || local_hour < PAPER_RESOLVE_HOUR {
+            continue;
+        }
+        let Some(state_arc) = states_map.get(&wm.icao) else {
+            continue;
+        };
+        let observed = {
+            let s = state_arc.lock().await;
+            match wm.metric {
+                TempMetric::Highest => s.observed_max_c,
+                TempMetric::Lowest => s.observed_min_c,
+            }
+        };
+        let Some(obs) = observed else { continue };
+        let buckets: Vec<Bucket> = wm.brackets.iter().map(|b| b.bucket.clone()).collect();
+        let winner = bucket_index_of(obs, &buckets)
+            .and_then(|i| wm.brackets.get(i))
+            .map(|b| b.bucket.yes_token_id.clone());
+        // Record the winner for every token in this market, so trades on losing
+        // brackets are resolved Lost rather than left open.
+        for b in &wm.brackets {
+            winners.insert(b.bucket.yes_token_id.clone(), winner.clone());
+        }
+    }
+    if winners.is_empty() {
+        return;
+    }
+
+    let mut ledger = paper_ledger.lock().await;
+    let mut changed = false;
+    for t in ledger.iter_mut() {
+        if t.outcome != crate::weatherbot::persist::PaperOutcome::Open {
+            continue;
+        }
+        if let Some(winner) = winners.get(&t.token_id) {
+            let won = winner.as_deref() == Some(t.token_id.as_str());
+            t.resolve(won);
+            changed = true;
+        }
+    }
+    if changed {
+        save_paper_ledger(&ledger);
+    }
+}
+
+/// Build a `token_id → best YES ask` map from the live markets snapshot.
+fn ask_map(markets: &[Market]) -> HashMap<String, f64> {
+    let mut map = HashMap::new();
+    for m in markets {
+        for o in &m.outcomes {
+            if o.ask > 0.0 {
+                map.insert(o.token_id.clone(), o.ask);
+            }
+        }
+    }
+    map
+}
+
+fn empty_row(wm: &WeatherBotMarket) -> WatchedEntryMarket {
+    WatchedEntryMarket {
+        group_key: wm.group_key.clone(),
+        city: wm.city.clone(),
+        icao: wm.icao.clone(),
+        date: wm.date,
+        metric: wm.metric,
+        observed_extreme_c: None,
+        winning_bracket_label: None,
+        price: None,
+        edge_to_one: None,
+        signal: None,
+        entry_state: EntryState::Idle,
+        feed_fresh: false,
+        latest_metar_at: None,
+        has_unseen_poll: false,
+    }
+}
+
+/// A configured-but-empty snapshot for the TUI to render before the first
+/// real classifier pass. Currently just the disarmed flag; rows fill in once
+/// discovery + polling produce data.
+pub fn initial_snapshot(disarmed: bool) -> WeatherBotSnapshot {
+    WeatherBotSnapshot {
+        disarmed,
+        ..WeatherBotSnapshot::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Outcome;
+
+    fn outcome(name: &str, tid: &str, ask: f64) -> Outcome {
+        Outcome {
+            name: name.into(),
+            token_id: tid.into(),
+            price: 0.0,
+            bid: 0.0,
+            ask,
+            bid_depth: 0.0,
+            ask_depth: 0.0,
+        }
+    }
+
+    fn market(cond: &str, outcomes: Vec<Outcome>) -> Market {
+        Market {
+            condition_id: cond.into(),
+            question: String::new(),
+            description: None,
+            slug: String::new(),
+            group_slug: String::new(),
+            status: crate::types::MarketStatus::Active,
+            end_date: None,
+            volume: 0.0,
+            liquidity: 0.0,
+            outcomes,
+            category: None,
+            tags: Vec::new(),
+            neg_risk: false,
+        }
+    }
+
+    #[test]
+    fn ask_map_indexes_positive_asks_by_token() {
+        let mkts = vec![
+            market(
+                "0xa",
+                vec![outcome("Yes", "y1", 0.92), outcome("No", "n1", 0.08)],
+            ),
+            // Zero ask is skipped (no liquidity / unpriced).
+            market("0xb", vec![outcome("Yes", "y2", 0.0)]),
+        ];
+        let map = ask_map(&mkts);
+        assert_eq!(map.get("y1"), Some(&0.92));
+        assert_eq!(map.get("n1"), Some(&0.08));
+        assert!(!map.contains_key("y2"));
+    }
+
+    #[test]
+    fn initial_snapshot_carries_disarmed() {
+        assert!(initial_snapshot(true).disarmed);
+        assert!(!initial_snapshot(false).disarmed);
+        assert!(initial_snapshot(true).rows.is_empty());
+    }
+}

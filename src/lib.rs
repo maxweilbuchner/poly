@@ -9,3 +9,4 @@ pub mod setup;
 pub mod tui;
 pub mod types;
 pub mod weather;
+pub mod weatherbot;

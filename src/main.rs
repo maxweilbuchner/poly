@@ -11,6 +11,8 @@ mod setup;
 mod tui;
 mod types;
 mod weather;
+#[allow(dead_code, unused_imports)]
+mod weatherbot;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use client::PolyClient;
