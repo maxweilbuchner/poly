@@ -107,6 +107,10 @@ pub(super) fn handle_key(
             handle_observer_key(app, key, client, tx);
             false
         }
+        Tab::WeatherBot => {
+            handle_weatherbot_key(app, key, client, tx);
+            false
+        }
     }
 }
 
@@ -137,6 +141,7 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Analytics => vec![Screen::MarketList],
         Tab::Viewer => vec![Screen::MarketList],
         Tab::Observer => vec![Screen::MarketList],
+        Tab::WeatherBot => vec![Screen::MarketList],
     };
 
     match tab {
@@ -184,6 +189,11 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
             // Observer runtime is owned outside the TUI event loop; we only
             // read the snapshot it publishes. Nothing to spawn on tab entry.
         }
+        Tab::WeatherBot => {
+            // Viewing the tab marks every pending poll as seen, clearing the
+            // "new METAR" dots.
+            app.weatherbot_unseen.clear();
+        }
     }
 }
 
@@ -225,6 +235,7 @@ fn handle_markets_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -552,6 +563,7 @@ fn handle_detail_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
         _ => {}
     }
 }
@@ -819,6 +831,7 @@ pub fn handle_positions_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }
@@ -1127,6 +1140,7 @@ fn handle_observer_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => {} // already here
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -1160,6 +1174,108 @@ fn handle_observer_key(
                 .unwrap_or(0);
             if n > 0 {
                 app.observer_selected = (app.observer_selected + 1).min(n - 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ── WeatherBot tab key handler ────────────────────────────────────────────────
+
+fn handle_weatherbot_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+) {
+    let row_count = app
+        .weatherbot_snapshot
+        .as_ref()
+        .map(|s| s.rows.len())
+        .unwrap_or(0);
+
+    match key.code {
+        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
+        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
+        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
+        KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => {} // already here
+        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('q') => {
+            app.menu_index = 0;
+            app.screen_stack.push(Screen::QuitConfirm);
+        }
+        KeyCode::Char('?') => {
+            app.screen_stack.push(Screen::Help);
+        }
+        // `o` global kill-switch — flips disarmed/armed and pushes the new
+        // value to the executor's shared flag. The bot also needs `mode = auto`
+        // in weatherbot.toml before a real buy ever fires.
+        KeyCode::Char('o') => {
+            app.weatherbot_disarmed = !app.weatherbot_disarmed;
+            if let Some(flag) = &app.weatherbot_disarmed_flag {
+                flag.store(
+                    app.weatherbot_disarmed,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            let msg = if app.weatherbot_disarmed {
+                "weather bot DISARMED — auto-buy suspended"
+            } else {
+                "weather bot armed — auto-buys fire only if mode=auto"
+            };
+            app.set_flash(msg);
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.weatherbot_unseen.clear();
+            app.weatherbot_selected = app.weatherbot_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.weatherbot_unseen.clear();
+            if row_count > 0 {
+                app.weatherbot_selected = (app.weatherbot_selected + 1).min(row_count - 1);
+            }
+        }
+        KeyCode::Home => {
+            app.weatherbot_unseen.clear();
+            app.weatherbot_selected = 0;
+        }
+        KeyCode::End => {
+            app.weatherbot_unseen.clear();
+            app.weatherbot_selected = row_count.saturating_sub(1);
+        }
+        // Enter on a flagged row opens the pre-filled buy screen for manual
+        // submission — the disarmed-mode path to taking a suggested trade.
+        KeyCode::Enter => {
+            let signal = app
+                .weatherbot_snapshot
+                .as_ref()
+                .and_then(|s| s.rows.get(app.weatherbot_selected))
+                .and_then(|r| r.signal.clone());
+            if let Some(sig) = signal {
+                let token_id = sig.token_id.clone();
+                app.order_form = OrderForm {
+                    side: Some(Side::Buy),
+                    token_id: token_id.clone(),
+                    outcome_name: sig.bracket_label.clone(),
+                    order_type: OrderType::Gtc,
+                    market_order: true,
+                    market_price: Some(sig.price),
+                    neg_risk: sig.neg_risk,
+                    ..Default::default()
+                };
+                app.screen_stack.push(Screen::OrderEntry);
+                tasks::spawn_fetch_market_price(
+                    Arc::clone(&client),
+                    tx.clone(),
+                    token_id.clone(),
+                    Side::Buy,
+                );
+                tasks::spawn_fetch_fee_rate(Arc::clone(&client), tx.clone(), token_id);
+            } else {
+                app.set_flash("No flagged trade on this row");
             }
         }
         _ => {}
@@ -1247,7 +1363,8 @@ fn handle_viewer_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => {} // already here
-        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
+        KeyCode::Tab => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);
@@ -1358,6 +1475,7 @@ pub fn handle_balance_key(
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('r') => {
             app.loading = true;
@@ -1390,6 +1508,7 @@ fn handle_analytics_key(
         KeyCode::Char('4') => {} // already here
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('r') => {
             if !app.analytics_loading {
@@ -1717,9 +1836,9 @@ pub(super) fn handle_mouse(
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                 // Tab bar clicked. Layout (each labelled span includes its
                 // own leading + trailing space, separators take 1 col):
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Observer │ 6 Viewer "
-                //  0         1         2         3         4         5         6
-                //  0123456789012345678901234567890123456789012345678901234567890123456789012345
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Observer │ 6 Viewer │ 7 WeatherBot "
+                //  0         1         2         3         4         5         6         7         8         9
+                //  0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890
                 let c = mouse.column;
                 let new_tab = if (1..=11).contains(&c) {
                     Some(Tab::Markets)
@@ -1733,6 +1852,8 @@ pub(super) fn handle_mouse(
                     Some(Tab::Observer)
                 } else if (66..=75).contains(&c) {
                     Some(Tab::Viewer)
+                } else if (77..=90).contains(&c) {
+                    Some(Tab::WeatherBot)
                 } else {
                     None
                 };

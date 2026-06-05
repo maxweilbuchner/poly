@@ -1,0 +1,620 @@
+//! WeatherBot tab — the *entry* side of the weather edge.
+//!
+//! Auto-discovers every open high/low °C temperature ladder, shows where a
+//! city's daily extreme has locked the winning bracket, and flags (or, when
+//! armed + `mode=auto`, auto-buys) the near-riskless favorite while it still
+//! trades below $1.00. Pressing `Enter` on a flagged row opens the pre-filled
+//! buy screen for manual submission.
+//!
+//! The table is fully responsive: City flexes with the terminal and the
+//! lowest-priority columns (Date → ICAO → Age → Feed) drop progressively as the
+//! window narrows. A scrollbar plus a selection-tracking window let it work
+//! whether the terminal shows five rows or fifty.
+
+use chrono::Utc;
+use ratatui::{
+    layout::{Constraint, Layout, Margin, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+    Frame,
+};
+
+use crate::tui::{theme, App};
+use crate::weatherbot::state::{EntryState, WatchedEntryMarket, WeatherBotSnapshot};
+
+pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
+    let block = Block::bordered()
+        .title(Span::styled(
+            " WeatherBot ",
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(theme::BORDER))
+        .style(Style::default().bg(theme::PANEL_BG));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let Some(snapshot) = app.weatherbot_snapshot.clone() else {
+        render_disabled(f, inner);
+        return;
+    };
+
+    let chunks = Layout::vertical([
+        Constraint::Length(1), // header
+        Constraint::Length(1), // column titles
+        Constraint::Min(0),    // rows
+        Constraint::Length(1), // footer / legend
+    ])
+    .split(inner);
+
+    let cols = Columns::for_width(chunks[1].width);
+    render_header(f, chunks[0], app, &snapshot);
+    render_column_titles(f, chunks[1], &cols);
+    render_table(f, chunks[2], app, &snapshot, &cols);
+    render_footer(f, chunks[3]);
+}
+
+// ── Responsive column geometry ────────────────────────────────────────────────
+// Fixed widths for every column except City, which flexes. Low-priority columns
+// drop as the window narrows so the high-value columns never get squeezed out.
+
+const DOT_W: usize = 2; // "● "
+const HL_W: usize = 3; // "H  "
+const LOCK_W: usize = 8; // "locked  "
+const BRACKET_W: usize = 9; // "≥29°C    "
+const PRICE_W: usize = 7; // "  0.94 "
+const EDGE_W: usize = 8; // " +0.060 "
+const STATE_W: usize = 11; // "flagged    "
+const FEED_W: usize = 7; // "stale  "
+const AGE_W: usize = 9; // " 17m ago "
+const ICAO_W: usize = 6; // "ZSPD  "
+const DATE_W: usize = 11; // "2026-05-29 "
+const CITY_MIN: usize = 10;
+const CITY_MAX: usize = 22;
+
+struct Columns {
+    city_w: usize,
+    show_feed: bool,
+    show_age: bool,
+    show_icao: bool,
+    show_date: bool,
+}
+
+impl Columns {
+    /// Decide which optional columns fit and how wide City may grow.
+    fn for_width(width: u16) -> Self {
+        let total = width as usize;
+        // Always-present columns (plus 2-col left margin).
+        let core = 2 + DOT_W + HL_W + LOCK_W + BRACKET_W + PRICE_W + EDGE_W + STATE_W + CITY_MIN;
+
+        // Add optional columns highest-priority-first while they fit.
+        let mut used = core;
+        let mut show_feed = false;
+        let mut show_age = false;
+        let mut show_icao = false;
+        let mut show_date = false;
+        if used + FEED_W <= total {
+            show_feed = true;
+            used += FEED_W;
+        }
+        if used + AGE_W <= total {
+            show_age = true;
+            used += AGE_W;
+        }
+        if used + ICAO_W <= total {
+            show_icao = true;
+            used += ICAO_W;
+        }
+        if used + DATE_W <= total {
+            show_date = true;
+            used += DATE_W;
+        }
+        // City absorbs remaining slack up to its cap.
+        let slack = total.saturating_sub(used);
+        let city_w = (CITY_MIN + slack).clamp(CITY_MIN, CITY_MAX);
+
+        Columns {
+            city_w,
+            show_feed,
+            show_age,
+            show_icao,
+            show_date,
+        }
+    }
+}
+
+fn render_disabled(f: &mut Frame, area: Rect) {
+    let lines = vec![
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "WeatherBot runtime starting…",
+                Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "Auto-discovers every open high/low °C temperature ladder once",
+                Style::default().fg(theme::VERY_DIM),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "markets finish loading. Starts DISARMED + dry-run every launch.",
+                Style::default().fg(theme::VERY_DIM),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "Audit log: $XDG_DATA_HOME/poly/weatherbot_audit.jsonl",
+                Style::default().fg(theme::VERY_DIM),
+            ),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_header(f: &mut Frame, area: Rect, app: &App, snapshot: &WeatherBotSnapshot) {
+    let watching = snapshot.rows.len();
+    let flagged = snapshot.rows.iter().filter(|r| r.signal.is_some()).count();
+
+    let mut spans: Vec<Span<'static>> = vec![Span::raw("  ")];
+    spans.push(Span::styled(
+        "status: ",
+        Style::default().fg(theme::VERY_DIM),
+    ));
+    spans.push(Span::styled(
+        if app.weatherbot_disarmed {
+            "DISARMED"
+        } else {
+            "armed"
+        }
+        .to_string(),
+        Style::default()
+            .fg(if app.weatherbot_disarmed {
+                theme::ERROR
+            } else {
+                theme::GREEN
+            })
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::raw("  ·  "));
+    spans.push(Span::styled(
+        format!("watching {watching}"),
+        Style::default().fg(theme::DIM),
+    ));
+    spans.push(Span::raw("  ·  "));
+    spans.push(Span::styled(
+        format!("flagged {flagged}"),
+        Style::default().fg(if flagged > 0 {
+            theme::GREEN
+        } else {
+            theme::DIM
+        }),
+    ));
+    spans.push(Span::raw("  ·  "));
+    let pnl_color = if snapshot.paper_realized >= 0.0 {
+        theme::GREEN
+    } else {
+        theme::ERROR
+    };
+    spans.push(Span::styled("paper ", Style::default().fg(theme::VERY_DIM)));
+    spans.push(Span::styled(
+        format!("${:+.2}", snapshot.paper_realized),
+        Style::default().fg(pnl_color),
+    ));
+    let wr = match snapshot.paper_win_rate {
+        Some(w) => format!(
+            " ({:.0}% win, {} open)",
+            w * 100.0,
+            snapshot.paper_open_count
+        ),
+        None => format!(" ({} open)", snapshot.paper_open_count),
+    };
+    spans.push(Span::styled(wr, Style::default().fg(theme::VERY_DIM)));
+
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_column_titles(f: &mut Frame, area: Rect, cols: &Columns) {
+    let title = |s: &str, w: usize| {
+        Span::styled(
+            format!("{:<w$}", s, w = w),
+            Style::default().fg(theme::VERY_DIM),
+        )
+    };
+    let title_r = |s: &str, w: usize| {
+        Span::styled(
+            format!("{:>w$}", s, w = w),
+            Style::default().fg(theme::VERY_DIM),
+        )
+    };
+    let mut spans = vec![
+        Span::raw("  "),
+        title("", DOT_W),
+        title("City", cols.city_w),
+        title("H/L", HL_W),
+        title("Lock", LOCK_W),
+        title("Bracket", BRACKET_W),
+        title_r("Price", PRICE_W),
+        title_r("Edge", EDGE_W),
+        title("State", STATE_W),
+    ];
+    if cols.show_feed {
+        spans.push(title("Feed", FEED_W));
+    }
+    if cols.show_age {
+        spans.push(title_r("Age", AGE_W));
+    }
+    if cols.show_icao {
+        spans.push(title("ICAO", ICAO_W));
+    }
+    if cols.show_date {
+        spans.push(title("Date", DATE_W));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_table(
+    f: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    snapshot: &WeatherBotSnapshot,
+    cols: &Columns,
+) {
+    if snapshot.rows.is_empty() {
+        let p = Paragraph::new(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "No open temperature markets right now.",
+                Style::default().fg(theme::DIM),
+            ),
+        ]));
+        f.render_widget(p, area);
+        return;
+    }
+
+    let total = snapshot.rows.len();
+    let height = area.height as usize;
+    let selected = app.weatherbot_selected.min(total.saturating_sub(1));
+
+    // Keep the selection inside the visible window.
+    let mut offset = app.weatherbot_scroll.min(total.saturating_sub(1));
+    if selected < offset {
+        offset = selected;
+    } else if height > 0 && selected >= offset + height {
+        offset = selected + 1 - height;
+    }
+    app.weatherbot_scroll = offset;
+
+    let now = Utc::now();
+    let end = (offset + height).min(total);
+    let items: Vec<ListItem> = snapshot.rows[offset..end]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let is_selected = offset + i == selected;
+            let unseen = app.weatherbot_unseen.contains(&m.group_key);
+            ListItem::new(row_line(m, now, cols, unseen, is_selected))
+        })
+        .collect();
+
+    f.render_widget(List::new(items), area);
+
+    // Scrollbar on the right edge when the list overflows.
+    if total > height {
+        let mut sb_state = ScrollbarState::new(total.saturating_sub(height)).position(offset);
+        let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .style(Style::default().fg(theme::VERY_DIM));
+        f.render_stateful_widget(
+            sb,
+            area.inner(Margin {
+                horizontal: 0,
+                vertical: 0,
+            }),
+            &mut sb_state,
+        );
+    }
+}
+
+fn row_line(
+    m: &WatchedEntryMarket,
+    now: chrono::DateTime<Utc>,
+    cols: &Columns,
+    unseen: bool,
+    is_selected: bool,
+) -> Line<'static> {
+    let flagged = m.signal.is_some();
+    let locked = m.winning_bracket_label.is_some();
+
+    let dot = if unseen {
+        Span::styled("● ", Style::default().fg(theme::CYAN))
+    } else {
+        Span::raw("  ")
+    };
+
+    let city_color = if flagged { theme::GREEN } else { theme::TEXT };
+    let city = Span::styled(
+        format!(
+            "{:<w$}",
+            truncate(&m.city, cols.city_w.saturating_sub(1)),
+            w = cols.city_w
+        ),
+        Style::default().fg(city_color),
+    );
+
+    let hl = Span::styled(
+        format!("{:<w$}", m.metric.short(), w = HL_W),
+        Style::default().fg(theme::BLUE),
+    );
+
+    let (lock_str, lock_color) = if locked {
+        ("locked", theme::GREEN)
+    } else {
+        ("—", theme::VERY_DIM)
+    };
+    let lock = Span::styled(
+        format!("{:<w$}", lock_str, w = LOCK_W),
+        Style::default().fg(lock_color),
+    );
+
+    let bracket = Span::styled(
+        format!(
+            "{:<w$}",
+            m.winning_bracket_label.as_deref().unwrap_or("—"),
+            w = BRACKET_W
+        ),
+        Style::default()
+            .fg(if locked { theme::TEXT } else { theme::VERY_DIM })
+            .add_modifier(if locked {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+    );
+
+    let price = Span::styled(
+        match m.price {
+            Some(p) => format!("{:>w$}", format!("{:.2} ", p), w = PRICE_W),
+            None => format!("{:>w$}", "— ", w = PRICE_W),
+        },
+        Style::default().fg(theme::TEXT),
+    );
+
+    let edge = Span::styled(
+        match m.edge_to_one {
+            Some(e) => format!("{:>w$}", format!("+{:.3} ", e), w = EDGE_W),
+            None => format!("{:>w$}", "— ", w = EDGE_W),
+        },
+        Style::default().fg(if flagged { theme::GREEN } else { theme::DIM }),
+    );
+
+    let (state_str, state_color, state_bold) = state_cell(&m.entry_state, flagged, locked);
+    let state = Span::styled(
+        format!("{:<w$}", state_str, w = STATE_W),
+        if state_bold {
+            Style::default()
+                .fg(state_color)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(state_color)
+        },
+    );
+
+    let mut spans = vec![
+        Span::raw("  "),
+        dot,
+        city,
+        hl,
+        lock,
+        bracket,
+        price,
+        edge,
+        state,
+    ];
+
+    if cols.show_feed {
+        let (txt, color) = if m.feed_fresh {
+            ("fresh", theme::DIM)
+        } else {
+            ("stale", theme::YELLOW)
+        };
+        spans.push(Span::styled(
+            format!("{:<w$}", txt, w = FEED_W),
+            Style::default().fg(color),
+        ));
+    }
+    if cols.show_age {
+        spans.push(Span::styled(
+            format!("{:>w$}", format!("{} ", freshness_str(m, now)), w = AGE_W),
+            Style::default().fg(if m.feed_fresh {
+                theme::DIM
+            } else {
+                theme::ERROR
+            }),
+        ));
+    }
+    if cols.show_icao {
+        spans.push(Span::styled(
+            format!("{:<w$}", m.icao, w = ICAO_W),
+            Style::default().fg(theme::DIM),
+        ));
+    }
+    if cols.show_date {
+        spans.push(Span::styled(
+            format!("{:<w$}", m.date.format("%Y-%m-%d"), w = DATE_W),
+            Style::default().fg(theme::DIM),
+        ));
+    }
+
+    let mut line = Line::from(spans);
+    if is_selected {
+        line = line.style(Style::default().bg(theme::BORDER));
+    }
+    line
+}
+
+/// `(label, color, bold)` for the State cell. A flagged row advertises the
+/// `↵ buy` affordance; lifecycle states override that once the executor acts.
+fn state_cell(
+    state: &EntryState,
+    flagged: bool,
+    locked: bool,
+) -> (String, ratatui::style::Color, bool) {
+    match state {
+        EntryState::Bought { .. } => ("bought".to_string(), theme::GREEN, false),
+        EntryState::Submitting { .. } => ("buying…".to_string(), theme::CYAN, true),
+        EntryState::Blocked { .. } => ("blocked".to_string(), theme::YELLOW, true),
+        EntryState::Triggered | EntryState::Idle => {
+            if flagged {
+                ("↵ buy".to_string(), theme::GREEN, true)
+            } else if locked {
+                ("locked".to_string(), theme::DIM, false)
+            } else {
+                ("—".to_string(), theme::VERY_DIM, false)
+            }
+        }
+    }
+}
+
+fn freshness_str(m: &WatchedEntryMarket, now: chrono::DateTime<Utc>) -> String {
+    match m.latest_metar_at {
+        None => "—".to_string(),
+        Some(t) => {
+            let age = (now - t).num_seconds().max(0);
+            if age < 60 {
+                format!("{age}s ago")
+            } else if age < 3600 {
+                format!("{}m ago", age / 60)
+            } else {
+                format!("{}h ago", age / 3600)
+            }
+        }
+    }
+}
+
+fn render_footer(f: &mut Frame, area: Rect) {
+    let line = Line::from(vec![
+        Span::raw("  "),
+        Span::styled("↑↓", Style::default().fg(theme::CYAN)),
+        Span::styled(" navigate  ", Style::default().fg(theme::VERY_DIM)),
+        Span::styled("↵", Style::default().fg(theme::CYAN)),
+        Span::styled(" buy flagged  ", Style::default().fg(theme::VERY_DIM)),
+        Span::styled("o", Style::default().fg(theme::CYAN)),
+        Span::styled(" arm/disarm  ", Style::default().fg(theme::VERY_DIM)),
+        Span::styled("?", Style::default().fg(theme::CYAN)),
+        Span::styled(" help   ", Style::default().fg(theme::VERY_DIM)),
+        Span::styled("●", Style::default().fg(theme::CYAN)),
+        Span::styled(" new METAR", Style::default().fg(theme::VERY_DIM)),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{cut}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::weatherbot::state::TempMetric;
+    use chrono::NaiveDate;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    use crate::tui::test_app;
+
+    fn row(city: &str, flagged: bool) -> WatchedEntryMarket {
+        WatchedEntryMarket {
+            group_key: format!("{city}-H"),
+            city: city.to_string(),
+            icao: "ZSPD".to_string(),
+            date: NaiveDate::from_ymd_opt(2026, 5, 29).unwrap(),
+            metric: TempMetric::Highest,
+            observed_extreme_c: Some(31),
+            winning_bracket_label: Some("≥29°C".to_string()),
+            price: Some(0.94),
+            edge_to_one: Some(0.06),
+            signal: None,
+            entry_state: if flagged {
+                EntryState::Triggered
+            } else {
+                EntryState::Idle
+            },
+            feed_fresh: true,
+            latest_metar_at: Some(Utc::now()),
+            has_unseen_poll: false,
+        }
+    }
+
+    #[test]
+    fn wide_window_shows_all_columns() {
+        let cols = Columns::for_width(120);
+        assert!(cols.show_feed && cols.show_age && cols.show_icao && cols.show_date);
+        assert!(cols.city_w <= CITY_MAX);
+    }
+
+    #[test]
+    fn narrow_window_drops_low_priority_columns() {
+        let cols = Columns::for_width(70);
+        // Date drops first, then ICAO, then Age — narrow keeps the core columns.
+        assert!(!cols.show_date);
+        assert!(cols.city_w >= CITY_MIN);
+    }
+
+    #[test]
+    fn renders_small_and_large_without_panic() {
+        for (w, h) in [(40u16, 10u16), (120, 50)] {
+            let mut app = test_app();
+            app.weatherbot_snapshot = Some(WeatherBotSnapshot {
+                rows: vec![row("Shanghai", true), row("Tokyo", false)],
+                disarmed: true,
+                paper_realized: 1.23,
+                paper_open_count: 2,
+                paper_win_rate: Some(0.75),
+            });
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|f| {
+                    let area = f.size();
+                    render(f, area, &mut app);
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn selection_stays_in_range_when_rows_shrink() {
+        let mut app = test_app();
+        app.weatherbot_selected = 5;
+        app.weatherbot_snapshot = Some(WeatherBotSnapshot {
+            rows: vec![row("Shanghai", true)],
+            disarmed: true,
+            ..Default::default()
+        });
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                let area = f.size();
+                render(f, area, &mut app);
+            })
+            .unwrap();
+        // Render clamps the scroll offset into range.
+        assert!(app.weatherbot_scroll == 0);
+    }
+}

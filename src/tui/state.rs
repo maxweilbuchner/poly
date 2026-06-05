@@ -28,6 +28,7 @@ pub enum Tab {
     Balance,
     Analytics,
     Observer,
+    WeatherBot,
     Viewer,
 }
 
@@ -453,6 +454,26 @@ pub struct App {
     /// Tick counter at the last discovery run, used to throttle re-discovery
     /// to ~5 s cadence rather than every Tick.
     pub observer_last_discovery_tick: u64,
+
+    // WeatherBot tab — METAR-driven *entry* bot (buy locked-favorite brackets).
+    // Mirrors the observer fields; starts disarmed + dry-run every launch.
+    pub weatherbot_snapshot: Option<crate::weatherbot::WeatherBotSnapshot>,
+    /// Kill switch — **initialised `true`** so the bot never spends until armed.
+    pub weatherbot_disarmed: bool,
+    /// Shared with the entry executor; flipped by the `o` keypress.
+    pub weatherbot_disarmed_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub weatherbot_selected: usize,
+    pub weatherbot_runtime_started: bool,
+    pub weatherbot_runtime_cancel: Option<tokio_util::sync::CancellationToken>,
+    /// Live markets handle shared with the runtime; refreshed from `app.markets`
+    /// on the throttled discovery tick so discovery + YES asks stay current.
+    pub weatherbot_markets: Option<std::sync::Arc<tokio::sync::Mutex<Vec<Market>>>>,
+    pub weatherbot_last_discovery_tick: u64,
+    /// `group_key`s with a METAR poll that landed while the tab was not focused.
+    /// Drives the "new poll" dot; cleared when the tab is viewed.
+    pub weatherbot_unseen: HashSet<String>,
+    /// Scroll offset of the WeatherBot table's visible window.
+    pub weatherbot_scroll: usize,
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -575,6 +596,17 @@ impl App {
             observer_runtime_cancel: None,
             observer_market_keys: std::collections::HashSet::new(),
             observer_last_discovery_tick: 0,
+
+            weatherbot_snapshot: None,
+            weatherbot_disarmed: true,
+            weatherbot_disarmed_flag: None,
+            weatherbot_selected: 0,
+            weatherbot_runtime_started: false,
+            weatherbot_runtime_cancel: None,
+            weatherbot_markets: None,
+            weatherbot_last_discovery_tick: 0,
+            weatherbot_unseen: HashSet::new(),
+            weatherbot_scroll: 0,
         }
     }
 
@@ -1113,6 +1145,9 @@ pub enum AppEvent {
 
     /// Observer runtime published a new snapshot.
     ObserverSnapshot(crate::observer::ObserverSnapshot),
+
+    /// Weather-bot runtime published a new snapshot.
+    WeatherBotSnapshot(crate::weatherbot::WeatherBotSnapshot),
 
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),

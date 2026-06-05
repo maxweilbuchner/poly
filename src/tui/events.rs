@@ -108,6 +108,10 @@ pub(super) fn handle_event(
             // Idempotent: subsequent Ticks no-op until `observer_runtime_started` flips.
             super::bootstrap_observer_runtime(app, Arc::clone(&client), tx);
 
+            // WeatherBot entry runtime — spawned once markets load, then fed
+            // fresh markets on the throttled discovery cadence.
+            super::bootstrap_weatherbot_runtime(app, Arc::clone(&client), tx);
+
             // 10-minute net worth logging.
             // First run: ~30 s after startup.
             // Subsequent runs: 5 min after the last completed log (wall-clock).
@@ -474,6 +478,28 @@ pub(super) fn handle_event(
 
         AppEvent::ObserverSnapshot(snapshot) => {
             app.observer_snapshot = Some(snapshot);
+        }
+
+        AppEvent::WeatherBotSnapshot(snapshot) => {
+            // Accumulate "new METAR" dots only for polls that arrived while the
+            // user was on another tab. When the WeatherBot tab is focused the
+            // poll counts as already-seen, so its dot never appears.
+            let viewing = app.active_tab == Tab::WeatherBot;
+            if !viewing {
+                for row in &snapshot.rows {
+                    if row.has_unseen_poll {
+                        app.weatherbot_unseen.insert(row.group_key.clone());
+                    }
+                }
+            }
+            // Keep selection + scroll in range as the row set changes.
+            let n = snapshot.rows.len();
+            if n == 0 {
+                app.weatherbot_selected = 0;
+            } else if app.weatherbot_selected >= n {
+                app.weatherbot_selected = n - 1;
+            }
+            app.weatherbot_snapshot = Some(snapshot);
         }
 
         AppEvent::ViewerPositionsLoaded(mut positions) => {

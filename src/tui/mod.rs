@@ -9,6 +9,7 @@ pub mod screens {
     pub mod setup;
     pub mod util;
     pub mod viewer;
+    pub mod weatherbot;
 }
 
 pub mod widgets {
@@ -424,6 +425,102 @@ pub(crate) fn bootstrap_observer_runtime(
     });
 }
 
+// ── WeatherBot bootstrap ─────────────────────────────────────────────────────
+
+/// Throttle re-discovery / markets-refresh to ~5 s cadence (matches observer).
+const WEATHERBOT_DISCOVERY_INTERVAL_TICKS: u64 = 100;
+
+/// Spawn the weather-bot entry runtime once `app.markets` is populated, then on
+/// each throttled Tick refresh the shared markets handle so the runtime's own
+/// dynamic discovery + YES asks stay current. Unlike the observer the watched
+/// set is managed *inside* the runtime (its supervisor spawns/cancels per-ICAO
+/// pollers), so we never re-spawn — we only feed it fresh markets.
+pub(crate) fn bootstrap_weatherbot_runtime(
+    app: &mut App,
+    client: Arc<PolyClient>,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) {
+    // Throttle: act at most every N Ticks.
+    if app.weatherbot_runtime_started
+        && app.tick.saturating_sub(app.weatherbot_last_discovery_tick)
+            < WEATHERBOT_DISCOVERY_INTERVAL_TICKS
+    {
+        return;
+    }
+    if app.markets.is_empty() {
+        return;
+    }
+    app.weatherbot_last_discovery_tick = app.tick;
+
+    // Already running: just push the latest markets into the shared handle so
+    // the runtime sees new asks / newly-discovered ladders.
+    if app.weatherbot_runtime_started {
+        if let Some(shared) = &app.weatherbot_markets {
+            let shared = Arc::clone(shared);
+            let snapshot = app.markets.clone();
+            tokio::spawn(async move {
+                *shared.lock().await = snapshot;
+            });
+        }
+        return;
+    }
+
+    // First start: build config, audit log, shared state, and spawn.
+    let config = match crate::weatherbot::WeatherBotConfig::load_or_default(
+        &crate::weatherbot::WeatherBotConfig::default_path(),
+    ) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            tracing::warn!("weatherbot.toml invalid: {}", e);
+            app.set_flash(format!("weatherbot.toml invalid: {}", e));
+            Arc::new(crate::weatherbot::WeatherBotConfig::default())
+        }
+    };
+
+    let audit_path = crate::weatherbot::audit::AuditLog::default_path();
+    let audit = match crate::weatherbot::audit::AuditLog::open(audit_path) {
+        Ok(a) => Arc::new(a),
+        Err(e) => {
+            tracing::warn!("weatherbot audit log open failed: {}", e);
+            Arc::new(
+                crate::weatherbot::audit::AuditLog::open(
+                    std::env::temp_dir().join("poly_weatherbot_audit.jsonl"),
+                )
+                .expect("temp weatherbot audit log"),
+            )
+        }
+    };
+
+    let markets = Arc::new(tokio::sync::Mutex::new(app.markets.clone()));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let disarmed = Arc::new(std::sync::atomic::AtomicBool::new(app.weatherbot_disarmed));
+    app.weatherbot_disarmed_flag = Some(Arc::clone(&disarmed));
+    app.weatherbot_markets = Some(Arc::clone(&markets));
+
+    let mut rx = crate::weatherbot::spawn_weatherbot_runtime(
+        Arc::clone(&client),
+        Arc::clone(&config),
+        Arc::clone(&audit),
+        markets,
+        Arc::clone(&disarmed),
+        cancel.clone(),
+    );
+    app.weatherbot_snapshot = Some(crate::weatherbot::initial_snapshot(app.weatherbot_disarmed));
+    app.weatherbot_runtime_started = true;
+    app.weatherbot_runtime_cancel = Some(cancel.clone());
+
+    let tx_wb = tx.clone();
+    tokio::spawn(async move {
+        while rx.changed().await.is_ok() {
+            let snap = rx.borrow().clone();
+            if tx_wb.send(AppEvent::WeatherBotSnapshot(snap)).is_err() {
+                break;
+            }
+        }
+        cancel.cancel();
+    });
+}
+
 // ── Test helpers ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -522,6 +619,16 @@ pub fn test_app() -> App {
         observer_runtime_cancel: None,
         observer_market_keys: std::collections::HashSet::new(),
         observer_last_discovery_tick: 0,
+        weatherbot_snapshot: None,
+        weatherbot_disarmed: true,
+        weatherbot_disarmed_flag: None,
+        weatherbot_selected: 0,
+        weatherbot_runtime_started: false,
+        weatherbot_runtime_cancel: None,
+        weatherbot_markets: None,
+        weatherbot_last_discovery_tick: 0,
+        weatherbot_unseen: std::collections::HashSet::new(),
+        weatherbot_scroll: 0,
     }
 }
 

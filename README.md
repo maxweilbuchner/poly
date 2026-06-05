@@ -63,11 +63,12 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
 | Observer | `5` | METAR-driven stop-loss monitor for held weather markets (read-only) |
 | Viewer | `6` | Browse any wallet's portfolio by address |
+| WeatherBot | `7` | METAR-driven entry bot: auto-discovers open °C temperature markets and flags/buys the locked favorite |
 
 ### Key Bindings
 
 **Navigation**
-- `1`–`6` switch tabs, `Tab` cycles tabs/panels
+- `1`–`7` switch tabs, `Tab` cycles tabs/panels
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
@@ -108,6 +109,11 @@ Running `poly` with no subcommand opens the interactive dashboard.
 **Observer**
 - `↑↓` navigate the monitored-market list
 - `o` arm/disarm the stop-loss executor (kill switch)
+
+**WeatherBot**
+- `↑↓` navigate the watched-market list, `Enter` buy the flagged bracket
+- `o` arm/disarm the auto-buy executor (kill switch); starts DISARMED + dry-run every launch
+- A leading `●` marks markets with a new METAR reading since you last viewed the tab
 
 ## CLI Commands
 
