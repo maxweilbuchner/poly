@@ -29,6 +29,7 @@ pub enum Tab {
     Analytics,
     Observer,
     WeatherBot,
+    Mirror,
     Viewer,
 }
 
@@ -477,6 +478,26 @@ pub struct App {
     pub weatherbot_unseen: HashSet<String>,
     /// Scroll offset of the WeatherBot table's visible window.
     pub weatherbot_scroll: usize,
+
+    // Mirror tab — copy-trade one leader wallet's Wuhan temperature trades.
+    // Same shape as the WeatherBot fields; starts disarmed + dry-run every launch.
+    pub mirror_snapshot: Option<crate::mirror::MirrorSnapshot>,
+    /// Kill switch — **initialised `true`** so the bot never spends until armed.
+    pub mirror_disarmed: bool,
+    /// Shared with the mirror executor; flipped by the `o` keypress.
+    pub mirror_disarmed_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub mirror_selected: usize,
+    pub mirror_runtime_started: bool,
+    pub mirror_runtime_cancel: Option<tokio_util::sync::CancellationToken>,
+    /// Live markets handle shared with the runtime; refreshed from `app.markets`
+    /// on the throttled discovery tick so discovery + YES asks stay current.
+    pub mirror_markets: Option<std::sync::Arc<tokio::sync::Mutex<Vec<Market>>>>,
+    pub mirror_last_discovery_tick: u64,
+    /// `condition_id`s with a leader fill that landed while the tab was not
+    /// focused. Drives the "new fill" dot; cleared when the tab is viewed.
+    pub mirror_unseen: HashSet<String>,
+    /// Scroll offset of the Mirror table's visible window.
+    pub mirror_scroll: usize,
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -611,6 +632,17 @@ impl App {
             weatherbot_last_discovery_tick: 0,
             weatherbot_unseen: HashSet::new(),
             weatherbot_scroll: 0,
+
+            mirror_snapshot: None,
+            mirror_disarmed: true,
+            mirror_disarmed_flag: None,
+            mirror_selected: 0,
+            mirror_runtime_started: false,
+            mirror_runtime_cancel: None,
+            mirror_markets: None,
+            mirror_last_discovery_tick: 0,
+            mirror_unseen: HashSet::new(),
+            mirror_scroll: 0,
         }
     }
 
@@ -1152,6 +1184,9 @@ pub enum AppEvent {
 
     /// Weather-bot runtime published a new snapshot.
     WeatherBotSnapshot(crate::weatherbot::WeatherBotSnapshot),
+
+    /// Mirror runtime published a new snapshot.
+    MirrorSnapshot(crate::mirror::MirrorSnapshot),
 
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),

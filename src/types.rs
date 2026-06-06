@@ -146,6 +146,31 @@ pub struct Position {
     pub redeemable: bool,
 }
 
+/// One executed trade fill from the public data-api `/activity?type=TRADE` feed.
+/// Used by the copy-trade (Mirror) bot to follow a leader wallet's fills.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct TradeActivity {
+    pub proxy_wallet: String,
+    /// Unix seconds.
+    pub timestamp: i64,
+    pub condition_id: String,
+    /// Shares filled.
+    pub size: f64,
+    /// USDC notional of the fill.
+    pub usdc_size: f64,
+    pub transaction_hash: String,
+    pub price: f64,
+    /// CLOB token id of the traded outcome.
+    pub asset: String,
+    pub side: Side,
+    pub outcome_index: i64,
+    pub title: String,
+    pub slug: String,
+    pub event_slug: String,
+    pub outcome: String,
+}
+
 /// Terminal-ish fill state of a single order, fetched from `/data/order/<id>`.
 /// Used by the StopLossExecutor to confirm an IOC sell actually filled (in full
 /// or in part) before recording the position as exited.

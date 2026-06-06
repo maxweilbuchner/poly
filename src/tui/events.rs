@@ -112,6 +112,9 @@ pub(super) fn handle_event(
             // fresh markets on the throttled discovery cadence.
             super::bootstrap_weatherbot_runtime(app, Arc::clone(&client), tx);
 
+            // Mirror copy-trade runtime — same lifecycle as the weather bot.
+            super::bootstrap_mirror_runtime(app, Arc::clone(&client), tx);
+
             // 10-minute net worth logging.
             // First run: ~30 s after startup.
             // Subsequent runs: 5 min after the last completed log (wall-clock).
@@ -500,6 +503,26 @@ pub(super) fn handle_event(
                 app.weatherbot_selected = n - 1;
             }
             app.weatherbot_snapshot = Some(snapshot);
+        }
+
+        AppEvent::MirrorSnapshot(snapshot) => {
+            // Accumulate "new fill" dots only for leader fills that arrived
+            // while the user was on another tab.
+            let viewing = app.active_tab == Tab::Mirror;
+            if !viewing {
+                for row in &snapshot.rows {
+                    if row.has_unseen_fill {
+                        app.mirror_unseen.insert(row.condition_id.clone());
+                    }
+                }
+            }
+            let n = snapshot.rows.len();
+            if n == 0 {
+                app.mirror_selected = 0;
+            } else if app.mirror_selected >= n {
+                app.mirror_selected = n - 1;
+            }
+            app.mirror_snapshot = Some(snapshot);
         }
 
         AppEvent::ViewerPositionsLoaded(mut positions) => {

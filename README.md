@@ -64,11 +64,12 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Observer | `5` | METAR-driven stop-loss monitor for held weather markets (read-only) |
 | Viewer | `6` | Browse any wallet's portfolio by address |
 | WeatherBot | `7` | METAR-driven entry bot: auto-discovers open °C/°F temperature markets and flags/buys the locked favorite |
+| Mirror | `8` | Copy-trade bot: mirrors one leader wallet's net temperature-ladder trades in a single city, with anti-manipulation guards |
 
 ### Key Bindings
 
 **Navigation**
-- `1`–`7` switch tabs, `Tab` cycles tabs/panels
+- `1`–`8` switch tabs, `Tab` cycles tabs/panels
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
@@ -114,6 +115,12 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `↑↓` navigate the watched-market list, `Enter` buy the flagged bracket
 - `o` arm/disarm the auto-buy executor (kill switch); starts DISARMED + dry-run every launch
 - A leading `●` marks markets with a new METAR reading since you last viewed the tab
+
+**Mirror**
+- `↑↓` / `jk` navigate the watched-bracket list, `Enter` copy a flagged buy into the pre-filled order form
+- `o` arm/disarm the copy executor (kill switch); starts DISARMED + dry-run every launch, and a real order also needs `mode=auto` in `mirror.toml`
+- Follows the leader's *net* position over a rolling window (so a fast buy-then-dump nets ≈0 and never fires), with slippage, book-depth, METAR strict-denial, and a win-rate circuit breaker as further guards
+- A leading `●` marks brackets with a new leader fill since you last viewed the tab
 
 ## CLI Commands
 

@@ -104,6 +104,39 @@ async fn test_get_order_book_empty() {
     assert!(book.asks.is_empty());
 }
 
+// ── get_user_activity ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_user_activity_parses_feed() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/activity"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("user_activity.json")))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let trades = c.get_user_activity("0x9196", 100).await.unwrap();
+
+    assert_eq!(trades.len(), 2);
+
+    // Numeric-typed fields.
+    assert_eq!(trades[0].side, poly::types::Side::Buy);
+    assert!((trades[0].size - 6.25).abs() < 1e-9);
+    assert!((trades[0].price - 0.16).abs() < 1e-9);
+    assert_eq!(
+        trades[0].asset,
+        "59711182194020849495079774474351737067823425576525668581059264514674207343811"
+    );
+
+    // String-typed numbers and SELL side both parse.
+    assert_eq!(trades[1].side, poly::types::Side::Sell);
+    assert!((trades[1].size - 20.0).abs() < 1e-9);
+    assert!((trades[1].price - 0.90).abs() < 1e-9);
+    assert!((trades[1].usdc_size - 18.0).abs() < 1e-9);
+}
+
 // ── error detection ───────────────────────────────────────────────────────────
 
 #[tokio::test]
