@@ -43,8 +43,8 @@ use crate::error::AppError;
 
 pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     use crossterm::{
-        event::{DisableMouseCapture, EnableMouseCapture},
         execute,
+        style::Print,
         terminal::{
             disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
         },
@@ -52,11 +52,20 @@ pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     use ratatui::{backend::CrosstermBackend, Terminal};
     use std::io;
 
+    // Minimal mouse reporting: button-tracking (1000) + SGR extended coords
+    // (1006). We deliberately do NOT use crossterm's EnableMouseCapture, which
+    // also turns on any-motion (1003) and drag (1002). Poly only needs clicks
+    // and the wheel; the narrower mode keeps Terminal.app from routing the wheel
+    // to its own scrollback (scrolling away from the alt-screen) and avoids the
+    // motion-event flood that can starve the tick loop.
+    const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
+    const MOUSE_OFF: &str = "\x1b[?1000l\x1b[?1006l";
+
     // Install panic hook to restore terminal and write a crash log.
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), Print(MOUSE_OFF), LeaveAlternateScreen);
 
         // Write crash details to $XDG_DATA_HOME/poly/crash.log so the user
         // has something concrete to attach to a bug report.
@@ -96,7 +105,7 @@ pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     execute!(
         stdout,
         EnterAlternateScreen,
-        EnableMouseCapture,
+        Print(MOUSE_ON),
         SetTitle("POLY")
     )
     .map_err(AppError::other)?;
@@ -109,7 +118,7 @@ pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     disable_raw_mode().map_err(AppError::other)?;
     execute!(
         terminal.backend_mut(),
-        DisableMouseCapture,
+        Print(MOUSE_OFF),
         LeaveAlternateScreen
     )
     .map_err(AppError::other)?;
