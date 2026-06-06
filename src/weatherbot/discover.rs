@@ -44,8 +44,10 @@ pub struct WeatherBotMarket {
 }
 
 struct RawBracket {
-    /// Bracket temperature in the market's native unit.
-    temp: i32,
+    /// Inclusive lower bound in the market's native unit; `None` = open below.
+    lower: Option<i32>,
+    /// Inclusive upper bound in the market's native unit; `None` = open above.
+    upper: Option<i32>,
     yes_token: String,
     no_token: Option<String>,
     condition_id: String,
@@ -94,7 +96,7 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
         let Some(date) = resolution_date(m) else {
             continue;
         };
-        let Some(temp) = parse_temp(&m.question, unit) else {
+        let Some((lower, upper)) = parse_bracket(&m.question, unit) else {
             continue;
         };
 
@@ -125,7 +127,8 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
             continue;
         }
         entry.brackets.push(RawBracket {
-            temp,
+            lower,
+            upper,
             yes_token,
             no_token: no,
             condition_id: m.condition_id.clone(),
@@ -145,21 +148,22 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
         };
 
         let mut sorted = g.brackets;
-        sorted.sort_by_key(|b| b.temp);
-        sorted.dedup_by_key(|b| b.temp);
-        let n = sorted.len();
-        if n == 0 {
+        // Open-below (`lower = None`) sorts first; open-above sorts last by its
+        // real lower edge. Each bracket already carries its true bounds parsed
+        // from the question, so no positional open-end heuristic is needed.
+        sorted.sort_by_key(|b| b.lower.unwrap_or(i32::MIN));
+        sorted.dedup_by(|a, b| a.lower == b.lower && a.upper == b.upper);
+        if sorted.is_empty() {
             continue;
         }
         let brackets: Vec<WeatherBracket> = sorted
             .into_iter()
-            .enumerate()
-            .map(|(i, rb)| WeatherBracket {
+            .map(|rb| WeatherBracket {
                 bucket: Bucket {
                     yes_token_id: rb.yes_token,
                     no_token_id: rb.no_token,
-                    lower: if i == 0 { None } else { Some(rb.temp) },
-                    upper: if i + 1 == n { None } else { Some(rb.temp) },
+                    lower: rb.lower,
+                    upper: rb.upper,
                 },
                 condition_id: rb.condition_id,
                 neg_risk: rb.neg_risk,
@@ -181,12 +185,19 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
     out
 }
 
-/// Pull the integer temperature out of the question in the market's native unit
-/// (e.g. "be 24°C on May 29", "be 76°F or higher", "be 23°C or below"). The
-/// returned value is in `unit` — no conversion is applied here.
-fn parse_temp(question: &str, unit: TempUnit) -> Option<i32> {
+/// Parse a bracket's inclusive bounds (in the market's native unit) from its
+/// question. Handles the four Polymarket phrasings:
+///
+/// - `"be 24°C"`            → `(Some(24), Some(24))`  exact single degree
+/// - `"be between 84-85°F"` → `(Some(84), Some(85))`  inclusive range
+/// - `"be 23°C or below"`   → `(None, Some(23))`      open below
+/// - `"be 29°C or higher"`  → `(Some(29), None)`      open above
+///
+/// Values are in `unit` — no conversion is applied here.
+fn parse_bracket(question: &str, unit: TempUnit) -> Option<(Option<i32>, Option<i32>)> {
     let cut = question.find(unit.symbol())?;
     let head = &question[..cut];
+    // Numeric token immediately preceding the symbol: "88-89", "24", or "-3".
     let token: String = head
         .chars()
         .rev()
@@ -195,9 +206,40 @@ fn parse_temp(question: &str, unit: TempUnit) -> Option<i32> {
         .chars()
         .rev()
         .collect();
-    let token = token.trim_matches('-');
-    let lo = token.split_once('-').map(|(a, _)| a).unwrap_or(token);
-    lo.parse::<f64>().ok().map(|v| v.round() as i32)
+    let (lo_str, hi_str) = split_range(&token);
+    let lo = lo_str.parse::<f64>().ok().map(|v| v.round() as i32)?;
+    let hi = hi_str
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|v| v.round() as i32);
+
+    let tail = question[cut..].to_lowercase();
+    if tail.contains("below") || tail.contains("lower") {
+        // "X or below" — X is the upper bound, open below.
+        Some((None, Some(lo)))
+    } else if tail.contains("higher") || tail.contains("above") {
+        // "X or higher" — X is the lower bound, open above.
+        Some((Some(lo), None))
+    } else if let Some(hi) = hi {
+        // "between A-B" — inclusive range.
+        Some((Some(lo), Some(hi)))
+    } else {
+        // Bare "be X" — exact single degree.
+        Some((Some(lo), Some(lo)))
+    }
+}
+
+/// Split a numeric token into its low part and an optional high part. A range
+/// like `"84-85"` splits on the inner `-` (the one *following* a digit); a
+/// leading `-` is a negative sign, so `"-3"` stays a single value and
+/// `"-5--3"` splits into `("-5", "-3")`.
+fn split_range(token: &str) -> (&str, Option<&str>) {
+    let bytes = token.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i] == b'-' && bytes[i - 1].is_ascii_digit() {
+            return (&token[..i], Some(&token[i + 1..]));
+        }
+    }
+    (token, None)
 }
 
 #[cfg(test)]
@@ -233,17 +275,43 @@ mod tests {
     }
 
     #[test]
-    fn parse_temp_extracts_integer() {
+    fn parse_bracket_handles_all_phrasings() {
         let c = TempUnit::Celsius;
-        assert_eq!(parse_temp("be 24°C on May 29", c), Some(24));
-        assert_eq!(parse_temp("be 23°C or below", c), Some(23));
-        assert_eq!(parse_temp("be 29°C or higher", c), Some(29));
-        assert_eq!(parse_temp("no temp here", c), None);
+        assert_eq!(
+            parse_bracket("be 24°C on May 29", c),
+            Some((Some(24), Some(24)))
+        );
+        assert_eq!(parse_bracket("be 23°C or below", c), Some((None, Some(23))));
+        assert_eq!(
+            parse_bracket("be 29°C or higher", c),
+            Some((Some(29), None))
+        );
+        assert_eq!(parse_bracket("no temp here", c), None);
+        // Negative temperatures keep their sign (no range split on a leading -).
+        assert_eq!(
+            parse_bracket("be -3°C on Jan 2", c),
+            Some((Some(-3), Some(-3)))
+        );
         let f = TempUnit::Fahrenheit;
-        assert_eq!(parse_temp("be 76°F on June 6", f), Some(76));
-        assert_eq!(parse_temp("be 90°F or higher", f), Some(90));
+        assert_eq!(
+            parse_bracket("be between 84-85°F on June 6", f),
+            Some((Some(84), Some(85)))
+        );
+        assert_eq!(
+            parse_bracket("be 90°F or higher", f),
+            Some((Some(90), None))
+        );
+        assert_eq!(parse_bracket("be 75°F or below", f), Some((None, Some(75))));
         // Wrong unit symbol → no match.
-        assert_eq!(parse_temp("be 24°C on May 29", f), None);
+        assert_eq!(parse_bracket("be 24°C on May 29", f), None);
+    }
+
+    #[test]
+    fn split_range_splits_ranges_and_keeps_negatives() {
+        assert_eq!(split_range("84-85"), ("84", Some("85")));
+        assert_eq!(split_range("24"), ("24", None));
+        assert_eq!(split_range("-3"), ("-3", None));
+        assert_eq!(split_range("-5--3"), ("-5", Some("-3")));
     }
 
     #[test]
@@ -253,7 +321,7 @@ mod tests {
         // Two Shanghai highs and two Tokyo lows — none held by anyone.
         let markets = vec![
             mkt(
-                "Will the highest temperature in Shanghai be 24°C on May 29?",
+                "Will the highest temperature in Shanghai be 24°C or below on May 29?",
                 "highest-temperature-in-shanghai-on-may-29-2026-24c",
                 sh,
                 "0xh24",
@@ -277,7 +345,7 @@ mod tests {
                 "nl12",
             ),
             mkt(
-                "Will the lowest temperature in Tokyo be 13°C on May 29?",
+                "Will the lowest temperature in Tokyo be 13°C or higher on May 29?",
                 "lowest-temperature-in-tokyo-on-may-29-2026-13c",
                 tk,
                 "0xl13",
@@ -313,36 +381,69 @@ mod tests {
     #[test]
     fn discovers_fahrenheit_ladder() {
         let ny = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA";
+        // US ladders use inclusive *ranges* for interior brackets ("between
+        // A-B°F"); both ends must survive parsing or odd-degree observations
+        // would fall outside the ladder.
         let markets = vec![
             mkt(
-                "Will the lowest temperature in New York City be 75°F or below on May 29?",
-                "lowest-temperature-in-nyc-on-may-29-2026-75f",
+                "Will the highest temperature in New York City be 84°F or below on May 29?",
+                "highest-temperature-in-nyc-on-may-29-2026-84f",
                 ny,
-                "0xf75",
-                "yf75",
-                "nf75",
+                "0xf84",
+                "yf84",
+                "nf84",
             ),
             mkt(
-                "Will the lowest temperature in New York City be 76°F on May 29?",
-                "lowest-temperature-in-nyc-on-may-29-2026-76f",
+                "Will the highest temperature in New York City be between 85-86°F on May 29?",
+                "highest-temperature-in-nyc-on-may-29-2026-85f",
                 ny,
-                "0xf76",
-                "yf76",
-                "nf76",
+                "0xf85",
+                "yf85",
+                "nf85",
+            ),
+            mkt(
+                "Will the highest temperature in New York City be 87°F or higher on May 29?",
+                "highest-temperature-in-nyc-on-may-29-2026-87f",
+                ny,
+                "0xf87",
+                "yf87",
+                "nf87",
             ),
         ];
         let got = discover_open_temp_markets(&markets);
         assert_eq!(got.len(), 1);
         let g = &got[0];
         assert_eq!(g.unit, TempUnit::Fahrenheit);
-        assert_eq!(g.metric, TempMetric::Lowest);
-        assert_eq!(g.brackets.len(), 2);
-        assert_eq!(g.brackets[0].bucket.upper, Some(75));
-        assert_eq!(g.brackets[1].bucket.lower, Some(76));
-        // Native-unit label renders °F, not °C.
+        assert_eq!(g.metric, TempMetric::Highest);
+        assert_eq!(g.brackets.len(), 3);
+        // Open-below end.
+        assert_eq!(g.brackets[0].bucket.lower, None);
+        assert_eq!(g.brackets[0].bucket.upper, Some(84));
+        // Interior range carries *both* bounds — an 86°F reading still maps here.
+        assert_eq!(g.brackets[1].bucket.lower, Some(85));
+        assert_eq!(g.brackets[1].bucket.upper, Some(86));
+        assert_eq!(
+            crate::observer::state::bucket_index_of(
+                86,
+                &[
+                    g.brackets[0].bucket.clone(),
+                    g.brackets[1].bucket.clone(),
+                    g.brackets[2].bucket.clone(),
+                ]
+            ),
+            Some(1)
+        );
+        // Open-above end.
+        assert_eq!(g.brackets[2].bucket.lower, Some(87));
+        assert_eq!(g.brackets[2].bucket.upper, None);
+        // Native-unit labels render °F, not °C.
         assert_eq!(
             crate::weatherbot::state::bracket_label(&g.brackets[1].bucket, g.unit),
-            "≥76°F"
+            "85–86°F"
+        );
+        assert_eq!(
+            crate::weatherbot::state::bracket_label(&g.brackets[2].bucket, g.unit),
+            "≥87°F"
         );
     }
 

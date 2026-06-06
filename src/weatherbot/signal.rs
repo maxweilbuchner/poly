@@ -29,8 +29,14 @@ pub enum LockState {
 ///    (peak-heat end for highs, dawn end for lows) — before that the extreme
 ///    can still move into another bracket.
 /// 2. **Bracket-margin:** the observed extreme must sit at least `margin_c`
-///    away from the bracket edge it could cross (upper edge for highs, lower
-///    edge for lows). A reading right on the edge isn't safe.
+///    degrees below the point where it would flip into the next-higher bracket
+///    (`upper + 1` for highs) — or above the next-lower flip point (`lower - 1`)
+///    for lows. Because the winning bracket *contains* the observed extreme, an
+///    integer single-degree bracket still clears the default `margin_c = 1` (one
+///    degree of headroom to the next bracket), while a reading deep inside a
+///    wider °F range clears by more. Measuring against `upper`/`lower` directly
+///    (rather than the flip point) would make every single-degree winner fail,
+///    since `upper == observed` there.
 /// 3. **Forecast (advisory):** if the forecast still points beyond the
 ///    bracket, refuse — the extreme may not be in yet.
 pub fn detect_lock(
@@ -65,7 +71,9 @@ pub fn detect_lock(
     match metric {
         TempMetric::Highest => {
             if let Some(upper) = bucket.upper {
-                if upper - observed < margin_c {
+                // Headroom before the extreme would flip into the next-higher
+                // bracket, whose first integer is `upper + 1`.
+                if (upper + 1) - observed < margin_c {
                     return LockState::NotLocked {
                         reason: "within margin of upper edge",
                     };
@@ -81,7 +89,9 @@ pub fn detect_lock(
         }
         TempMetric::Lowest => {
             if let Some(lower) = bucket.lower {
-                if observed - lower < margin_c {
+                // Headroom before the extreme would flip into the next-lower
+                // bracket, whose top integer is `lower - 1`.
+                if observed - (lower - 1) < margin_c {
                     return LockState::NotLocked {
                         reason: "within margin of lower edge",
                     };
@@ -190,8 +200,7 @@ mod tests {
 
     #[test]
     fn highest_locks_mid_bracket_past_window() {
-        // Observed 26, open-low-of-bucket only has upper edge 26 → on the edge.
-        // Use the ≥29 open-high bucket which has no upper edge to lock cleanly.
+        // Observed 31 lands in the open-top ≥29 bucket (no upper edge) → locks.
         let lock = detect_lock(TempMetric::Highest, Some(31), &ladder(), 18, 17, 1, None);
         assert_eq!(
             lock,
@@ -209,9 +218,23 @@ mod tests {
     }
 
     #[test]
-    fn highest_not_locked_on_upper_edge() {
-        // Observed 26 sits exactly on bucket 26's upper edge → temp could rise.
+    fn highest_locks_at_bracket_top_with_default_margin() {
+        // Observed 26 fills single-degree bucket {26}: 1° of headroom to the
+        // next bracket (27) clears the default margin_c=1.
         let lock = detect_lock(TempMetric::Highest, Some(26), &ladder(), 18, 17, 1, None);
+        assert_eq!(
+            lock,
+            LockState::Locked {
+                winning_index: 3,
+                observed_extreme_c: 26
+            }
+        );
+    }
+
+    #[test]
+    fn highest_not_locked_within_two_degree_margin() {
+        // margin_c=2: a single-degree winner has only 1° of headroom → blocked.
+        let lock = detect_lock(TempMetric::Highest, Some(26), &ladder(), 18, 17, 2, None);
         assert_eq!(
             lock,
             LockState::NotLocked {
@@ -256,9 +279,23 @@ mod tests {
     }
 
     #[test]
-    fn lowest_not_locked_near_lower_edge() {
-        // Observed 24 sits on bucket 24's lower edge → temp could still drop.
+    fn lowest_locks_at_bracket_bottom_with_default_margin() {
+        // Observed 24 fills single-degree bucket {24}: 1° of headroom to the
+        // next bracket (23) clears the default margin_c=1.
         let lock = detect_lock(TempMetric::Lowest, Some(24), &ladder(), 10, 9, 1, None);
+        assert_eq!(
+            lock,
+            LockState::Locked {
+                winning_index: 1,
+                observed_extreme_c: 24
+            }
+        );
+    }
+
+    #[test]
+    fn lowest_not_locked_within_two_degree_margin() {
+        // margin_c=2: a single-degree winner has only 1° of headroom → blocked.
+        let lock = detect_lock(TempMetric::Lowest, Some(24), &ladder(), 10, 9, 2, None);
         assert_eq!(
             lock,
             LockState::NotLocked {

@@ -79,7 +79,7 @@ fn default_floor_price() -> f64 {
     0.85
 }
 fn default_ceiling_price() -> f64 {
-    0.98
+    0.99
 }
 fn default_usd_cap() -> f64 {
     5.0
@@ -167,7 +167,7 @@ mod tests {
         let cfg = WeatherBotConfig::default();
         assert_eq!(cfg.execution.mode, WeatherBotMode::DryRun);
         assert!((cfg.execution.floor_price - 0.85).abs() < 1e-9);
-        assert!((cfg.execution.ceiling_price - 0.98).abs() < 1e-9);
+        assert!((cfg.execution.ceiling_price - 0.99).abs() < 1e-9);
         assert!((cfg.execution.usd_cap - 5.0).abs() < 1e-9);
         assert_eq!(cfg.execution.max_buys_per_day, 3);
         cfg.validate().unwrap();
@@ -186,7 +186,7 @@ usd_cap = 10.0
         assert_eq!(cfg.execution.mode, WeatherBotMode::Auto);
         assert!((cfg.execution.usd_cap - 10.0).abs() < 1e-9);
         // Untouched fields fall back to defaults.
-        assert!((cfg.execution.ceiling_price - 0.98).abs() < 1e-9);
+        assert!((cfg.execution.ceiling_price - 0.99).abs() < 1e-9);
         cfg.validate().unwrap();
     }
 
