@@ -615,6 +615,7 @@ pub fn test_app() -> App {
         observer_disarmed: false,
         observer_disarmed_flag: None,
         observer_selected: 0,
+        observer_scroll: 0,
         observer_runtime_started: false,
         observer_runtime_cancel: None,
         observer_market_keys: std::collections::HashSet::new(),

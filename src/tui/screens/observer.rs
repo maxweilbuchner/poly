@@ -9,10 +9,10 @@
 
 use chrono::Utc;
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, Paragraph},
+    widgets::{Block, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame,
 };
 
@@ -20,7 +20,7 @@ use crate::observer::signal::PositionStatus;
 use crate::observer::state::WatchedMarketSnapshot;
 use crate::tui::{theme, App};
 
-pub fn render(f: &mut Frame, area: Rect, app: &App) {
+pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let block = Block::bordered()
         .title(Span::styled(
             " Observer ",
@@ -47,7 +47,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
     render_header(f, chunks[0], app, snapshot.markets.len());
     render_column_titles(f, chunks[1]);
-    render_table(f, chunks[2], snapshot.markets.as_slice());
+    let new_scroll = render_table(
+        f,
+        chunks[2],
+        snapshot.markets.as_slice(),
+        app.observer_selected,
+        app.observer_scroll,
+    );
+    app.observer_scroll = new_scroll;
 }
 
 // ── Responsive column geometry ────────────────────────────────────────────────
@@ -201,7 +208,17 @@ fn render_column_titles(f: &mut Frame, area: Rect) {
     f.render_widget(Paragraph::new(line), area);
 }
 
-fn render_table(f: &mut Frame, area: Rect, markets: &[WatchedMarketSnapshot]) {
+/// Renders the table windowed to `area`, keeping the selected market visible,
+/// and returns the (clamped) scroll offset to persist. The wheel/arrows move
+/// `selected`; the viewport follows it here so the list scrolls in place
+/// instead of letting the selection wander off-screen.
+fn render_table(
+    f: &mut Frame,
+    area: Rect,
+    markets: &[WatchedMarketSnapshot],
+    selected: usize,
+    scroll: usize,
+) -> usize {
     if markets.is_empty() {
         let p = Paragraph::new(Line::from(vec![
             Span::raw("  "),
@@ -211,7 +228,7 @@ fn render_table(f: &mut Frame, area: Rect, markets: &[WatchedMarketSnapshot]) {
             ),
         ]));
         f.render_widget(p, area);
-        return;
+        return 0;
     }
 
     // Sort: HardKill, SoftAdverse, Safe, Winning — most actionable on top.
@@ -220,14 +237,61 @@ fn render_table(f: &mut Frame, area: Rect, markets: &[WatchedMarketSnapshot]) {
 
     let (loc_w, metar_w) = flexible_widths(area.width);
     let now = Utc::now();
-    let mut items: Vec<ListItem> = Vec::with_capacity(sorted.len() * 2);
-    for m in &sorted {
-        items.push(ListItem::new(row_main(m, now, loc_w)));
+
+    let total = sorted.len();
+    // Each market spans two lines (main row + METAR sub-row), so the viewport
+    // is measured in whole markets to never split a pair across the edge.
+    let cap = (area.height as usize / 2).max(1);
+    let selected = selected.min(total.saturating_sub(1));
+    let offset = viewport_offset(total, cap, selected, scroll);
+
+    let end = (offset + cap).min(total);
+    let mut items: Vec<ListItem> = Vec::with_capacity((end - offset) * 2);
+    for (i, m) in sorted[offset..end].iter().enumerate() {
+        let mut main = row_main(m, now, loc_w);
+        if offset + i == selected {
+            main.spans[0] = Span::styled(
+                "▸ ",
+                Style::default()
+                    .fg(theme::CYAN)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+        items.push(ListItem::new(main));
         items.push(ListItem::new(row_metar(m, metar_w)));
     }
+    f.render_widget(List::new(items), area);
 
-    let list = List::new(items);
-    f.render_widget(list, area);
+    // Scrollbar on the right edge when the list overflows the viewport.
+    if total > cap {
+        let mut sb_state = ScrollbarState::new(total.saturating_sub(cap)).position(offset);
+        let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .style(Style::default().fg(theme::VERY_DIM));
+        f.render_stateful_widget(
+            sb,
+            area.inner(Margin {
+                horizontal: 0,
+                vertical: 0,
+            }),
+            &mut sb_state,
+        );
+    }
+    offset
+}
+
+/// Clamp the scroll offset so `selected` stays inside a `cap`-tall viewport
+/// over `total` rows, nudging the window only when the selection crosses an
+/// edge (so the list scrolls in place rather than re-centering every step).
+fn viewport_offset(total: usize, cap: usize, selected: usize, scroll: usize) -> usize {
+    let mut offset = scroll.min(total.saturating_sub(1));
+    if selected < offset {
+        offset = selected;
+    } else if cap > 0 && selected >= offset + cap {
+        offset = selected + 1 - cap;
+    }
+    offset
 }
 
 fn status_priority(s: &PositionStatus) -> u8 {
@@ -459,5 +523,19 @@ mod tests {
         let (_, narrow) = flexible_widths(60);
         let (_, wide) = flexible_widths(200);
         assert!(wide > narrow);
+    }
+
+    #[test]
+    fn viewport_follows_selection_on_scroll() {
+        // Fits entirely: never scrolls.
+        assert_eq!(viewport_offset(3, 5, 2, 0), 0);
+        // Selection below the window pulls the window down by the overshoot.
+        assert_eq!(viewport_offset(20, 5, 7, 0), 3); // 7 + 1 - 5
+                                                     // Selection above the window snaps the window up to it.
+        assert_eq!(viewport_offset(20, 5, 2, 10), 2);
+        // Selection already inside the window leaves the offset untouched.
+        assert_eq!(viewport_offset(20, 5, 6, 4), 4);
+        // Degenerate zero-height viewport never panics.
+        assert_eq!(viewport_offset(20, 0, 6, 4), 4);
     }
 }

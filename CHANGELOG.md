@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `poly doctor --json` — machine-readable health check (`{ ok, failures, checks: [{ name, status, ok, detail }] }`) for agent preflight; preserves the non-zero exit on failure.
 
 ### Fixed
+- Observer tab list now scrolls. The table rendered every watched market in one un-windowed pass, so on a list taller than the pane the `↑↓`/mouse-wheel selection walked off-screen and the viewport never moved. It now windows to the visible height, follows the selection (marked with a `▸`), and shows a scrollbar when the list overflows — matching the WeatherBot tab.
 - Price-history requests now hit the CLOB host (`clob.polymarket.com/prices-history`) instead of `data-api.polymarket.com`, which 404s for this endpoint. This also repairs the TUI market-detail price chart, which silently rendered empty because the request always failed.
 
 ### Removed
