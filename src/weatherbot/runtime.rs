@@ -9,9 +9,12 @@
 //! many brackets sharing one airport poll NOAA once, and a stalled fetch for
 //! one city never delays another.
 //!
-//! Prices stay off the hot path: the classifier reads the YES ask already on
-//! the markets snapshot (refreshed by the TUI's market loop), and only the
-//! executor re-fetches the live book at the submit chokepoint.
+//! Prices: the classifier fetches the *live CLOB best ask* only for brackets it
+//! has already judged locked (a handful at a time) — the gamma midpoint on the
+//! markets snapshot bifurcates to 0.00/1.00 and almost never lands in the
+//! actionable band, so flagging on it produced no signals. Non-locked rows stay
+//! off the CLOB entirely, and the executor re-fetches the book once more at the
+//! submit chokepoint.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,7 +39,7 @@ use crate::weatherbot::persist::{
 };
 use crate::weatherbot::signal::{detect_lock, entry_signal, EntryContext, LockState};
 use crate::weatherbot::state::{
-    EntrySignal, EntryState, TempMetric, WatchedEntryMarket, WeatherBotSnapshot,
+    bracket_label, EntrySignal, EntryState, TempMetric, WatchedEntryMarket, WeatherBotSnapshot,
 };
 
 const METAR_POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -120,6 +123,7 @@ pub fn spawn_weatherbot_runtime(
 
     // Classifier: lock detection, signal emission, snapshot publishing.
     spawn_classifier(
+        Arc::clone(&client),
         Arc::clone(&markets),
         Arc::clone(&discovered),
         Arc::clone(&icao_states),
@@ -285,6 +289,7 @@ fn spawn_poller(
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_classifier(
+    client: Arc<PolyClient>,
     markets: Arc<Mutex<Vec<Market>>>,
     discovered: Discovered,
     icao_states: IcaoStates,
@@ -319,18 +324,30 @@ fn spawn_classifier(
                     rows.push(empty_row(wm));
                     continue;
                 };
-                let s = state_arc.lock().await;
                 let today_local = now.with_timezone(&wm.tz).date_naive();
                 let local_hour = now.with_timezone(&wm.tz).hour();
 
-                let observed = match wm.metric {
-                    TempMetric::Highest => s.observed_max_c,
-                    TempMetric::Lowest => s.observed_min_c,
+                // Snapshot the per-airport state, then drop the lock before any
+                // network await (live book fetch below) to avoid holding it.
+                let (observed_c, forecast_c, feed_fresh, latest_metar) = {
+                    let s = state_arc.lock().await;
+                    let observed = match wm.metric {
+                        TempMetric::Highest => s.observed_max_c,
+                        TempMetric::Lowest => s.observed_min_c,
+                    };
+                    let forecast = match wm.metric {
+                        TempMetric::Highest => s.forecast_high_c,
+                        TempMetric::Lowest => s.forecast_low_c,
+                    };
+                    (observed, forecast, s.feed_fresh, s.latest_metar.clone())
                 };
-                let forecast = match wm.metric {
-                    TempMetric::Highest => s.forecast_high_c,
-                    TempMetric::Lowest => s.forecast_low_c,
-                };
+
+                // METAR is °C; convert the observed extreme, forecast anchor and
+                // safety margin into the market's native unit so the ladder
+                // comparison is unit-consistent (most cities °C, US cities °F).
+                let observed = observed_c.map(|c| wm.unit.celsius_to_native(c));
+                let forecast = forecast_c.map(|f| wm.unit.celsius_f_to_native(f));
+                let margin = wm.unit.margin_from_celsius(config.execution.margin_c);
                 let window_end = match wm.metric {
                     TempMetric::Highest => config.execution.peak_heat_end_hour,
                     TempMetric::Lowest => config.execution.dawn_end_hour,
@@ -342,13 +359,7 @@ fn spawn_classifier(
                 // resolving on another date can't be evaluated against it.
                 let lock = if wm.date == today_local {
                     detect_lock(
-                        wm.metric,
-                        observed,
-                        &buckets,
-                        local_hour,
-                        window_end,
-                        config.execution.margin_c,
-                        forecast,
+                        wm.metric, observed, &buckets, local_hour, window_end, margin, forecast,
                     )
                 } else {
                     LockState::NotLocked {
@@ -364,14 +375,27 @@ fn spawn_classifier(
 
                 if let LockState::Locked { winning_index, .. } = &lock {
                     if let Some(wb) = wm.brackets.get(*winning_index) {
-                        let label = wb.bucket.label();
+                        let label = bracket_label(&wb.bucket, wm.unit);
                         let token = wb.bucket.yes_token_id.clone();
-                        let ask = asks.get(token.as_str()).copied();
+                        // Flag on the *live* CLOB best ask — the gamma midpoint
+                        // on the markets snapshot bifurcates to 0.00/1.00 and
+                        // rarely lands in the actionable band. Only locked
+                        // candidates hit the book, so the load stays tiny. Fall
+                        // back to the gamma ask (display only) if the fetch fails.
+                        let live_ask = client
+                            .get_order_book(&token)
+                            .await
+                            .ok()
+                            .and_then(|b| b.asks.first().map(|l| l.price))
+                            .filter(|p| *p > 0.0);
+                        let ask = live_ask.or_else(|| asks.get(token.as_str()).copied());
                         winning_label = Some(label.clone());
                         win_token = Some(token.clone());
                         price = ask;
                         edge = ask.map(|a| 1.0 - a);
-                        if let Some(a) = ask {
+                        // Only flag on a live book ask; a stale gamma fallback is
+                        // shown but never auto-fires a buy.
+                        if let Some(a) = live_ask {
                             let ctx = EntryContext {
                                 group_key: &wm.group_key,
                                 bracket_condition_id: &wb.condition_id,
@@ -397,15 +421,15 @@ fn spawn_classifier(
                     if !already {
                         let _ = event_tx.send(EntryEvent {
                             signal: sig.clone(),
-                            observed_at: s.latest_metar.as_ref().map(|o| o.observed_at),
-                            feed_fresh: s.feed_fresh,
+                            observed_at: latest_metar.as_ref().map(|o| o.observed_at),
+                            feed_fresh,
                             triggered_at: now,
                         });
                     }
                 }
 
                 // Unseen-poll dot: did a newer METAR land since we last published?
-                let latest_at = s.latest_metar.as_ref().map(|o| o.observed_at);
+                let latest_at = latest_metar.as_ref().map(|o| o.observed_at);
                 let has_unseen_poll = match (latest_at, last_published_obs.get(&wm.group_key)) {
                     (Some(l), Some(p)) => l > *p,
                     (Some(_), None) => true,
@@ -437,7 +461,7 @@ fn spawn_classifier(
                     edge_to_one: edge,
                     signal,
                     entry_state,
-                    feed_fresh: s.feed_fresh,
+                    feed_fresh,
                     latest_metar_at: latest_at,
                     has_unseen_poll,
                 });
@@ -492,6 +516,8 @@ async fn resolve_paper_trades(
             }
         };
         let Some(obs) = observed else { continue };
+        // Brackets are in the market's native unit; the banked extreme is °C.
+        let obs = wm.unit.celsius_to_native(obs);
         let buckets: Vec<Bucket> = wm.brackets.iter().map(|b| b.bucket.clone()).collect();
         let winner = bucket_index_of(obs, &buckets)
             .and_then(|i| wm.brackets.get(i))

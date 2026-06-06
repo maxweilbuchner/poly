@@ -6,6 +6,67 @@ use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
+use crate::observer::state::Bucket;
+
+/// The unit a market's brackets are expressed in. METAR readings are always
+/// °C, so the classifier converts the observed extreme into this unit before
+/// comparing it against the ladder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TempUnit {
+    Celsius,
+    Fahrenheit,
+}
+
+impl TempUnit {
+    pub fn symbol(&self) -> &'static str {
+        match self {
+            TempUnit::Celsius => "°C",
+            TempUnit::Fahrenheit => "°F",
+        }
+    }
+
+    /// Convert an integer °C reading into this unit (rounded to the nearest
+    /// degree). °F has finer resolution than °C, so this never collides
+    /// adjacent °F brackets.
+    pub fn celsius_to_native(&self, c: i32) -> i32 {
+        match self {
+            TempUnit::Celsius => c,
+            TempUnit::Fahrenheit => (c as f64 * 9.0 / 5.0 + 32.0).round() as i32,
+        }
+    }
+
+    /// Convert a °C float (e.g. a forecast anchor) into this unit.
+    pub fn celsius_f_to_native(&self, c: f64) -> f64 {
+        match self {
+            TempUnit::Celsius => c,
+            TempUnit::Fahrenheit => c * 9.0 / 5.0 + 32.0,
+        }
+    }
+
+    /// Scale a °C safety margin into this unit. We `ceil` so a °F market is
+    /// held to at least the same physical margin as its °C config value.
+    pub fn margin_from_celsius(&self, m: i32) -> i32 {
+        match self {
+            TempUnit::Celsius => m,
+            TempUnit::Fahrenheit => (m as f64 * 9.0 / 5.0).ceil() as i32,
+        }
+    }
+}
+
+/// Render a bucket's label in the given unit. Mirrors `Bucket::label` (which is
+/// °C-only) but honours °F markets.
+pub fn bracket_label(bucket: &Bucket, unit: TempUnit) -> String {
+    let s = unit.symbol();
+    match (bucket.lower, bucket.upper) {
+        (None, Some(u)) => format!("≤{}{}", u, s),
+        (Some(l), None) => format!("≥{}{}", l, s),
+        (Some(l), Some(u)) if l == u => format!("{}{}", l, s),
+        (Some(l), Some(u)) => format!("{}–{}{}", l, u, s),
+        (None, None) => "any".to_string(),
+    }
+}
+
 /// Which daily extreme a market resolves against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,5 +224,32 @@ mod tests {
     fn metric_tags() {
         assert_eq!(TempMetric::Highest.short(), "H");
         assert_eq!(TempMetric::Lowest.short(), "L");
+    }
+
+    #[test]
+    fn temp_unit_conversions() {
+        assert_eq!(TempUnit::Celsius.celsius_to_native(24), 24);
+        assert_eq!(TempUnit::Fahrenheit.celsius_to_native(24), 75); // 75.2 → 75
+        assert_eq!(TempUnit::Fahrenheit.celsius_to_native(25), 77); // 77.0
+                                                                    // Adjacent °C map to distinct °F (no collision).
+        assert_ne!(
+            TempUnit::Fahrenheit.celsius_to_native(24),
+            TempUnit::Fahrenheit.celsius_to_native(25)
+        );
+        assert_eq!(TempUnit::Celsius.margin_from_celsius(1), 1);
+        assert_eq!(TempUnit::Fahrenheit.margin_from_celsius(1), 2); // ceil(1.8)
+        assert_eq!(TempUnit::Fahrenheit.symbol(), "°F");
+    }
+
+    #[test]
+    fn fahrenheit_bracket_label() {
+        let b = Bucket {
+            yes_token_id: "y".into(),
+            no_token_id: None,
+            lower: Some(76),
+            upper: None,
+        };
+        assert_eq!(bracket_label(&b, TempUnit::Fahrenheit), "≥76°F");
+        assert_eq!(bracket_label(&b, TempUnit::Celsius), "≥76°C");
     }
 }

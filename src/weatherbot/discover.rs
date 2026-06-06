@@ -17,7 +17,7 @@ use chrono_tz::Tz;
 use crate::observer::state::Bucket;
 use crate::types::{Market, MarketStatus};
 use crate::weather::{lookup_airport, resolution_date, weather_location};
-use crate::weatherbot::state::TempMetric;
+use crate::weatherbot::state::{TempMetric, TempUnit};
 
 /// One bracket within a discovered ladder, carrying the real market id.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,13 +36,16 @@ pub struct WeatherBotMarket {
     pub icao: String,
     pub date: NaiveDate,
     pub metric: TempMetric,
+    /// Unit the brackets are expressed in (°C for most cities, °F for US ones).
+    pub unit: TempUnit,
     pub tz: Tz,
     /// Ordered ascending; first is open-low, last is open-high.
     pub brackets: Vec<WeatherBracket>,
 }
 
 struct RawBracket {
-    temp_c: i32,
+    /// Bracket temperature in the market's native unit.
+    temp: i32,
     yes_token: String,
     no_token: Option<String>,
     condition_id: String,
@@ -54,6 +57,7 @@ struct RawGroup {
     icao: String,
     date: NaiveDate,
     metric: TempMetric,
+    unit: TempUnit,
     brackets: Vec<RawBracket>,
 }
 
@@ -66,9 +70,13 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
         if m.status != MarketStatus::Active {
             continue;
         }
-        if !m.question.contains("°C") {
+        let unit = if m.question.contains("°C") {
+            TempUnit::Celsius
+        } else if m.question.contains("°F") {
+            TempUnit::Fahrenheit
+        } else {
             continue;
-        }
+        };
         let q = m.question.to_lowercase();
         let metric = if q.contains("highest temperature") {
             TempMetric::Highest
@@ -86,7 +94,7 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
         let Some(date) = resolution_date(m) else {
             continue;
         };
-        let Some(temp_c) = parse_temp_c(&m.question) else {
+        let Some(temp) = parse_temp(&m.question, unit) else {
             continue;
         };
 
@@ -108,10 +116,16 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
             icao: loc.icao.clone(),
             date,
             metric,
+            unit,
             brackets: Vec::new(),
         });
+        // A city reports one unit; ignore a stray mismatched bracket rather
+        // than mixing °C and °F temps in the same ladder.
+        if entry.unit != unit {
+            continue;
+        }
         entry.brackets.push(RawBracket {
-            temp_c,
+            temp,
             yes_token,
             no_token: no,
             condition_id: m.condition_id.clone(),
@@ -131,8 +145,8 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
         };
 
         let mut sorted = g.brackets;
-        sorted.sort_by_key(|b| b.temp_c);
-        sorted.dedup_by_key(|b| b.temp_c);
+        sorted.sort_by_key(|b| b.temp);
+        sorted.dedup_by_key(|b| b.temp);
         let n = sorted.len();
         if n == 0 {
             continue;
@@ -144,8 +158,8 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
                 bucket: Bucket {
                     yes_token_id: rb.yes_token,
                     no_token_id: rb.no_token,
-                    lower: if i == 0 { None } else { Some(rb.temp_c) },
-                    upper: if i + 1 == n { None } else { Some(rb.temp_c) },
+                    lower: if i == 0 { None } else { Some(rb.temp) },
+                    upper: if i + 1 == n { None } else { Some(rb.temp) },
                 },
                 condition_id: rb.condition_id,
                 neg_risk: rb.neg_risk,
@@ -159,6 +173,7 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
             icao: g.icao,
             date: g.date,
             metric: g.metric,
+            unit: g.unit,
             tz,
             brackets,
         });
@@ -166,11 +181,11 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
     out
 }
 
-/// Pull the integer °C value out of the question (e.g. "be 24°C on May 29",
-/// "be 23°C or below", "be 29°C or higher"). Copied from the observer's
-/// private helper so this module stays standalone (and can grow a °F sibling).
-fn parse_temp_c(question: &str) -> Option<i32> {
-    let cut = question.find("°C")?;
+/// Pull the integer temperature out of the question in the market's native unit
+/// (e.g. "be 24°C on May 29", "be 76°F or higher", "be 23°C or below"). The
+/// returned value is in `unit` — no conversion is applied here.
+fn parse_temp(question: &str, unit: TempUnit) -> Option<i32> {
+    let cut = question.find(unit.symbol())?;
     let head = &question[..cut];
     let token: String = head
         .chars()
@@ -218,11 +233,17 @@ mod tests {
     }
 
     #[test]
-    fn parse_temp_c_extracts_integer() {
-        assert_eq!(parse_temp_c("be 24°C on May 29"), Some(24));
-        assert_eq!(parse_temp_c("be 23°C or below"), Some(23));
-        assert_eq!(parse_temp_c("be 29°C or higher"), Some(29));
-        assert_eq!(parse_temp_c("no temp here"), None);
+    fn parse_temp_extracts_integer() {
+        let c = TempUnit::Celsius;
+        assert_eq!(parse_temp("be 24°C on May 29", c), Some(24));
+        assert_eq!(parse_temp("be 23°C or below", c), Some(23));
+        assert_eq!(parse_temp("be 29°C or higher", c), Some(29));
+        assert_eq!(parse_temp("no temp here", c), None);
+        let f = TempUnit::Fahrenheit;
+        assert_eq!(parse_temp("be 76°F on June 6", f), Some(76));
+        assert_eq!(parse_temp("be 90°F or higher", f), Some(90));
+        // Wrong unit symbol → no match.
+        assert_eq!(parse_temp("be 24°C on May 29", f), None);
     }
 
     #[test]
@@ -287,6 +308,42 @@ mod tests {
         assert_eq!(low.city, "Tokyo");
         assert_eq!(low.brackets.len(), 2);
         assert!(low.group_key.ends_with("-L"));
+    }
+
+    #[test]
+    fn discovers_fahrenheit_ladder() {
+        let ny = "https://www.wunderground.com/history/daily/us/ny/new-york-city/KLGA";
+        let markets = vec![
+            mkt(
+                "Will the lowest temperature in New York City be 75°F or below on May 29?",
+                "lowest-temperature-in-nyc-on-may-29-2026-75f",
+                ny,
+                "0xf75",
+                "yf75",
+                "nf75",
+            ),
+            mkt(
+                "Will the lowest temperature in New York City be 76°F on May 29?",
+                "lowest-temperature-in-nyc-on-may-29-2026-76f",
+                ny,
+                "0xf76",
+                "yf76",
+                "nf76",
+            ),
+        ];
+        let got = discover_open_temp_markets(&markets);
+        assert_eq!(got.len(), 1);
+        let g = &got[0];
+        assert_eq!(g.unit, TempUnit::Fahrenheit);
+        assert_eq!(g.metric, TempMetric::Lowest);
+        assert_eq!(g.brackets.len(), 2);
+        assert_eq!(g.brackets[0].bucket.upper, Some(75));
+        assert_eq!(g.brackets[1].bucket.lower, Some(76));
+        // Native-unit label renders °F, not °C.
+        assert_eq!(
+            crate::weatherbot::state::bracket_label(&g.brackets[1].bucket, g.unit),
+            "≥76°F"
+        );
     }
 
     #[test]

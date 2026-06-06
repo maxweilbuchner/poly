@@ -1,6 +1,6 @@
 //! WeatherBot tab — the *entry* side of the weather edge.
 //!
-//! Auto-discovers every open high/low °C temperature ladder, shows where a
+//! Auto-discovers every open high/low °C and °F temperature ladder, shows where a
 //! city's daily extreme has locked the winning bracket, and flags (or, when
 //! armed + `mode=auto`, auto-buys) the near-riskless favorite while it still
 //! trades below $1.00. Pressing `Enter` on a flagged row opens the pre-filled

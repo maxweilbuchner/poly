@@ -63,7 +63,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
 | Observer | `5` | METAR-driven stop-loss monitor for held weather markets (read-only) |
 | Viewer | `6` | Browse any wallet's portfolio by address |
-| WeatherBot | `7` | METAR-driven entry bot: auto-discovers open °C temperature markets and flags/buys the locked favorite |
+| WeatherBot | `7` | METAR-driven entry bot: auto-discovers open °C/°F temperature markets and flags/buys the locked favorite |
 
 ### Key Bindings
 
