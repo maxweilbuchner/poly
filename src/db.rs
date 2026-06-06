@@ -728,13 +728,14 @@ pub fn insert_net_worth(
     Ok(())
 }
 
-/// Load recent net worth history as `(epoch_secs, net_worth)` in chronological order.
-/// Returns up to 1000 rows (~7 days at 10-minute intervals).
+/// Load net worth history as `(epoch_secs, net_worth)` in chronological order.
+/// Returns the last 365 days (capped at 50k rows to bound rendering).
 pub fn query_net_worth_history(conn: &Connection) -> rusqlite::Result<Vec<(f64, f64)>> {
     let mut stmt = conn.prepare(
         "SELECT logged_at, net_worth FROM net_worth_log
          WHERE net_worth > 1.0
-         ORDER BY logged_at DESC LIMIT 1000",
+           AND logged_at >= datetime('now', '-365 days')
+         ORDER BY logged_at DESC LIMIT 50000",
     )?;
     let mut rows: Vec<(f64, f64)> = stmt
         .query_map([], |r| {
