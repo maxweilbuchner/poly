@@ -467,9 +467,25 @@ fn unresolved_closed_finds_candidates() {
     s.status = "Closed".to_string();
     db::insert_snapshots(&mut conn, &[s]).unwrap();
 
-    let candidates = db::query_unresolved_closed(&conn).unwrap();
+    let candidates = db::query_unresolved_closed(&conn, "2026-06-06T00:00:00Z").unwrap();
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].0, "0xclosed");
+}
+
+#[test]
+fn unresolved_closed_finds_past_dated_active() {
+    let (mut conn, _) = temp_db();
+
+    // Active market (never flips to Closed in our snapshots) whose end_date has
+    // already passed — e.g. a resolved daily weather market. Must be a candidate.
+    let mut s = snap("2025-01-01T00:00:00Z", "0xweather", "Yes", 0.88);
+    s.status = "Active".to_string();
+    s.end_date = "2026-05-12T16:00:00Z".to_string();
+    db::insert_snapshots(&mut conn, &[s]).unwrap();
+
+    let candidates = db::query_unresolved_closed(&conn, "2026-06-06T00:00:00Z").unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0, "0xweather");
 }
 
 #[test]
@@ -482,7 +498,7 @@ fn unresolved_closed_excludes_resolved() {
     db::insert_snapshots(&mut conn, &[s]).unwrap();
     db::insert_resolutions(&mut conn, &[resolution("0xresolved", "Yes")]).unwrap();
 
-    let candidates = db::query_unresolved_closed(&conn).unwrap();
+    let candidates = db::query_unresolved_closed(&conn, "2026-06-06T00:00:00Z").unwrap();
     assert!(candidates.is_empty());
 }
 
@@ -490,11 +506,12 @@ fn unresolved_closed_excludes_resolved() {
 fn unresolved_closed_excludes_active() {
     let (mut conn, _) = temp_db();
 
-    // Active market (not closed) without a resolution
+    // Active market (not closed) with a future end_date (2030) — not yet
+    // resolvable, must be excluded.
     let s = snap("2025-01-01T00:00:00Z", "0xactive", "Yes", 0.60);
     db::insert_snapshots(&mut conn, &[s]).unwrap();
 
-    let candidates = db::query_unresolved_closed(&conn).unwrap();
+    let candidates = db::query_unresolved_closed(&conn, "2026-06-06T00:00:00Z").unwrap();
     assert!(candidates.is_empty());
 }
 

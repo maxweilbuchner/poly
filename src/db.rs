@@ -674,11 +674,19 @@ pub fn query_edge_vs_volume(conn: &Connection) -> rusqlite::Result<Vec<(String, 
     Ok(result)
 }
 
-/// Markets whose most-recent snapshot has `status = 'Closed'` but have no
-/// resolution recorded yet.  Used by the cross-reference pass.
+/// Markets that should be probed for a resolution but have none recorded yet:
+/// either their most-recent snapshot is `status = 'Closed'`, **or** their
+/// `end_date` is already in the past (`now`).  The latter is essential for fast
+/// daily markets (e.g. weather) that are only ever snapshotted while `Active` —
+/// they vanish from the active feed the moment they resolve, so they never flip
+/// to `Closed` in our snapshots and would otherwise never be looked up.
 ///
+/// `now` is an RFC3339 timestamp; markets ending on/after it are excluded.
 /// Returns `(condition_id, question, slug, end_date)`.
-pub fn query_unresolved_closed(conn: &Connection) -> rusqlite::Result<Vec<UnresolvedRow>> {
+pub fn query_unresolved_closed(
+    conn: &Connection,
+    now: &str,
+) -> rusqlite::Result<Vec<UnresolvedRow>> {
     let sql = "
         SELECT s.condition_id,
                COALESCE(m.question, '') AS question,
@@ -691,13 +699,16 @@ pub fn query_unresolved_closed(conn: &Connection) -> rusqlite::Result<Vec<Unreso
             FROM snapshots s2
             WHERE s2.condition_id = s.condition_id
         )
-        AND LOWER(s.status) = 'closed'
+        AND (
+            LOWER(s.status) = 'closed'
+            OR NULLIF(COALESCE(m.end_date, ''), '') < ?1
+        )
         AND s.condition_id NOT IN (SELECT condition_id FROM resolutions)
         GROUP BY s.condition_id
     ";
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map([now], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,

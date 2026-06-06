@@ -963,9 +963,10 @@ pub fn spawn_snapshot_markets(
         // Query the DB for Closed markets that still lack a resolution — these
         // fell outside the 10 000-entry API window above.
         let db_p = db_path.clone();
+        let now_rfc3339 = chrono::Utc::now().to_rfc3339();
         let mut candidates = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<_>> {
             let conn = crate::db::open(&db_p)?;
-            crate::db::query_unresolved_closed(&conn)
+            crate::db::query_unresolved_closed(&conn, &now_rfc3339)
         })
         .await
         .unwrap_or(Ok(vec![]))

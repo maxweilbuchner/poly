@@ -609,15 +609,22 @@ impl PolyClient {
         Ok(markets)
     }
 
-    /// Fetch one page of closed markets ordered by end date descending, keeping
-    /// only those that carry an explicit `resolution` value (confirmed by Polymarket).
+    /// Fetch one page of closed markets ordered by actual resolution time
+    /// (`closedTime`) descending, keeping only those that carry an explicit
+    /// `resolution` value (confirmed by Polymarket).
+    ///
+    /// Ordering by `closedTime` (when the market actually resolved) rather than
+    /// `endDate` is deliberate: many closed markets carry placeholder *future*
+    /// end dates (e.g. "FDV one day after launch" → 2028-01-01), so an
+    /// `endDate`-descending sort buries genuinely-recent resolutions — notably
+    /// daily weather markets — far beyond Gamma's ~10k offset cap.
     pub async fn get_resolved_markets_page(
         &self,
         offset: usize,
         limit: usize,
     ) -> Result<Vec<MarketResolution>> {
         let url = format!(
-            "{}/markets?closed=true&order=endDate&ascending=false&limit={}&offset={}",
+            "{}/markets?closed=true&order=closedTime&ascending=false&limit={}&offset={}",
             self.gamma_url, limit, offset
         );
         let resp = self
