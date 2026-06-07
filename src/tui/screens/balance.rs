@@ -9,6 +9,17 @@ use ratatui::{
 
 use crate::tui::{is_auth_error, theme, App};
 
+/// Round to cents and collapse IEEE negative zero, so a tiny negative dust sum
+/// (or an empty-positions `-0.0`) never renders as "$-0.00".
+fn cents(v: f64) -> f64 {
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::vertical([Constraint::Length(4), Constraint::Min(0)]).split(area);
 
@@ -81,8 +92,9 @@ fn render_summary_panel(f: &mut Frame, area: Rect, app: &App) {
 
     let positions_value: f64 = app.positions.iter().map(|p| p.size * p.current_price).sum();
     let total_shares: f64 = app.positions.iter().map(|p| p.size).sum();
-    let net_worth = bal + positions_value;
-    let max_payout = bal + total_shares;
+    let net_worth = cents(bal + positions_value);
+    let max_payout = cents(bal + total_shares);
+    let positions_value = cents(positions_value);
 
     let pos_count = app.positions.len();
 
@@ -371,4 +383,20 @@ fn make_gridline_values(y_lo: f64, y_hi: f64, n: usize) -> Vec<f64> {
     }
     let step = (y_hi - y_lo) / (n - 1) as f64;
     (0..n).map(|i| y_lo + step * i as f64).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cents;
+
+    #[test]
+    fn cents_collapses_negative_zero_and_dust() {
+        // Negative zero (empty positions sum) → "$0.00", not "$-0.00".
+        assert_eq!(format!("{:.2}", cents(-0.0)), "0.00");
+        // Sub-cent negative dust rounds to zero without a sign.
+        assert_eq!(format!("{:.2}", cents(-0.0001)), "0.00");
+        // Genuine values are preserved.
+        assert_eq!(format!("{:.2}", cents(-0.01)), "-0.01");
+        assert_eq!(format!("{:.2}", cents(75.18)), "75.18");
+    }
 }
