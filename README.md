@@ -109,16 +109,16 @@ Running `poly` with no subcommand opens the interactive dashboard.
 
 **Observer**
 - `↑↓` navigate the monitored-market list
-- `o` arm/disarm the stop-loss executor (kill switch)
+- `o` arm/disarm — the single live/paper switch. Armed places real exit sells; disarmed paper-logs would-be exits. Starts DISARMED every launch
 
 **WeatherBot**
 - `↑↓` navigate the watched-market list, `Enter` buy the flagged bracket
-- `o` arm/disarm the auto-buy executor (kill switch); starts DISARMED + dry-run every launch
+- `o` arm/disarm — the single live/paper switch. Armed places real auto-buys; disarmed paper-trades only. Starts DISARMED every launch
 - A leading `●` marks markets with a new METAR reading since you last viewed the tab
 
 **Mirror**
 - `↑↓` / `jk` navigate the watched-bracket list, `Enter` copy a flagged buy into the pre-filled order form
-- `o` arm/disarm the copy executor (kill switch); starts DISARMED + dry-run every launch, and a real order also needs `mode=auto` in `mirror.toml`
+- `o` arm/disarm — the single live/paper switch. Armed places real copy orders; disarmed paper-trades only. Starts DISARMED every launch
 - Follows the leader's *net* position over a rolling window (so a fast buy-then-dump nets ≈0 and never fires), with slippage, book-depth, METAR strict-denial, and a win-rate circuit breaker as further guards
 - A leading `●` marks brackets with a new leader fill since you last viewed the tab
 

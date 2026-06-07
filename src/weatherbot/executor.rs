@@ -3,10 +3,10 @@
 //! a losing position); this one buys into a locked-favorite bracket.
 //!
 //! Every in-band signal produces a `WouldOrder` audit record **and** a shadow
-//! `PaperTrade`, regardless of arm state or mode — so a dry-run/disarmed bot
-//! still builds a measurable track record of the lock heuristic. A *real* buy
-//! is placed only when the tab is **armed** (`disarmed == false`) **and** the
-//! config mode is `Auto`; everything else is paper-only. All safety rails
+//! `PaperTrade`, regardless of arm state — so a disarmed bot still builds a
+//! measurable track record of the lock heuristic. A *real* buy is placed only
+//! when the tab is **armed** (`disarmed == false`); disarmed is paper-only.
+//! Arm/disarm is the single live/paper switch. All safety rails
 //! (idempotency, staleness, price band, USD cap, CLOB minimums, circuit
 //! breaker, kill switch) live here so buy safety is auditable in one place.
 
@@ -20,7 +20,7 @@ use crate::client::PolyClient;
 use crate::error::AppError;
 use crate::types::{OrderStatus, OrderType, PlaceOrderParams, Side};
 use crate::weatherbot::audit::{record, AuditKind, AuditLog};
-use crate::weatherbot::config::{EntryExecutionConfig, WeatherBotMode};
+use crate::weatherbot::config::EntryExecutionConfig;
 use crate::weatherbot::persist::{save_entry_states, save_paper_ledger, PaperOutcome, PaperTrade};
 use crate::weatherbot::state::{EntrySignal, EntryState};
 
@@ -152,12 +152,11 @@ pub fn spawn_entry_executor(
             )
             .await;
 
-            // ── Arm + mode gate ──────────────────────────────────────────
-            // Real money requires both the kill switch off AND Auto mode.
-            // Disarmed or DryRun → paper-only; stay `Triggered` so arming
-            // later still lets this bracket buy.
-            let armed = !disarmed.load(std::sync::atomic::Ordering::Relaxed);
-            if !armed || cfg.mode != WeatherBotMode::Auto {
+            // ── Arm gate (the single live/paper switch) ──────────────────
+            // Disarmed → paper-only: the shadow trade above already records
+            // what we would have bought. Stay `Triggered` so arming later
+            // still lets this bracket buy.
+            if disarmed.load(std::sync::atomic::Ordering::Relaxed) {
                 continue;
             }
 

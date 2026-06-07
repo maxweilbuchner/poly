@@ -12,8 +12,9 @@
 //! executor helpers rather than pub-widening them, since the two executors
 //! (sell vs. buy) will diverge.
 //!
-//! On every launch the bot starts **disarmed + dry-run** — money is never
-//! spent until the user consciously arms the tab. An always-on paper ledger
+//! On every launch the bot starts **disarmed** — arm/disarm is the single
+//! live/paper switch, so money is never spent until the user consciously arms
+//! the tab. A disarmed bot still paper-trades. An always-on paper ledger
 //! records would-be fills and resolves them to a running PnL/win-rate so the
 //! lock heuristic builds a measurable track record before going live.
 
@@ -26,7 +27,7 @@ pub mod runtime;
 pub mod signal;
 pub mod state;
 
-pub use config::{EntryExecutionConfig, WeatherBotConfig, WeatherBotMode};
+pub use config::{EntryExecutionConfig, WeatherBotConfig};
 pub use discover::{discover_open_temp_markets, WeatherBotMarket, WeatherBracket};
 pub use executor::{spawn_entry_executor, EntryEvent, EntryStateMap, PaperLedger};
 pub use persist::{

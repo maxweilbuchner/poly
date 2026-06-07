@@ -613,7 +613,10 @@ impl App {
             viewer_recent_selected: None,
 
             observer_snapshot: None,
-            observer_disarmed: false,
+            // Arm/disarm is the single live/paper gate: armed places real exit
+            // sells, disarmed only paper-logs them. Start disarmed so going live
+            // is always an explicit opt-in (matches weatherbot + mirror).
+            observer_disarmed: true,
             observer_disarmed_flag: None,
             observer_selected: 0,
             observer_scroll: 0,

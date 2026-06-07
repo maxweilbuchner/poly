@@ -1162,17 +1162,18 @@ fn handle_observer_key(
         KeyCode::Char('?') => {
             app.screen_stack.push(Screen::Help);
         }
-        // `o` global kill-switch — disarms the executor without taking down
-        // the read-only observer (spec §9).
+        // `o` — the single live/paper switch. Armed places real exit sells;
+        // disarmed paper-logs would-be exits without taking down the read-only
+        // observer (spec §9).
         KeyCode::Char('o') => {
             app.observer_disarmed = !app.observer_disarmed;
             if let Some(flag) = &app.observer_disarmed_flag {
                 flag.store(app.observer_disarmed, std::sync::atomic::Ordering::Relaxed);
             }
             let msg = if app.observer_disarmed {
-                "observer DISARMED — auto-exit suspended"
+                "observer DISARMED — paper only, no real sells"
             } else {
-                "observer armed"
+                "observer ARMED — LIVE auto-exit sells will fire"
             };
             app.set_flash(msg);
         }
@@ -1224,9 +1225,9 @@ fn handle_weatherbot_key(
         KeyCode::Char('?') => {
             app.screen_stack.push(Screen::Help);
         }
-        // `o` global kill-switch — flips disarmed/armed and pushes the new
-        // value to the executor's shared flag. The bot also needs `mode = auto`
-        // in weatherbot.toml before a real buy ever fires.
+        // `o` — the single live/paper switch. Armed places real buys;
+        // disarmed paper-trades only. Pushes the new value to the executor's
+        // shared flag.
         KeyCode::Char('o') => {
             app.weatherbot_disarmed = !app.weatherbot_disarmed;
             if let Some(flag) = &app.weatherbot_disarmed_flag {
@@ -1236,9 +1237,9 @@ fn handle_weatherbot_key(
                 );
             }
             let msg = if app.weatherbot_disarmed {
-                "weather bot DISARMED — auto-buy suspended"
+                "weather bot DISARMED — paper only, no real buys"
             } else {
-                "weather bot armed — auto-buys fire only if mode=auto"
+                "weather bot ARMED — LIVE auto-buys will fire"
             };
             app.set_flash(msg);
         }
@@ -1327,18 +1328,18 @@ fn handle_mirror_key(
         KeyCode::Char('?') => {
             app.screen_stack.push(Screen::Help);
         }
-        // `o` global kill-switch — flips disarmed/armed and pushes the new value
-        // to the executor's shared flag. The bot also needs `mode = auto` in
-        // mirror.toml before a real copy order ever fires.
+        // `o` — the single live/paper switch. Armed places real copy orders;
+        // disarmed paper-trades only. Pushes the new value to the executor's
+        // shared flag.
         KeyCode::Char('o') => {
             app.mirror_disarmed = !app.mirror_disarmed;
             if let Some(flag) = &app.mirror_disarmed_flag {
                 flag.store(app.mirror_disarmed, std::sync::atomic::Ordering::Relaxed);
             }
             let msg = if app.mirror_disarmed {
-                "mirror DISARMED — copy-trading suspended"
+                "mirror DISARMED — paper only, no real orders"
             } else {
-                "mirror armed — copy orders fire only if mode=auto"
+                "mirror ARMED — LIVE copy orders will fire"
             };
             app.set_flash(msg);
         }

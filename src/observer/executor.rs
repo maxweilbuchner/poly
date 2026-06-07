@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, Mutex};
 use crate::client::PolyClient;
 use crate::error::AppError;
 use crate::observer::audit::{AuditKind, AuditLog, AuditRecord};
-use crate::observer::config::{ExecutionConfig, ExecutionMode};
+use crate::observer::config::ExecutionConfig;
 use crate::observer::persist::save_exit_states;
 use crate::observer::state::{ExitState, PositionSide};
 use crate::types::{OrderStatus, OrderType, PlaceOrderParams, Side};
@@ -89,11 +89,9 @@ pub fn spawn_executor(
                 },
             };
 
-            // ── Kill switch ──────────────────────────────────────────────
-            if disarmed.load(std::sync::atomic::Ordering::Relaxed) {
-                write_skip(&audit, &event, "kill switch engaged");
-                continue;
-            }
+            // Note: the disarm gate is applied *after* the would-be order is
+            // priced and logged (below), so a disarmed bot still paper-records
+            // exactly what it would have sold.
 
             // ── Circuit breaker ──────────────────────────────────────────
             if remaining_autosells == 0 {
@@ -205,7 +203,7 @@ pub fn spawn_executor(
             }
 
             // Always log the would-be order so the §13.2 shadow-run gate has
-            // priced-and-sized intent to verify, even in dry_run.
+            // priced-and-sized intent to verify, even when disarmed.
             let would_order_record = build_order_record(
                 AuditKind::WouldOrder,
                 &event,
@@ -217,30 +215,17 @@ pub fn spawn_executor(
             );
             audit.append(&would_order_record);
 
-            // ── Dry-run gate ─────────────────────────────────────────────
-            if matches!(cfg.mode, ExecutionMode::DryRun) {
-                // No CLOB call. Stay in `Triggered` so a re-trigger remains
-                // idempotent for this session, but don't mark `Exited` —
-                // dry_run is a measurement mode, not a real exit.
+            // ── Arm gate (the single live/paper switch) ──────────────────
+            // Disarmed → paper only: the WouldOrder above already records what
+            // we would have sold. Stay in `Triggered` so a re-trigger remains
+            // idempotent for this session, but never touch the CLOB.
+            if disarmed.load(std::sync::atomic::Ordering::Relaxed) {
                 tracing::info!(
                     cid = %event.condition_id,
                     icao = %event.icao,
-                    "dry_run: HardKill would place IOC sell at {:.4} x {:.2}",
+                    "disarmed: HardKill would place IOC sell at {:.4} x {:.2}",
                     limit_price,
                     real_size
-                );
-                continue;
-            }
-
-            // ── ArmAndConfirm gate ───────────────────────────────────────
-            // PR 3.x will surface a TUI prompt that flips the `disarmed`
-            // bit through to a per-event approval. For now we treat
-            // ArmAndConfirm exactly like DryRun + a flash hint so a config
-            // typo can't move money.
-            if matches!(cfg.mode, ExecutionMode::ArmAndConfirm) {
-                tracing::info!(
-                    cid = %event.condition_id,
-                    "arm_and_confirm: HardKill armed; TUI confirm not yet wired (treating as dry_run)"
                 );
                 continue;
             }

@@ -14,18 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::observer::state::Bucket;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionMode {
-    /// Log classifications and would-be orders, never call the CLOB.
-    #[default]
-    DryRun,
-    /// HARD KILL raises a confirm prompt in the TUI before submitting.
-    ArmAndConfirm,
-    /// HARD KILL fires without a prompt (subject to all other guards).
-    Auto,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketConfig {
     pub condition_id: String,
@@ -40,8 +28,6 @@ pub struct MarketConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionConfig {
-    #[serde(default)]
-    pub mode: ExecutionMode,
     /// Don't cross worse than this many basis points from best bid.
     #[serde(default = "default_slippage_bps")]
     pub max_slippage_bps: u32,
@@ -62,7 +48,6 @@ pub struct ExecutionConfig {
 impl Default for ExecutionConfig {
     fn default() -> Self {
         Self {
-            mode: ExecutionMode::DryRun,
             max_slippage_bps: default_slippage_bps(),
             floor_price: default_floor_price(),
             max_autosells_per_session: default_max_autosells(),
@@ -204,7 +189,7 @@ mode = "arm_and_confirm"
         assert_eq!(cfg.markets.len(), 1);
         assert_eq!(cfg.markets[0].icao, "ZSPD");
         assert_eq!(cfg.markets[0].buckets.len(), 7);
-        assert_eq!(cfg.execution.mode, ExecutionMode::ArmAndConfirm);
+        // A stale `mode` key in an old config is harmlessly ignored.
     }
 
     #[test]
@@ -225,7 +210,6 @@ buckets = [
 "#,
         )
         .unwrap();
-        assert_eq!(cfg.execution.mode, ExecutionMode::DryRun);
         assert_eq!(cfg.execution.max_slippage_bps, 800);
         assert!((cfg.execution.floor_price - 0.02).abs() < 1e-9);
     }

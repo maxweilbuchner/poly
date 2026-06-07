@@ -2,7 +2,7 @@
 //!
 //! Auto-discovers every open high/low °C and °F temperature ladder, shows where a
 //! city's daily extreme has locked the winning bracket, and flags (or, when
-//! armed + `mode=auto`, auto-buys) the near-riskless favorite while it still
+//! armed, auto-buys) the near-riskless favorite while it still
 //! trades below $1.00. Pressing `Enter` on a flagged row opens the pre-filled
 //! buy screen for manual submission.
 //!
@@ -143,7 +143,7 @@ fn render_disabled(f: &mut Frame, area: Rect) {
         Line::from(vec![
             Span::raw("  "),
             Span::styled(
-                "markets finish loading. Starts DISARMED + dry-run every launch.",
+                "markets finish loading. Starts DISARMED (paper) every launch; press o to go live.",
                 Style::default().fg(theme::VERY_DIM),
             ),
         ]),

@@ -1,7 +1,7 @@
 //! Mirror tab — the copy-trade view.
 //!
 //! Follows one leader wallet's fills in a single city's temperature ladders,
-//! nets them over a rolling window, and (when armed + `mode=auto`) replays the
+//! nets them over a rolling window, and (when armed) replays the
 //! leader's net entries/exits onto our own tiny account. Each row is a bracket
 //! the leader has touched or we hold: the leader's signed net shares in-window,
 //! his most-recent fill price, the realized daily extreme, our lifecycle state,
@@ -129,7 +129,7 @@ fn render_disabled(f: &mut Frame, area: Rect) {
         Line::from(vec![
             Span::raw("  "),
             Span::styled(
-                "markets finish loading. Starts DISARMED + dry-run every launch.",
+                "markets finish loading. Starts DISARMED (paper) every launch; press o to go live.",
                 Style::default().fg(theme::VERY_DIM),
             ),
         ]),

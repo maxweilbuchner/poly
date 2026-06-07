@@ -5,10 +5,11 @@
 //! an IOC taker).
 //!
 //! Every in-band buy produces a `WouldOrder` audit record **and** a shadow
-//! `PaperTrade`, regardless of arm state or mode — so a dry-run/disarmed bot
-//! still builds a measurable track record of the copy strategy against this
-//! leader. A *real* order is placed only when the tab is **armed**
-//! (`disarmed == false`) **and** the config mode is `Auto`. All safety rails
+//! `PaperTrade`, regardless of arm state — so a disarmed bot still builds a
+//! measurable track record of the copy strategy against this leader. A *real*
+//! order is placed only when the tab is **armed** (`disarmed == false`);
+//! disarmed is paper-only. Arm/disarm is the single live/paper switch.
+//! All safety rails
 //! (idempotency, staleness, price band, slippage, book depth, deployed cap,
 //! win-rate breaker, CLOB minimums, kill switch) live here so trade safety is
 //! auditable in one place.
@@ -22,7 +23,7 @@ use tokio::sync::{mpsc, Mutex};
 use crate::client::PolyClient;
 use crate::error::AppError;
 use crate::mirror::audit::{record, AuditKind, AuditLog};
-use crate::mirror::config::{MirrorExecutionConfig, MirrorMode};
+use crate::mirror::config::MirrorExecutionConfig;
 use crate::mirror::persist::{
     paper_tally, save_entry_states, save_paper_ledger, PaperOutcome, PaperTrade,
 };
@@ -99,16 +100,7 @@ pub fn spawn_mirror_executor(
                     .await;
                 }
                 MirrorSignal::Sell { .. } => {
-                    handle_sell(
-                        &client,
-                        &audit,
-                        &cfg,
-                        &our_address,
-                        &states,
-                        &disarmed,
-                        &event,
-                    )
-                    .await;
+                    handle_sell(&client, &audit, &our_address, &states, &disarmed, &event).await;
                 }
             }
         }
@@ -221,9 +213,10 @@ async fn handle_buy(
     )
     .await;
 
-    // ── Arm + mode gate ──────────────────────────────────────────────────
-    let armed = !disarmed.load(std::sync::atomic::Ordering::Relaxed);
-    if !armed || cfg.mode != MirrorMode::Auto {
+    // ── Arm gate (the single live/paper switch) ──────────────────────────
+    // Disarmed → paper-only: the shadow trade above already records what we
+    // would have copied; only an armed bot places a real order.
+    if disarmed.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
 
@@ -384,7 +377,6 @@ async fn handle_buy(
 async fn handle_sell(
     client: &Arc<PolyClient>,
     audit: &AuditLog,
-    cfg: &MirrorExecutionConfig,
     our_address: &str,
     states: &MirrorStateMap,
     disarmed: &Arc<std::sync::atomic::AtomicBool>,
@@ -420,9 +412,8 @@ async fn handle_sell(
         }
     }
 
-    // ── Arm + mode gate (sells move money too) ───────────────────────────
-    let armed = !disarmed.load(std::sync::atomic::Ordering::Relaxed);
-    if !armed || cfg.mode != MirrorMode::Auto {
+    // ── Arm gate (sells move money too; disarmed never holds real) ───────
+    if disarmed.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
 

@@ -8,28 +8,16 @@
 //! stake, deployed cap, win-rate breaker). Mirrors the weather bot's
 //! `serde(default)` pattern so a partial TOML still validates.
 //!
-//! Defaults to **dry-run** and the runtime additionally starts *disarmed* every
-//! launch — money is never spent until the user consciously arms the tab.
+//! Arm/disarm is the single live/paper switch; the runtime starts *disarmed*
+//! every launch — money is never spent until the user consciously arms the
+//! tab. A disarmed bot still paper-trades to build a track record.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// How the mirror executor behaves. **Defaults to dry-run.**
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum MirrorMode {
-    /// Record would-be orders and paper-trade only; never call the CLOB.
-    #[default]
-    DryRun,
-    /// Auto-mirror the leader's fills (subject to every guard).
-    Auto,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MirrorExecutionConfig {
-    #[serde(default)]
-    pub mode: MirrorMode,
     /// Wallet whose fills we follow.
     #[serde(default = "default_leader_address")]
     pub leader_address: String,
@@ -90,7 +78,6 @@ pub struct MirrorExecutionConfig {
 impl Default for MirrorExecutionConfig {
     fn default() -> Self {
         Self {
-            mode: MirrorMode::default(),
             leader_address: default_leader_address(),
             icao: default_icao(),
             activity_poll_secs: default_activity_poll_secs(),
@@ -241,7 +228,6 @@ mod tests {
     #[test]
     fn defaults_are_conservative() {
         let cfg = MirrorConfig::default();
-        assert_eq!(cfg.execution.mode, MirrorMode::DryRun);
         assert_eq!(cfg.execution.icao, "ZHHH");
         assert!((cfg.execution.deployed_cap_usd - 60.0).abs() < 1e-9);
         assert!(cfg.execution.net_shares_threshold >= 5.0);
@@ -258,7 +244,7 @@ per_trade_usd = 2.0
 "#,
         )
         .unwrap();
-        assert_eq!(cfg.execution.mode, MirrorMode::Auto);
+        // A stale `mode` key from an old config is harmlessly ignored.
         assert!((cfg.execution.per_trade_usd - 2.0).abs() < 1e-9);
         // Untouched fields fall back to defaults.
         assert_eq!(cfg.execution.icao, "ZHHH");
@@ -294,6 +280,6 @@ price_ceiling = 0.50
     fn missing_file_is_defaults() {
         let cfg = MirrorConfig::load_or_default(std::path::Path::new("/nonexistent/mirror.toml"))
             .unwrap();
-        assert_eq!(cfg.execution.mode, MirrorMode::DryRun);
+        assert_eq!(cfg.execution.icao, "ZHHH");
     }
 }

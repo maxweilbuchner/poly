@@ -11,23 +11,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// How the entry executor behaves. **Defaults to dry-run** and the runtime
-/// additionally starts *disarmed* every launch — money is never spent until
-/// the user consciously arms the tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum WeatherBotMode {
-    /// Flag and paper-trade only; never call the CLOB.
-    #[default]
-    DryRun,
-    /// Auto-buy flagged locks (subject to every guard).
-    Auto,
-}
-
+// Arm/disarm is the single live/paper switch; the runtime starts *disarmed*
+// every launch, so money is never spent until the user consciously arms the
+// tab. A disarmed bot still paper-trades to build a track record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryExecutionConfig {
-    #[serde(default)]
-    pub mode: WeatherBotMode,
     /// Below this ask we *distrust* our own lock (market disagrees) and skip.
     #[serde(default = "default_floor_price")]
     pub floor_price: f64,
@@ -61,7 +49,6 @@ pub struct EntryExecutionConfig {
 impl Default for EntryExecutionConfig {
     fn default() -> Self {
         Self {
-            mode: WeatherBotMode::DryRun,
             floor_price: default_floor_price(),
             ceiling_price: default_ceiling_price(),
             usd_cap: default_usd_cap(),
@@ -165,7 +152,6 @@ mod tests {
     #[test]
     fn defaults_are_conservative() {
         let cfg = WeatherBotConfig::default();
-        assert_eq!(cfg.execution.mode, WeatherBotMode::DryRun);
         assert!((cfg.execution.floor_price - 0.85).abs() < 1e-9);
         assert!((cfg.execution.ceiling_price - 0.99).abs() < 1e-9);
         assert!((cfg.execution.usd_cap - 5.0).abs() < 1e-9);
@@ -183,7 +169,7 @@ usd_cap = 10.0
 "#,
         )
         .unwrap();
-        assert_eq!(cfg.execution.mode, WeatherBotMode::Auto);
+        // A stale `mode` key from an old config is harmlessly ignored.
         assert!((cfg.execution.usd_cap - 10.0).abs() < 1e-9);
         // Untouched fields fall back to defaults.
         assert!((cfg.execution.ceiling_price - 0.99).abs() < 1e-9);
@@ -208,6 +194,6 @@ ceiling_price = 0.90
         let cfg =
             WeatherBotConfig::load_or_default(std::path::Path::new("/nonexistent/weatherbot.toml"))
                 .unwrap();
-        assert_eq!(cfg.execution.mode, WeatherBotMode::DryRun);
+        assert!((cfg.execution.floor_price - 0.85).abs() < 1e-9);
     }
 }
