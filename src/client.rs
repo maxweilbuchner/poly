@@ -12,7 +12,7 @@ use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
     Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
-    PlaceOrderParams, Position, PriceLevel, PricePoint, Side, TradeActivity,
+    PlaceOrderParams, Position, PriceLevel, PricePoint, Side,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -1373,84 +1373,6 @@ impl PolyClient {
         Ok(positions)
     }
 
-    /// List a wallet's executed trade fills (public data-api `/activity` feed, no
-    /// auth). Newest-first. Used by the Mirror copy-trade bot to follow a leader.
-    pub async fn get_user_activity(
-        &self,
-        address: &str,
-        limit: usize,
-    ) -> Result<Vec<TradeActivity>> {
-        let url = format!(
-            "{}/activity?user={}&limit={}&type=TRADE",
-            self.data_url, address, limit
-        );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
-        #[derive(Deserialize)]
-        struct RawActivity {
-            #[serde(rename = "proxyWallet", default)]
-            proxy_wallet: String,
-            #[serde(rename = "timestamp", default)]
-            timestamp: i64,
-            #[serde(rename = "conditionId", default)]
-            condition_id: String,
-            #[serde(rename = "size", default)]
-            size: Option<serde_json::Value>,
-            #[serde(rename = "usdcSize", default)]
-            usdc_size: Option<serde_json::Value>,
-            #[serde(rename = "transactionHash", default)]
-            transaction_hash: String,
-            #[serde(rename = "price", default)]
-            price: Option<serde_json::Value>,
-            #[serde(rename = "asset", default)]
-            asset: String,
-            #[serde(rename = "side", default)]
-            side: String,
-            #[serde(rename = "outcomeIndex", default)]
-            outcome_index: i64,
-            #[serde(rename = "title", default)]
-            title: String,
-            #[serde(rename = "slug", default)]
-            slug: String,
-            #[serde(rename = "eventSlug", default)]
-            event_slug: String,
-            #[serde(rename = "outcome", default)]
-            outcome: String,
-        }
-
-        let raw: Vec<RawActivity> = resp.json().await?;
-        let trades = raw
-            .into_iter()
-            .map(|t| TradeActivity {
-                proxy_wallet: t.proxy_wallet,
-                timestamp: t.timestamp,
-                condition_id: t.condition_id,
-                size: parse_value_f64(&t.size).unwrap_or(0.0),
-                usdc_size: parse_value_f64(&t.usdc_size).unwrap_or(0.0),
-                transaction_hash: t.transaction_hash,
-                price: parse_value_f64(&t.price).unwrap_or(0.0),
-                asset: t.asset,
-                side: if t.side.eq_ignore_ascii_case("SELL") {
-                    Side::Sell
-                } else {
-                    Side::Buy
-                },
-                outcome_index: t.outcome_index,
-                title: t.title,
-                slug: t.slug,
-                event_slug: t.event_slug,
-                outcome: t.outcome,
-            })
-            .collect();
-        Ok(trades)
-    }
-
     /// After a failed placement attempt, check whether the order actually landed.
     /// Looks in live orders first (GTC), then matched (FOK fills).
     /// Matches on token_id + side + price + size so we don't false-positive on an
@@ -2001,14 +1923,6 @@ impl PolyClient {
             .as_ref()
             .map(|w| format!("{:#x}", w.address()))
             .unwrap_or_else(|| "<no wallet>".to_string())
-    }
-
-    /// The address we actually trade from — the funder/proxy if configured,
-    /// otherwise the signing EOA. `None` when no wallet is configured.
-    pub fn trading_address_str(&self) -> Option<String> {
-        self.funder_address
-            .or_else(|| self.wallet.as_ref().map(|w| w.address()))
-            .map(|a| format!("{:#x}", a))
     }
 
     /// Derive CLOB API credentials by signing a ClobAuth EIP-712 message with

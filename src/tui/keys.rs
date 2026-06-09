@@ -111,10 +111,6 @@ pub(super) fn handle_key(
             handle_weatherbot_key(app, key, client, tx);
             false
         }
-        Tab::Mirror => {
-            handle_mirror_key(app, key, client, tx);
-            false
-        }
     }
 }
 
@@ -146,7 +142,6 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Viewer => vec![Screen::MarketList],
         Tab::Observer => vec![Screen::MarketList],
         Tab::WeatherBot => vec![Screen::MarketList],
-        Tab::Mirror => vec![Screen::MarketList],
     };
 
     match tab {
@@ -199,10 +194,6 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
             // "new METAR" dots.
             app.weatherbot_unseen.clear();
         }
-        Tab::Mirror => {
-            // Viewing the tab marks every pending leader fill as seen.
-            app.mirror_unseen.clear();
-        }
     }
 }
 
@@ -245,7 +236,6 @@ fn handle_markets_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -574,7 +564,6 @@ fn handle_detail_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         _ => {}
     }
 }
@@ -843,7 +832,6 @@ pub fn handle_positions_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }
@@ -1153,7 +1141,6 @@ fn handle_observer_key(
         KeyCode::Char('5') => {} // already here
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -1216,8 +1203,7 @@ fn handle_weatherbot_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => {} // already here
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
-        KeyCode::Tab => switch_tab(app, Tab::Mirror, client, tx),
+        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);
@@ -1291,118 +1277,6 @@ fn handle_weatherbot_key(
                 tasks::spawn_fetch_fee_rate(Arc::clone(&client), tx.clone(), token_id);
             } else {
                 app.set_flash("No flagged trade on this row");
-            }
-        }
-        _ => {}
-    }
-}
-
-// ── Mirror tab key handler ────────────────────────────────────────────────────
-
-fn handle_mirror_key(
-    app: &mut App,
-    key: KeyEvent,
-    client: Arc<PolyClient>,
-    tx: &UnboundedSender<AppEvent>,
-) {
-    let row_count = app
-        .mirror_snapshot
-        .as_ref()
-        .map(|s| s.rows.len())
-        .unwrap_or(0);
-
-    match key.code {
-        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
-        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
-        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => {} // already here
-        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('q') => {
-            app.menu_index = 0;
-            app.screen_stack.push(Screen::QuitConfirm);
-        }
-        KeyCode::Char('?') => {
-            app.screen_stack.push(Screen::Help);
-        }
-        // `o` — the single live/paper switch. Armed places real copy orders;
-        // disarmed paper-trades only. Pushes the new value to the executor's
-        // shared flag.
-        KeyCode::Char('o') => {
-            app.mirror_disarmed = !app.mirror_disarmed;
-            if let Some(flag) = &app.mirror_disarmed_flag {
-                flag.store(app.mirror_disarmed, std::sync::atomic::Ordering::Relaxed);
-            }
-            let msg = if app.mirror_disarmed {
-                "mirror DISARMED — paper only, no real orders"
-            } else {
-                "mirror ARMED — LIVE copy orders will fire"
-            };
-            app.set_flash(msg);
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            app.mirror_unseen.clear();
-            app.mirror_selected = app.mirror_selected.saturating_sub(1);
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            app.mirror_unseen.clear();
-            if row_count > 0 {
-                app.mirror_selected = (app.mirror_selected + 1).min(row_count - 1);
-            }
-        }
-        KeyCode::Home => {
-            app.mirror_unseen.clear();
-            app.mirror_selected = 0;
-        }
-        KeyCode::End => {
-            app.mirror_unseen.clear();
-            app.mirror_selected = row_count.saturating_sub(1);
-        }
-        // Enter on a row carrying a live buy signal opens the pre-filled buy
-        // screen for manual submission — the disarmed-mode path to copying a
-        // suggested entry.
-        KeyCode::Enter => {
-            let signal = app
-                .mirror_snapshot
-                .as_ref()
-                .and_then(|s| s.rows.get(app.mirror_selected))
-                .and_then(|r| r.last_signal.clone());
-            match signal {
-                Some(crate::mirror::MirrorSignal::Buy {
-                    token_id,
-                    neg_risk,
-                    bracket_label,
-                    leader_price,
-                    ..
-                }) => {
-                    app.order_form = OrderForm {
-                        side: Some(Side::Buy),
-                        token_id: token_id.clone(),
-                        outcome_name: bracket_label,
-                        order_type: OrderType::Gtc,
-                        market_order: true,
-                        market_price: Some(leader_price),
-                        neg_risk,
-                        ..Default::default()
-                    };
-                    app.screen_stack.push(Screen::OrderEntry);
-                    tasks::spawn_fetch_market_price(
-                        Arc::clone(&client),
-                        tx.clone(),
-                        token_id.clone(),
-                        Side::Buy,
-                    );
-                    tasks::spawn_fetch_fee_rate(Arc::clone(&client), tx.clone(), token_id);
-                }
-                Some(crate::mirror::MirrorSignal::Sell { .. }) => {
-                    app.set_flash("Leader is exiting — sell mirrors automatically once armed");
-                }
-                None => {
-                    app.set_flash("No live copy signal on this row");
-                }
             }
         }
         _ => {}
@@ -1491,7 +1365,6 @@ fn handle_viewer_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => {} // already here
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -1604,7 +1477,6 @@ pub fn handle_balance_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('r') => {
             app.loading = true;
@@ -1638,7 +1510,6 @@ fn handle_analytics_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Mirror, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('r') => {
             if !app.analytics_loading {
@@ -1984,8 +1855,6 @@ pub(super) fn handle_mouse(
                     Some(Tab::Viewer)
                 } else if (77..=90).contains(&c) {
                     Some(Tab::WeatherBot)
-                } else if (92..=101).contains(&c) {
-                    Some(Tab::Mirror)
                 } else {
                     None
                 };

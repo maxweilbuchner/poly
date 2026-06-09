@@ -9,8 +9,7 @@ use ratatui::{
 use super::{
     root_menu_items,
     screens::{
-        analytics, balance, detail, markets, mirror, observer, order, positions, setup, viewer,
-        weatherbot,
+        analytics, balance, detail, markets, observer, order, positions, setup, viewer, weatherbot,
     },
     theme,
     widgets::{status_bar, tab_bar},
@@ -55,7 +54,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Tab::Viewer => viewer::render(f, content, app),
             Tab::Observer => observer::render(f, content, app),
             Tab::WeatherBot => weatherbot::render(f, content, app),
-            Tab::Mirror => mirror::render(f, content, app),
         },
     }
 

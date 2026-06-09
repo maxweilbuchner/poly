@@ -3,7 +3,6 @@ pub mod screens {
     pub mod balance;
     pub mod detail;
     pub mod markets;
-    pub mod mirror;
     pub mod observer;
     pub mod order;
     pub mod positions;
@@ -531,100 +530,6 @@ pub(crate) fn bootstrap_weatherbot_runtime(
     });
 }
 
-const MIRROR_DISCOVERY_INTERVAL_TICKS: u64 = 100;
-
-/// Spawn (or refresh) the Mirror copy-trade runtime. Same lifecycle as
-/// `bootstrap_weatherbot_runtime`: spawned once markets load, then fed fresh
-/// markets on the throttled discovery cadence.
-pub(crate) fn bootstrap_mirror_runtime(
-    app: &mut App,
-    client: Arc<PolyClient>,
-    tx: &mpsc::UnboundedSender<AppEvent>,
-) {
-    if app.mirror_runtime_started
-        && app.tick.saturating_sub(app.mirror_last_discovery_tick) < MIRROR_DISCOVERY_INTERVAL_TICKS
-    {
-        return;
-    }
-    if app.markets.is_empty() {
-        return;
-    }
-    app.mirror_last_discovery_tick = app.tick;
-
-    // Already running: push the latest markets into the shared handle.
-    if app.mirror_runtime_started {
-        if let Some(shared) = &app.mirror_markets {
-            let shared = Arc::clone(shared);
-            let snapshot = app.markets.clone();
-            tokio::spawn(async move {
-                *shared.lock().await = snapshot;
-            });
-        }
-        return;
-    }
-
-    let config = match crate::mirror::MirrorConfig::load_or_default(
-        &crate::mirror::MirrorConfig::default_path(),
-    ) {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            tracing::warn!("mirror.toml invalid: {}", e);
-            app.set_flash(format!("mirror.toml invalid: {}", e));
-            Arc::new(crate::mirror::MirrorConfig::default())
-        }
-    };
-
-    let audit_path = crate::mirror::audit::AuditLog::default_path();
-    let audit = match crate::mirror::audit::AuditLog::open(audit_path) {
-        Ok(a) => Arc::new(a),
-        Err(e) => {
-            tracing::warn!("mirror audit log open failed: {}", e);
-            Arc::new(
-                crate::mirror::audit::AuditLog::open(
-                    std::env::temp_dir().join("poly_mirror_audit.jsonl"),
-                )
-                .expect("temp mirror audit log"),
-            )
-        }
-    };
-
-    // The wallet we trade from (funder/proxy if configured, else the EOA).
-    // In dry-run with no wallet this is empty; position reconciliation then
-    // degrades gracefully to the persisted fill sizes.
-    let our_address = client.trading_address_str().unwrap_or_default();
-
-    let markets = Arc::new(tokio::sync::Mutex::new(app.markets.clone()));
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let disarmed = Arc::new(std::sync::atomic::AtomicBool::new(app.mirror_disarmed));
-    app.mirror_disarmed_flag = Some(Arc::clone(&disarmed));
-    app.mirror_markets = Some(Arc::clone(&markets));
-
-    let cap = config.execution.deployed_cap_usd;
-    let mut rx = crate::mirror::spawn_mirror_runtime(
-        Arc::clone(&client),
-        Arc::clone(&config),
-        Arc::clone(&audit),
-        markets,
-        our_address,
-        Arc::clone(&disarmed),
-        cancel.clone(),
-    );
-    app.mirror_snapshot = Some(crate::mirror::initial_snapshot(app.mirror_disarmed, cap));
-    app.mirror_runtime_started = true;
-    app.mirror_runtime_cancel = Some(cancel.clone());
-
-    let tx_m = tx.clone();
-    tokio::spawn(async move {
-        while rx.changed().await.is_ok() {
-            let snap = rx.borrow().clone();
-            if tx_m.send(AppEvent::MirrorSnapshot(snap)).is_err() {
-                break;
-            }
-        }
-        cancel.cancel();
-    });
-}
-
 // ── Test helpers ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -734,16 +639,6 @@ pub fn test_app() -> App {
         weatherbot_last_discovery_tick: 0,
         weatherbot_unseen: std::collections::HashSet::new(),
         weatherbot_scroll: 0,
-        mirror_snapshot: None,
-        mirror_disarmed: true,
-        mirror_disarmed_flag: None,
-        mirror_selected: 0,
-        mirror_runtime_started: false,
-        mirror_runtime_cancel: None,
-        mirror_markets: None,
-        mirror_last_discovery_tick: 0,
-        mirror_unseen: std::collections::HashSet::new(),
-        mirror_scroll: 0,
     }
 }
 

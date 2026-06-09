@@ -3,7 +3,6 @@ pub mod client;
 pub mod db;
 pub mod error;
 pub mod forecast;
-pub mod mirror;
 pub mod observer;
 pub mod persist;
 pub mod setup;
