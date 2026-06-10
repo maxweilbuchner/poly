@@ -53,7 +53,7 @@ src/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent
 │   ├── events.rs     Event dispatch (AppEvent → state mutations)
-│   ├── keys.rs       Key bindings and input handling
+│   ├── keys/         Key bindings and input handling (mod.rs dispatch + per-screen modules)
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
 │   ├── theme.rs      Color constants
@@ -167,7 +167,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 
 **Screen stack:** `app.screen_stack: Vec<Screen>` allows pushing modal/detail screens on top. Tab switches clear the stack. `app.current_screen()` returns the topmost.
 
-**Input handling in `keys.rs`:** `handle_key()` dispatches on screen first (modals checked before tabs), returns `bool` (true = quit).
+**Input handling in `keys/`:** `handle_key()` in `keys/mod.rs` dispatches on screen first (modals checked before tabs), returns `bool` (true = quit). Per-screen handlers live in `keys/<screen>.rs` submodules.
 
 ### Adding a TUI Screen/Tab
 
@@ -175,7 +175,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 2. Add `mod my_screen;` in `src/tui/screens/mod.rs`
 3. Add variant to `Screen` enum in `state.rs`
 4. Wire rendering in `ui.rs` (match on screen/tab → call render)
-5. Add key handling in `keys.rs`
+5. Add key handling in `keys/` (new submodule or the matching existing one; wire dispatch in `keys/mod.rs`)
 6. If tab: add variant to `Tab` enum, update `Tab::next()`/`Tab::prev()`, update tab bar widget
 
 ### Adding a Background Task

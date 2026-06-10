@@ -216,7 +216,7 @@ src/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent
 │   ├── events.rs     Event dispatch (AppEvent → state mutations)
-│   ├── keys.rs       Key bindings and input handling
+│   ├── keys/         Key bindings and input handling (mod.rs dispatch + per-screen modules)
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
 │   ├── theme.rs      Color constants

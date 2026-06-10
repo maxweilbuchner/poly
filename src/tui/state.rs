@@ -32,7 +32,7 @@ pub enum Tab {
     Viewer,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
     MarketList,
     MarketDetail,
