@@ -48,6 +48,7 @@ src/
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
 ├── error.rs      Typed error handling with actionable messages
+├── execution.rs  Plumbing shared by the bot executors (fill confirmation, retry safety, CLOB minimums)
 ├── tui/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent

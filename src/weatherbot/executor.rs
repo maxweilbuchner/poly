@@ -17,8 +17,11 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::client::PolyClient;
-use crate::error::AppError;
-use crate::types::{OrderStatus, OrderType, PlaceOrderParams, Side};
+use crate::execution::{
+    clob_minimum_violation, confirm_fill, placement_definitely_failed, round_size,
+    start_of_utc_day, FillOutcome,
+};
+use crate::types::{OrderType, PlaceOrderParams, Side};
 use crate::weatherbot::audit::{record, AuditKind, AuditLog};
 use crate::weatherbot::config::EntryExecutionConfig;
 use crate::weatherbot::persist::{save_entry_states, save_paper_ledger, PaperOutcome, PaperTrade};
@@ -243,7 +246,7 @@ pub fn spawn_entry_executor(
                         }),
                     ));
                     remaining_buys = remaining_buys.saturating_sub(1);
-                    match confirm_fill(&client, &order_id, params.size).await {
+                    match confirm_fill(&client, &order_id, params.size, "FOK").await {
                         FillOutcome::Filled(filled_size) => {
                             audit.append(&record(
                                 AuditKind::Fill,
@@ -377,65 +380,6 @@ async fn record_intent_once(
     save_paper_ledger(&ledger);
 }
 
-/// Outcome of confirming a placed order filled.
-enum FillOutcome {
-    Filled(f64),
-    NotFilled(String),
-    Indeterminate(String),
-}
-
-/// Poll the CLOB for the fate of a just-placed FOK buy. A FOK either matches in
-/// full immediately or is killed, but the status may take a beat to be
-/// queryable, so we poll a handful of times. Any matched size is a fill.
-async fn confirm_fill(client: &PolyClient, order_id: &str, requested_size: f64) -> FillOutcome {
-    const MAX_ATTEMPTS: u32 = 6;
-    let mut best_matched = 0.0_f64;
-    for attempt in 0..MAX_ATTEMPTS {
-        if attempt > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
-        match client.get_order_status(order_id).await {
-            Ok(Some(st)) => {
-                best_matched = best_matched.max(st.size_matched);
-                match st.status {
-                    OrderStatus::Filled => {
-                        let filled = if st.size_matched > 0.0 {
-                            st.size_matched
-                        } else {
-                            requested_size
-                        };
-                        return FillOutcome::Filled(filled);
-                    }
-                    OrderStatus::Cancelled => {
-                        if st.size_matched > 0.0 {
-                            return FillOutcome::Filled(st.size_matched);
-                        }
-                        return FillOutcome::NotFilled("FOK cancelled with 0 matched".into());
-                    }
-                    OrderStatus::Live | OrderStatus::PartiallyFilled | OrderStatus::Unknown => {}
-                }
-            }
-            Ok(None) => {
-                if let Ok(history) = client.get_order_history(50).await {
-                    if let Some(o) = history.iter().find(|o| o.id == order_id) {
-                        if o.size_matched > 0.0 {
-                            return FillOutcome::Filled(o.size_matched);
-                        }
-                        return FillOutcome::NotFilled("order found in history, 0 matched".into());
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(oid = %order_id, "order-status poll failed: {}", e);
-            }
-        }
-    }
-    if best_matched > 0.0 {
-        return FillOutcome::Filled(best_matched);
-    }
-    FillOutcome::Indeterminate("fill status unconfirmed after polling".into())
-}
-
 async fn transition(states: &EntryStateMap, key: &str, new_state: EntryState) {
     let mut map = states.lock().await;
     map.insert(key.to_string(), new_state);
@@ -452,52 +396,11 @@ fn write_skip(audit: &AuditLog, sig: &EntrySignal, reason: &str) {
     ));
 }
 
-/// Midnight UTC at the start of the current day — the circuit-breaker boundary.
-fn start_of_utc_day() -> DateTime<Utc> {
-    Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|naive| DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc))
-        .unwrap_or_else(Utc::now)
-}
-
-const MIN_ORDER_SHARES: f64 = 5.0;
-const MIN_ORDER_USD: f64 = 1.0;
-
-/// Returns a rejection reason if the rounded order violates a CLOB minimum
-/// (5 shares / $1.00 notional).
-fn clob_minimum_violation(sized: f64, priced: f64) -> Option<String> {
-    if sized < MIN_ORDER_SHARES {
-        return Some(format!(
-            "size {:.2} below {:.0}-share CLOB minimum",
-            sized, MIN_ORDER_SHARES
-        ));
-    }
-    if sized * priced < MIN_ORDER_USD {
-        return Some(format!(
-            "order notional ${:.2} below ${:.2} CLOB minimum",
-            sized * priced,
-            MIN_ORDER_USD
-        ));
-    }
-    None
-}
-
-/// A retry re-submits with a fresh salt, so only allow it when the order
-/// *definitely* never landed (server rejection / auth), never on a transport
-/// timeout whose fate is unknown (double-buy risk).
-fn placement_definitely_failed(e: &AppError) -> bool {
-    matches!(e, AppError::Api { .. } | AppError::Auth(_))
-}
-
 /// CLOB prices sit on a 0.001 tick. Round *up* so a buy still crosses the ask.
+/// Deliberately the opposite of the Observer's floor-rounding sell
+/// (`observer::executor::round_price`) — do not unify them.
 fn round_price(p: f64) -> f64 {
     (p * 1000.0).ceil() / 1000.0
-}
-
-/// Sizes carry 2 decimal places; floor so we never overspend the cap.
-fn round_size(s: f64) -> f64 {
-    (s * 100.0).floor() / 100.0
 }
 
 #[cfg(test)]
@@ -529,11 +432,6 @@ mod tests {
     }
 
     #[test]
-    fn round_size_floors_to_2dp() {
-        assert!((round_size(5.279) - 5.27).abs() < 1e-9);
-    }
-
-    #[test]
     fn usd_cap_sizes_shares() {
         // $5 cap at 0.92 → 5 / 0.92 = 5.43 shares, floored to 5.43.
         let size = round_size(5.0 / 0.92);
@@ -546,20 +444,6 @@ mod tests {
         // $5 cap at 0.99 → 5.05 shares, fine; but a tiny cap fails the 5-share floor.
         let size = round_size(2.0 / 0.99);
         assert!(clob_minimum_violation(size, 0.99).is_some());
-    }
-
-    #[test]
-    fn server_rejection_is_safe_to_retry() {
-        assert!(placement_definitely_failed(&AppError::Api {
-            status: 400,
-            message: "bad".into(),
-        }));
-        assert!(placement_definitely_failed(&AppError::Auth(
-            "no creds".into()
-        )));
-        assert!(!placement_definitely_failed(&AppError::Network(
-            "timeout".into()
-        )));
     }
 
     #[test]

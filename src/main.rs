@@ -3,6 +3,7 @@ mod client;
 mod db;
 mod display;
 mod error;
+mod execution;
 mod forecast;
 #[allow(dead_code, unused_imports)]
 mod observer;
