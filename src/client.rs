@@ -1578,10 +1578,20 @@ impl PolyClient {
             });
         }
 
+        // A 200 without an orderID means the order most likely landed but we
+        // can't track it. Surface as `Other` (fate unknown), NOT `Api`:
+        // executors treat `Api` as "definitely failed → safe to retry", and a
+        // retry here could double-submit.
         let order_id = json
             .get("orderID")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::Other(
+                    format!("order may have been accepted but response has no orderID: {json}")
+                        .into(),
+                )
+            })?
             .to_string();
 
         Ok(order_id)
