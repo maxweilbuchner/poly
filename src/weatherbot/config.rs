@@ -99,14 +99,7 @@ pub struct WeatherBotConfig {
 impl WeatherBotConfig {
     /// `$XDG_CONFIG_HOME/poly/weatherbot.toml`.
     pub fn default_path() -> PathBuf {
-        let base = std::env::var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                dirs::home_dir()
-                    .map(|h| h.join(".config"))
-                    .unwrap_or_else(|| PathBuf::from("."))
-            });
-        base.join("poly").join("weatherbot.toml")
+        crate::config::config_dir().join("weatherbot.toml")
     }
 
     /// Load from `path`, falling back to all-defaults if the file is absent.

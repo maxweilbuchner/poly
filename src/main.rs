@@ -1,5 +1,6 @@
 mod auth;
 mod client;
+mod config;
 mod db;
 mod display;
 mod error;
@@ -18,7 +19,6 @@ mod weatherbot;
 use clap::{CommandFactory, Parser, Subcommand};
 use client::PolyClient;
 use error::AppError;
-use std::env;
 use types::{OrderType, PlaceOrderParams, Side};
 
 struct TradeArgs {
@@ -1277,7 +1277,7 @@ async fn cmd_doctor(client: &PolyClient, json: bool) -> client::Result<()> {
     }
 
     // ── Config file ──────────────────────────────────────────────────────────
-    match config_path() {
+    match config::config_read_path() {
         Some(path) => {
             let path_str = path.display().to_string();
             #[cfg(unix)]
@@ -1305,8 +1305,7 @@ async fn cmd_doctor(client: &PolyClient, json: bool) -> client::Result<()> {
             pass!("Config file", path_str);
         }
         None => {
-            if std::env::var("POLY_PRIVATE_KEY").is_ok() || std::env::var("POLY_MARKET_KEY").is_ok()
-            {
+            if config::env_credentials().private_key.is_some() {
                 pass!("Config file", "none (using environment variables)");
             } else {
                 warn!("Config file", "not found — run `poly setup`");
@@ -1491,31 +1490,8 @@ struct PolyConfig {
     funder_address: Option<String>,
 }
 
-/// Resolve the config file path:
-///   1. `POLY_CONFIG` env var
-///   2. `$XDG_CONFIG_HOME/poly/config.toml`  (or `~/.config/poly/config.toml`)
-///   3. `~/.poly/config.toml`  (legacy fallback)
-fn config_path() -> Option<std::path::PathBuf> {
-    if let Ok(p) = env::var("POLY_CONFIG") {
-        return Some(std::path::PathBuf::from(p));
-    }
-    let home = dirs::home_dir()?;
-    let xdg = env::var("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| home.join(".config"));
-    let xdg_path = xdg.join("poly").join("config.toml");
-    if xdg_path.exists() {
-        return Some(xdg_path);
-    }
-    let legacy = home.join(".poly").join("config.toml");
-    if legacy.exists() {
-        return Some(legacy);
-    }
-    None
-}
-
 fn load_config() -> PolyConfig {
-    config_path()
+    config::config_read_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| toml::from_str(&s).ok())
         .unwrap_or_default()
@@ -1527,7 +1503,7 @@ fn warn_config_permissions() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Some(path) = config_path() {
+        if let Some(path) = config::config_read_path() {
             if let Ok(meta) = std::fs::metadata(&path) {
                 let mode = meta.permissions().mode();
                 // group or other readable/writable bits
@@ -1549,18 +1525,11 @@ fn warn_config_permissions() {
 // ── Logging ──────────────────────────────────────────────────────────────────
 
 fn default_log_path() -> std::path::PathBuf {
-    let base = env::var("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::home_dir()
-                .map(|h| h.join(".local").join("share"))
-                .unwrap_or_else(|| std::path::PathBuf::from("."))
-        });
-    base.join("poly").join("poly.log")
+    config::data_dir().join("poly.log")
 }
 
 fn init_logging(cli: &Cli) -> Option<tracing_appender::non_blocking::WorkerGuard> {
-    let has_rust_log = env::var("RUST_LOG").is_ok();
+    let has_rust_log = config::rust_log_set();
     let log_file_flag = cli.log_file.as_ref();
 
     if log_file_flag.is_none() && !has_rust_log {
@@ -1608,29 +1577,33 @@ fn init_logging(cli: &Cli) -> Option<tracing_appender::non_blocking::WorkerGuard
 fn build_client() -> PolyClient {
     let cfg = load_config();
 
-    // Helper: env var takes priority, then nested [auth], then legacy flat field.
-    let ev = |key: &str| env::var(key).ok();
+    // Priority: env var, then nested [auth], then legacy flat field.
+    let env = config::env_credentials();
     let a = cfg.auth.as_ref();
 
-    let private_key = ev("POLY_PRIVATE_KEY")
-        .or_else(|| ev("POLY_MARKET_KEY"))
+    let private_key = env
+        .private_key
         .or_else(|| a.and_then(|a| a.private_key.clone()))
         .or(cfg.private_key);
-    let funder = ev("POLY_FUNDER_ADDRESS")
+    let funder = env
+        .funder_address
         .or_else(|| a.and_then(|a| a.funder_address.clone()))
         .or(cfg.funder_address);
-    let rpc = ev("POLYGON_RPC_URL")
+    let rpc = env
+        .rpc_url
         .or_else(|| a.and_then(|a| a.polygon_rpc_url.clone()))
         .or(cfg.rpc_url);
 
-    let api_key = ev("POLY_API_KEY")
-        .or_else(|| ev("POLY_KEY"))
+    let api_key = env
+        .api_key
         .or_else(|| a.and_then(|a| a.api_key.clone()))
         .or(cfg.api_key);
-    let api_secret = ev("POLY_API_SECRET")
+    let api_secret = env
+        .api_secret
         .or_else(|| a.and_then(|a| a.api_secret.clone()))
         .or(cfg.api_secret);
-    let api_passphrase = ev("POLY_API_PASSPHRASE")
+    let api_passphrase = env
+        .api_passphrase
         .or_else(|| a.and_then(|a| a.api_passphrase.clone()))
         .or(cfg.api_passphrase);
 

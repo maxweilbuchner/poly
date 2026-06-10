@@ -206,6 +206,7 @@ src/
 ├── main.rs       CLI dispatch, client construction, config loading
 ├── client.rs     PolyClient — Gamma API + CLOB API + EIP-712 order signing
 ├── auth.rs       HMAC-SHA256 signing for CLOB REST headers
+├── config.rs     Env-var + XDG path resolution (single audit point for every env var read)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
 ├── types.rs      Shared data types (Market, Order, Position, etc.)
 ├── display.rs    CLI terminal output (tables, colors)

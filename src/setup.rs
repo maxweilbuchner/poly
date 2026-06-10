@@ -7,7 +7,7 @@ pub async fn run() -> crate::client::Result<()> {
     println!("  This wizard will set up your trading credentials.");
     println!();
 
-    let config_path = config_write_path();
+    let config_path = crate::config::config_write_path();
     println!("  Config will be saved to: {}", config_path.display());
     println!();
 
@@ -386,27 +386,6 @@ pub fn load_existing(path: &PathBuf) -> ExistingConfig {
     }
 }
 
-// ── Config write path ────────────────────────────────────────────────────────
-
-fn config_write_path() -> PathBuf {
-    if let Ok(p) = std::env::var("POLY_CONFIG") {
-        return PathBuf::from(p);
-    }
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let xdg = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home.join(".config"));
-    let xdg_path = xdg.join("poly").join("config.toml");
-    if xdg_path.exists() {
-        return xdg_path;
-    }
-    let legacy = home.join(".poly").join("config.toml");
-    if legacy.exists() {
-        return legacy;
-    }
-    legacy
-}
-
 // ── Config writing ───────────────────────────────────────────────────────────
 
 /// Write a poly config file, creating parent directories as needed.
@@ -502,28 +481,18 @@ pub fn write_secret_file(path: &std::path::Path, content: &str) -> io::Result<()
 
 /// Exposed for TUI setup screen to reuse path resolution logic.
 pub fn config_write_path_for_tui() -> PathBuf {
-    config_write_path()
+    crate::config::config_write_path()
 }
 
 /// Check whether credentials are available from any source (env vars, .env, config file).
 pub fn has_config() -> bool {
-    if std::env::var("POLY_PRIVATE_KEY").is_ok() || std::env::var("POLY_MARKET_KEY").is_ok() {
+    if crate::config::env_credentials().private_key.is_some() {
         return true;
     }
-    let home = match dirs::home_dir() {
-        Some(h) => h,
-        None => return false,
-    };
-    if let Ok(p) = std::env::var("POLY_CONFIG") {
-        return std::path::Path::new(&p).exists();
+    if let Some(p) = crate::config::config_file_override() {
+        return p.exists();
     }
-    let xdg = std::env::var("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| home.join(".config"));
-    if xdg.join("poly").join("config.toml").exists() {
-        return true;
-    }
-    home.join(".poly").join("config.toml").exists()
+    crate::config::config_read_path().is_some()
 }
 
 #[cfg(test)]

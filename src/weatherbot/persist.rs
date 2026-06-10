@@ -18,22 +18,12 @@ use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
+use crate::config::data_dir;
 use crate::observer::metar::MetarObservation;
 use crate::weatherbot::state::{EntryState, TempMetric};
 
 const ENTRY_STATES_VERSION: u32 = 1;
 const PAPER_LEDGER_VERSION: u32 = 1;
-
-fn data_dir() -> PathBuf {
-    let base = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::home_dir()
-                .map(|h| h.join(".local").join("share"))
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
-    base.join("poly")
-}
 
 /// Atomic JSON write: temp file → fsync → rename. A torn write would forget an
 /// in-flight `Submitting` and risk a double-buy, so we never write in place.

@@ -55,14 +55,7 @@ pub struct AuditLog {
 impl AuditLog {
     /// `$XDG_DATA_HOME/poly/weatherbot_audit.jsonl` by default.
     pub fn default_path() -> PathBuf {
-        let base = std::env::var("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                dirs::home_dir()
-                    .map(|h| h.join(".local").join("share"))
-                    .unwrap_or_else(|| PathBuf::from("."))
-            });
-        base.join("poly").join("weatherbot_audit.jsonl")
+        crate::config::data_dir().join("weatherbot_audit.jsonl")
     }
 
     pub fn open(path: PathBuf) -> std::io::Result<Self> {

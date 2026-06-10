@@ -68,15 +68,7 @@ pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
 
         // Write crash details to $XDG_DATA_HOME/poly/crash.log so the user
         // has something concrete to attach to a bug report.
-        let crash_path = std::env::var("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| {
-                dirs::home_dir()
-                    .map(|h| h.join(".local").join("share"))
-                    .unwrap_or_else(|| std::path::PathBuf::from("."))
-            })
-            .join("poly")
-            .join("crash.log");
+        let crash_path = crate::config::data_dir().join("crash.log");
         if let Some(parent) = crash_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }

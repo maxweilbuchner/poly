@@ -377,9 +377,7 @@ impl PolyClient {
             auth,
             provider,
             gamma_url: GAMMA_API.to_string(),
-            // `POLY_CLOB_URL` overrides the CLOB base URL — used for staging
-            // tests, local mocks, or future endpoint migrations.
-            clob_url: std::env::var("POLY_CLOB_URL").unwrap_or_else(|_| CLOB_API.to_string()),
+            clob_url: crate::config::clob_url_override().unwrap_or_else(|| CLOB_API.to_string()),
             data_url: DATA_API.to_string(),
             api_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
         }

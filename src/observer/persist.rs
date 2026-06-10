@@ -26,22 +26,8 @@ struct ExitStatesFile {
     entries: HashMap<String, ExitState>,
 }
 
-/// Same `$XDG_DATA_HOME/poly` directory the rest of the app uses
-/// (`src/persist.rs::data_dir`). Duplicated here rather than exposing the
-/// private helper, to keep this module standalone.
-fn data_dir() -> PathBuf {
-    let base = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::home_dir()
-                .map(|h| h.join(".local").join("share"))
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
-    base.join("poly")
-}
-
 fn exit_states_path() -> PathBuf {
-    data_dir().join("observer_exits.json")
+    crate::config::data_dir().join("observer_exits.json")
 }
 
 /// Load persisted per-position exit states. Returns an empty map if no file

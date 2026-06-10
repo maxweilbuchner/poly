@@ -2,22 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::config::data_dir;
 use crate::tui::{DateFilter, ProbFilter, SortMode, VolumeFilter};
 use crate::types::Market;
-
-// ── Data directory ────────────────────────────────────────────────────────────
-
-/// `$XDG_DATA_HOME/poly`, falling back to `~/.local/share/poly`.
-fn data_dir() -> PathBuf {
-    let base = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::home_dir()
-                .map(|h| h.join(".local").join("share"))
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
-    base.join("poly")
-}
 
 // ── Schema versions ───────────────────────────────────────────────────────────
 

@@ -158,14 +158,7 @@ struct StoredEntry {
 }
 
 fn cache_path() -> Option<PathBuf> {
-    let base = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::home_dir()
-                .map(|h| h.join(".local").join("share"))
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
-    Some(base.join("poly").join(CACHE_FILE))
+    Some(crate::config::data_dir().join(CACHE_FILE))
 }
 
 // ── Fetch ─────────────────────────────────────────────────────────────────────

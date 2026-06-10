@@ -81,14 +81,7 @@ pub struct ObserverConfig {
 impl ObserverConfig {
     /// Standard config path: `$XDG_CONFIG_HOME/poly/observer.toml`.
     pub fn default_path() -> PathBuf {
-        let base = std::env::var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                dirs::home_dir()
-                    .map(|h| h.join(".config"))
-                    .unwrap_or_else(|| PathBuf::from("."))
-            });
-        base.join("poly").join("observer.toml")
+        crate::config::config_dir().join("observer.toml")
     }
 
     pub fn load_from(path: &std::path::Path) -> Result<Self, String> {
