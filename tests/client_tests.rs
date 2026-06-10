@@ -215,3 +215,230 @@ fn test_fee_calculation_zero_size() {
     let fee = PolyClient::calculate_fee(0.0, 0.50, 100);
     assert_eq!(fee, 0.0);
 }
+
+// ── place_order ───────────────────────────────────────────────────────────────
+
+use base64::engine::general_purpose::URL_SAFE;
+use base64::Engine;
+use poly::auth::ClobAuth;
+use poly::error::AppError;
+use poly::types::{OrderType, PlaceOrderParams, Side};
+
+// Deterministic test key — not associated with any real funds.
+const TEST_PRIVKEY: &str = "0x4c0883a69102937d6231471b5dbb6204fe512961708279e36e9a7e9b1b5a2d4e";
+const TEST_TOKEN_ID: &str =
+    "71321045679252212594626385532706912750332728571942914218458193776864606742198";
+
+fn authed_client(server: &MockServer) -> PolyClient {
+    let uri = server.uri();
+    PolyClient::new_test_with_auth(
+        &uri,
+        &uri,
+        &uri,
+        TEST_PRIVKEY,
+        ClobAuth::new(
+            "test-key-uuid".into(),
+            URL_SAFE.encode(b"supersecret_32bytes_for_testing!"),
+            "test-passphrase".into(),
+        ),
+    )
+}
+
+fn order_params(price: f64, size: f64, side: Side, order_type: OrderType) -> PlaceOrderParams {
+    PlaceOrderParams {
+        token_id: TEST_TOKEN_ID.to_string(),
+        price,
+        size,
+        side,
+        order_type,
+        expiry: None,
+        neg_risk: false,
+    }
+}
+
+async fn sent_order_body(server: &MockServer) -> serde_json::Value {
+    let reqs = server.received_requests().await.expect("requests recorded");
+    assert_eq!(reqs.len(), 1, "expected exactly one POST /order");
+    serde_json::from_slice(&reqs[0].body).expect("valid JSON body")
+}
+
+#[tokio::test]
+async fn test_place_order_happy_path_returns_order_id() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "orderID": "0xdeadbeef"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    let id = c
+        .place_order(&order_params(0.65, 10.0, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap();
+    assert_eq!(id, "0xdeadbeef");
+
+    // 10 shares @ 0.65 buy: maker = cost = 6.5 pUSD, taker = size = 10 shares.
+    let body = sent_order_body(&server).await;
+    let order = &body["order"];
+    assert_eq!(order["makerAmount"], "6500000");
+    assert_eq!(order["takerAmount"], "10000000");
+    assert_eq!(order["side"], "BUY");
+    assert_eq!(body["owner"], "test-key-uuid");
+    assert_eq!(body["orderType"], "GTC");
+}
+
+#[tokio::test]
+async fn test_place_order_sell_swaps_maker_and_taker_amounts() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "orderID": "0xsell"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    c.place_order(&order_params(0.65, 10.0, Side::Sell, OrderType::Gtc))
+        .await
+        .unwrap();
+
+    // Sell: maker = shares given up, taker = pUSD received.
+    let body = sent_order_body(&server).await;
+    let order = &body["order"];
+    assert_eq!(order["makerAmount"], "10000000");
+    assert_eq!(order["takerAmount"], "6500000");
+    assert_eq!(order["side"], "SELL");
+}
+
+#[tokio::test]
+async fn test_place_order_fok_buy_rounds_cost_to_2dp() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "orderID": "0xfok"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    // 7 shares @ 0.123 = 0.861 pUSD. FOK market buy rounds cost to 2dp → 0.86.
+    c.place_order(&order_params(0.123, 7.0, Side::Buy, OrderType::Fok))
+        .await
+        .unwrap();
+
+    let body = sent_order_body(&server).await;
+    assert_eq!(body["order"]["makerAmount"], "860000");
+    assert_eq!(body["order"]["takerAmount"], "7000000");
+    assert_eq!(body["orderType"], "FOK");
+}
+
+#[tokio::test]
+async fn test_place_order_gtc_buy_keeps_cost_at_4dp() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "orderID": "0xgtc"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    // Same numbers as the FOK test, but a GTC limit buy keeps 4dp → 0.861.
+    c.place_order(&order_params(0.123, 7.0, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap();
+
+    let body = sent_order_body(&server).await;
+    assert_eq!(body["order"]["makerAmount"], "861000");
+    assert_eq!(body["order"]["takerAmount"], "7000000");
+}
+
+#[tokio::test]
+async fn test_place_order_success_false_is_api_error() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": false,
+            "errorMsg": "not enough balance / allowance"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    let err = c
+        .place_order(&order_params(0.65, 10.0, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Api { status, message } => {
+            assert_eq!(status, 200);
+            assert!(message.contains("not enough balance"), "got: {message}");
+        }
+        other => panic!("expected Api error, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_place_order_missing_order_id_is_other_not_api() {
+    let server = MockServer::start().await;
+
+    // HTTP 200 without success:false — the order most likely landed, but we
+    // can't track it. Must be AppError::Other (fate unknown): executors treat
+    // Api errors as definitely-failed and would retry, risking a double order.
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    let err = c
+        .place_order(&order_params(0.65, 10.0, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Other(e) => assert!(e.to_string().contains("orderID"), "got: {e}"),
+        other => panic!("expected Other error, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_place_order_http_error_is_api_error() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": "invalid order"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    let err = c
+        .place_order(&order_params(0.65, 10.0, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap_err();
+    match err {
+        AppError::Api { status, .. } => assert_eq!(status, 400),
+        other => panic!("expected Api error, got: {other:?}"),
+    }
+}

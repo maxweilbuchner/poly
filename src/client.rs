@@ -405,6 +405,24 @@ impl PolyClient {
         }
     }
 
+    /// Constructor for tests that exercise authenticated endpoints (order
+    /// placement) — like [`new_test`](Self::new_test) but with a wallet and
+    /// CLOB credentials so `require_auth` succeeds.
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn new_test_with_auth(
+        gamma_url: &str,
+        clob_url: &str,
+        data_url: &str,
+        private_key: &str,
+        auth: ClobAuth,
+    ) -> Self {
+        let mut c = Self::new_test(gamma_url, clob_url, data_url);
+        c.wallet = LocalWallet::from_str(private_key).ok();
+        c.auth = Some(auth);
+        c
+    }
+
     /// Send an HTTP request with retry logic, respecting the concurrency limit.
     /// Acquires a semaphore permit before sending so that at most
     /// [`MAX_CONCURRENT_REQUESTS`] requests are in-flight at any time.
