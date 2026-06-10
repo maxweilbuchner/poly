@@ -55,7 +55,7 @@ pub fn spawn_entry_executor(
     entry_states: EntryStateMap,
     paper_ledger: PaperLedger,
     disarmed: Arc<std::sync::atomic::AtomicBool>,
-    mut rx: mpsc::UnboundedReceiver<EntryEvent>,
+    mut rx: mpsc::Receiver<EntryEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
     tokio::spawn(async move {

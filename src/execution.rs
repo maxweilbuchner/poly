@@ -127,6 +127,12 @@ pub fn round_size(s: f64) -> f64 {
 pub const MIN_ORDER_SHARES: f64 = 5.0;
 pub const MIN_ORDER_USD: f64 = 1.0;
 
+/// Capacity of the classifier → executor event channels. Bounded so a stalled
+/// executor surfaces as a try_send warning instead of unbounded queue growth.
+/// Generous relative to real traffic: classifiers emit at most one event per
+/// watched market per tick, and suppress markets the executor already handled.
+pub const EVENT_CHANNEL_CAPACITY: usize = 64;
+
 /// Returns a rejection reason if the rounded order violates a CLOB minimum
 /// (5 shares / $1.00 notional). Flooring a size can drop an order under the
 /// threshold, so a doomed order would otherwise be submitted.

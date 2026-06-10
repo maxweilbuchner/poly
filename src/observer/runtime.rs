@@ -15,6 +15,7 @@ use chrono::Utc;
 use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::client::PolyClient;
+use crate::execution::EVENT_CHANNEL_CAPACITY;
 use crate::observer::audit::{classification_record, guard_rejected_record, AuditLog};
 use crate::observer::config::ObserverConfig;
 use crate::observer::executor::{spawn_executor, ExitStateMap, RiskEvent};
@@ -58,8 +59,11 @@ pub fn spawn_observer_runtime(
     // Persisted per-position exit state, shared with the executor.
     let exit_states: ExitStateMap = Arc::new(Mutex::new(load_exit_states()));
 
-    // RiskEvent channel: classifier → executor.
-    let (risk_tx, risk_rx) = mpsc::unbounded_channel::<RiskEvent>();
+    // RiskEvent channel: classifier → executor. Bounded so a stalled executor
+    // shows up as a warning instead of silent unbounded queue growth. Dropping
+    // is safe: suppression state is only set once the executor picks an event
+    // up, so the classifier re-emits on its next tick.
+    let (risk_tx, risk_rx) = mpsc::channel::<RiskEvent>(EVENT_CHANNEL_CAPACITY);
 
     spawn_executor(
         Arc::clone(&client),
@@ -325,7 +329,7 @@ pub fn spawn_observer_runtime(
                             .get(&held_token)
                             .is_some_and(|s| s.is_terminal_or_pending());
                         if !already_handled {
-                            let _ = risk_tx.send(RiskEvent {
+                            let event = RiskEvent {
                                 condition_id: market.condition_id.clone(),
                                 label: market.label.clone(),
                                 icao: market.icao.clone(),
@@ -338,7 +342,14 @@ pub fn spawn_observer_runtime(
                                 observed_at: s.latest_metar.as_ref().map(|o| o.observed_at),
                                 feed_fresh: s.feed_fresh,
                                 triggered_at: Utc::now(),
-                            });
+                            };
+                            if let Err(e) = risk_tx.try_send(event) {
+                                tracing::warn!(
+                                    "risk channel rejected HardKill for {}: {} (re-emitted next tick)",
+                                    market.condition_id,
+                                    e
+                                );
+                            }
                         }
                     }
 

@@ -25,6 +25,7 @@ use chrono_tz::Tz;
 use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::client::PolyClient;
+use crate::execution::EVENT_CHANNEL_CAPACITY;
 use crate::observer::metar::{fetch_observations, MetarObservation};
 use crate::observer::persist::replay_observed_max_guarded;
 use crate::observer::state::{bucket_index_of, Bucket};
@@ -88,7 +89,11 @@ pub fn spawn_weatherbot_runtime(
     let icao_states: IcaoStates = Arc::new(Mutex::new(HashMap::new()));
     let discovered: Discovered = Arc::new(Mutex::new(Vec::new()));
 
-    let (event_tx, event_rx) = mpsc::unbounded_channel::<EntryEvent>();
+    // EntryEvent channel: classifier → executor. Bounded so a stalled executor
+    // shows up as a warning instead of silent unbounded queue growth. Dropping
+    // is safe: entry state is only marked pending once the executor picks an
+    // event up, so the classifier re-emits on its next poll.
+    let (event_tx, event_rx) = mpsc::channel::<EntryEvent>(EVENT_CHANNEL_CAPACITY);
 
     spawn_entry_executor(
         Arc::clone(&client),
@@ -297,7 +302,7 @@ fn spawn_classifier(
     paper_ledger: PaperLedger,
     config: Arc<WeatherBotConfig>,
     disarmed: Arc<std::sync::atomic::AtomicBool>,
-    event_tx: mpsc::UnboundedSender<EntryEvent>,
+    event_tx: mpsc::Sender<EntryEvent>,
     snapshot_tx: watch::Sender<WeatherBotSnapshot>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
@@ -419,12 +424,19 @@ fn spawn_classifier(
                         .get(&sig.token_id)
                         .is_some_and(|st| st.is_terminal_or_pending());
                     if !already {
-                        let _ = event_tx.send(EntryEvent {
+                        let event = EntryEvent {
                             signal: sig.clone(),
                             observed_at: latest_metar.as_ref().map(|o| o.observed_at),
                             feed_fresh,
                             triggered_at: now,
-                        });
+                        };
+                        if let Err(e) = event_tx.try_send(event) {
+                            tracing::warn!(
+                                "entry channel rejected signal for {}: {} (re-emitted next poll)",
+                                sig.token_id,
+                                e
+                            );
+                        }
                     }
                 }
 

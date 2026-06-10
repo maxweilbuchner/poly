@@ -66,7 +66,7 @@ pub fn spawn_executor(
     cfg: ExecutionConfig,
     exit_states: ExitStateMap,
     disarmed: Arc<std::sync::atomic::AtomicBool>,
-    mut rx: mpsc::UnboundedReceiver<RiskEvent>,
+    mut rx: mpsc::Receiver<RiskEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
     tokio::spawn(async move {

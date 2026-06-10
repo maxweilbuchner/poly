@@ -129,6 +129,12 @@ async fn run_app(
     client: PolyClient,
     tui_cfg: TuiConfig,
 ) -> (client::Result<()>, bool) {
+    // Deliberately unbounded: senders include the crossterm input pump and
+    // dozens of fire-and-forget spawn_* tasks, none of which can await a
+    // bounded `send` without either dropping key events (try_send) or
+    // freezing input when the loop is busy. The receiver drains every event
+    // it gets, and per-source throttling (Tick cadence, API semaphore) keeps
+    // the queue depth bounded in practice.
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     let client = Arc::new(client);
 
