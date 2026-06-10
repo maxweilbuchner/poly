@@ -449,6 +449,38 @@ impl PolyClient {
         build().send().await
     }
 
+    /// GET `url` through the rate limiter and deserialize the JSON body.
+    /// Transport failures map to `Network`; non-2xx responses to `Api`.
+    async fn api_get<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
+        let resp = self
+            .throttled_send(|| self.http.get(url))
+            .await
+            .map_err(net_err)?;
+        if !resp.status().is_success() {
+            return Err(api_err(resp).await);
+        }
+        Ok(resp.json().await?)
+    }
+
+    /// Like [`Self::api_get`], but a 404 yields `Ok(None)` — for single-resource
+    /// lookups where "not found" is an expected outcome rather than an error.
+    async fn api_get_optional<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+    ) -> Result<Option<T>> {
+        let resp = self
+            .throttled_send(|| self.http.get(url))
+            .await
+            .map_err(net_err)?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(api_err(resp).await);
+        }
+        Ok(Some(resp.json().await?))
+    }
+
     // ── Market search / discovery ─────────────────────────────────────────────
 
     /// Search Polymarket markets by keyword.
@@ -479,15 +511,7 @@ impl PolyClient {
             active_param
         );
 
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
-        let raw: Vec<GammaMarket> = resp.json().await?;
+        let raw: Vec<GammaMarket> = self.api_get(&url).await?;
         let q_lower = query.to_lowercase();
 
         let mut markets = Vec::new();
@@ -535,15 +559,7 @@ impl PolyClient {
             self.gamma_url, fetch_limit
         );
 
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
-        let raw: Vec<GammaMarket> = resp.json().await?;
+        let raw: Vec<GammaMarket> = self.api_get(&url).await?;
         let cat_lower = category.map(|c| c.to_lowercase());
 
         let mut markets = Vec::new();
@@ -577,15 +593,7 @@ impl PolyClient {
             self.gamma_url, limit, offset
         );
 
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
-        let raw: Vec<GammaMarket> = resp.json().await?;
+        let raw: Vec<GammaMarket> = self.api_get(&url).await?;
         let mut markets = Vec::new();
         for gm in raw {
             if let Some(m) = self.gamma_to_market(gm, false).await {
@@ -605,14 +613,7 @@ impl PolyClient {
             "{}/markets?active=true&closed=false&order=volume&ascending=false&limit={}&offset={}",
             self.gamma_url, limit, offset
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let raw: Vec<GammaMarket> = resp.json().await?;
+        let raw: Vec<GammaMarket> = self.api_get(&url).await?;
         let mut markets = Vec::new();
         for gm in raw {
             if let Some(m) = self.gamma_to_market(gm, false).await {
@@ -640,14 +641,7 @@ impl PolyClient {
             "{}/markets?closed=true&order=closedTime&ascending=false&limit={}&offset={}",
             self.gamma_url, limit, offset
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let raw: Vec<GammaClosedMarket> = resp.json().await?;
+        let raw: Vec<GammaClosedMarket> = self.api_get(&url).await?;
         let resolved = raw
             .into_iter()
             .filter_map(|m| {
@@ -687,17 +681,10 @@ impl PolyClient {
         condition_id: &str,
     ) -> Result<Option<MarketResolution>> {
         let url = format!("{}/markets/{}", self.gamma_url, condition_id);
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if resp.status().as_u16() == 404 {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let m: GammaClosedMarket = resp.json().await?;
+        let m: GammaClosedMarket = match self.api_get_optional(&url).await? {
+            Some(m) => m,
+            None => return Ok(None),
+        };
         let resolution = match derive_resolution(m.outcomes.as_deref(), m.outcome_prices.as_deref())
         {
             Some(r) => r,
@@ -727,17 +714,10 @@ impl PolyClient {
     /// Fetch a single market by its condition ID (hex string).
     pub async fn get_market_by_id(&self, condition_id: &str) -> Result<Option<Market>> {
         let url = format!("{}/markets/{}", self.gamma_url, condition_id);
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if resp.status().as_u16() == 404 {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let gm: GammaMarket = resp.json().await?;
+        let gm: GammaMarket = match self.api_get_optional(&url).await? {
+            Some(gm) => gm,
+            None => return Ok(None),
+        };
         Ok(self.gamma_to_market(gm, true).await)
     }
 
@@ -748,14 +728,7 @@ impl PolyClient {
             "{}/markets?clobTokenIds={}&limit=1",
             self.gamma_url, token_id
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let markets: Vec<GammaMarket> = resp.json().await?;
+        let markets: Vec<GammaMarket> = self.api_get(&url).await?;
         match markets.into_iter().next() {
             Some(gm) => Ok(self.gamma_to_market(gm, true).await),
             None => Ok(None),
@@ -784,14 +757,7 @@ impl PolyClient {
             self.gamma_url,
             urlencoded(&search_term)
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let markets: Vec<GammaMarket> = resp.json().await?;
+        let markets: Vec<GammaMarket> = self.api_get(&url).await?;
         // Find the market whose question matches exactly
         for gm in markets {
             if gm.question == question {
@@ -850,14 +816,7 @@ impl PolyClient {
     /// Fetch the full order book for a token ID.
     pub async fn get_order_book(&self, token_id: &str) -> Result<OrderBook> {
         let url = format!("{}/book?token_id={}", self.clob_url, token_id);
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let book: BookResponse = resp.json().await?;
+        let book: BookResponse = self.api_get(&url).await?;
 
         let parse_levels = |entries: Vec<BookEntry>| -> Vec<PriceLevel> {
             let mut levels: Vec<PriceLevel> = entries
@@ -1136,14 +1095,6 @@ impl PolyClient {
             "{}/positions?user={}&sizeThreshold=0.1&limit=500",
             self.data_url, address_str
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
         #[derive(Deserialize)]
         struct RawPosition {
             #[serde(rename = "asset", default)]
@@ -1166,7 +1117,7 @@ impl PolyClient {
             cash_pnl: Option<serde_json::Value>,
         }
 
-        let raw: Vec<RawPosition> = resp.json().await?;
+        let raw: Vec<RawPosition> = self.api_get(&url).await?;
         let mut positions: Vec<Position> = raw
             .into_iter()
             .map(|p| Position {
@@ -1267,14 +1218,6 @@ impl PolyClient {
             "{}/positions?user={}&sizeThreshold=0.1&limit=500",
             self.data_url, address
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-
         #[derive(Deserialize)]
         struct RawPosition {
             #[serde(rename = "asset", default)]
@@ -1297,7 +1240,7 @@ impl PolyClient {
             cash_pnl: Option<serde_json::Value>,
         }
 
-        let raw: Vec<RawPosition> = resp.json().await?;
+        let raw: Vec<RawPosition> = self.api_get(&url).await?;
         let mut positions: Vec<Position> = raw
             .into_iter()
             .map(|p| Position {
@@ -1776,14 +1719,7 @@ impl PolyClient {
             "{}/prices-history?market={}&interval={}&fidelity={}",
             self.clob_url, condition_id, interval, fidelity
         );
-        let resp = self
-            .throttled_send(|| self.http.get(&url))
-            .await
-            .map_err(net_err)?;
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        let body: serde_json::Value = resp.json().await?;
+        let body: serde_json::Value = self.api_get(&url).await?;
         let points = body
             .get("history")
             .and_then(|h| h.as_array())
