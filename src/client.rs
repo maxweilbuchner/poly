@@ -412,11 +412,9 @@ impl PolyClient {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
-        let _permit = self
-            .api_semaphore
-            .acquire()
-            .await
-            .expect("semaphore closed");
+        // The semaphore is never closed; if acquisition ever fails anyway,
+        // degrade to an unthrottled send rather than panicking mid-session.
+        let _permit = self.api_semaphore.acquire().await.ok();
         send_with_retry(build).await
     }
 
@@ -428,11 +426,8 @@ impl PolyClient {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
-        let _permit = self
-            .api_semaphore
-            .acquire()
-            .await
-            .expect("semaphore closed");
+        // See `throttled_send`: never panic on a failed acquire.
+        let _permit = self.api_semaphore.acquire().await.ok();
         build().send().await
     }
 
@@ -1196,7 +1191,7 @@ impl PolyClient {
                 let cid = cid.clone();
                 async move {
                     let result: Option<(Option<String>, bool, bool, Option<String>)> = async {
-                        let _permit = sem.acquire().await.expect("semaphore closed");
+                        let _permit = sem.acquire().await.ok();
                         let r = send_with_retry(|| http.get(&url)).await.ok()?;
                         if !r.status().is_success() {
                             return None;
@@ -1325,7 +1320,7 @@ impl PolyClient {
                 let cid = cid.clone();
                 async move {
                     let result: Option<(Option<String>, bool, bool, Option<String>)> = async {
-                        let _permit = sem.acquire().await.expect("semaphore closed");
+                        let _permit = sem.acquire().await.ok();
                         let r = send_with_retry(|| http.get(&url)).await.ok()?;
                         if !r.status().is_success() {
                             return None;
