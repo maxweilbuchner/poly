@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-06-17
+
 ### Added
 - WeatherBot tab (`7`) — a METAR-driven *entry* bot that auto-discovers every open °C **and °F** "highest/lowest temperature" market, detects when the day's extreme has locked the winning bracket (three independent gates: time-window, bracket-margin, price-band), and flags it for a near-riskless buy at 0.85–0.99. The bracket-margin gate measures headroom to the *next* bracket's flip point (`upper + 1` for highs, `lower - 1` for lows), so an interior single-degree winner clears the default 1° margin instead of being permanently blocked; ladders carry each bracket's true inclusive bounds parsed from the question wording (exact / `between A-B` / `or below` / `or higher`), so US °F ranges map odd-degree readings correctly. METAR readings (always °C) are converted into each market's native unit before the ladder comparison, so US °F cities are covered too. Flagging reads the **live CLOB best ask** for locked candidates — the gamma midpoint bifurcates to 0.00/1.00 and rarely lands in the actionable band, so it produced no flags. Arm/disarm (`o`) is the single live/paper switch and starts **DISARMED** on every launch so it never spends money unprompted. Disarmed: `Enter` on a flagged row opens the pre-filled buy screen for manual submission, and the bot paper-trades. Armed: auto-executes FOK buys under a per-trade USD cap (default `$5`), per-day count cap (default `3`), idempotency, and live-book re-check guards. Always-on paper-trading ledger records every signal's would-be fill and resolves it to a running PnL/win-rate, so the lock heuristic builds a measurable track record before arming. Responsive table reflows columns to terminal width; a leading `●` marks markets with a new METAR reading since the tab was last viewed.
 - `poly order <id>` — fetch fill status (status, size matched / original) for a single order. Closes the monitor-fills gap for scripted/agent use: after `poly buy` returns an order ID, the fill can now be polled directly instead of diffing `orders`/`positions`. Supports `--json`.
@@ -246,7 +248,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.5...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...HEAD
+[0.5.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.5...v0.5.0
 [0.4.5]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.4...v0.4.5
 [0.4.4]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.3...v0.4.4
 [0.4.3]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.2...v0.4.3
