@@ -10,8 +10,11 @@ all pass. After Phase 1, `cargo audit` passes with an **empty** ignore list
 (all four previously-ignored advisories eliminated); only warning-level
 (non-failing) advisories remain, documented in `.cargo/audit.toml`.
 
-Progress: Phase 0 DONE, Phase 1 DONE, Phase 2 DONE. Phase 3 (optional
-hardening) is next — nothing security-load-bearing remains.
+Progress: Phases 0–3 all DONE — the security remediation plan is complete.
+`cargo audit` passes with an empty ignore list. Next step is a **v0.6.0
+release** to ship the accumulated dependency/security work (see the end of
+this doc), gated on two user-only verifications (a real signed order and a
+TUI visual pass).
 
 ## Phase 0 — Quick hardening — DONE 2026-07-02
 
@@ -76,30 +79,61 @@ panic" — visually confirm the Balance net-worth panel's right-aligned
 "last tick" label still sits correctly on the border. Landed in `2552cbc`
 (bump) and `5c7d4ad` (tests).
 
-## Phase 3 — Optional hardening (NEXT, lower priority)
+## Phase 3 — Optional hardening — DONE 2026-07-02
 
-Nothing here is load-bearing; the security-relevant debt (unmaintained
-`ethers`, old TLS stack, `lru`) is fully cleared. These are polish.
+Nothing here was load-bearing; the security-relevant debt (unmaintained
+`ethers`, old TLS stack, `lru`) was already fully cleared by Phases 1–2.
 
-- **Zeroize secrets in memory.** `ClobAuth` (`src/auth.rs:13`) holds the CLOB
-  key/secret/passphrase as plain `String`s, and the EOA key is held by alloy's
-  `PrivateKeySigner` (`src/client.rs` `PolyClient.wallet`). alloy already
-  zeroizes the signer's key material on drop, so the remaining gap is
-  `ClobAuth`: wrap its three fields in `zeroize::Zeroizing<String>` (add the
-  `zeroize` crate) and add `#[derive(ZeroizeOnDrop)]` or a manual `Drop`.
-  Low value while the same secrets live in `.env`/`config.toml` on disk in
-  plaintext; only meaningful against a core-dump / same-host memory-scrape
-  threat model. If done, keep the existing redacting `Debug` (Phase 0) intact.
-- **`poly derive-keys` scrollback hint** (`src/main.rs`, `cmd_derive_keys`,
-  ~L1140): it prints the API secret and passphrase to stdout by design (the
-  user must copy them into `.env`). Acceptable, but consider appending a
-  one-line "clear your terminal scrollback after copying" note.
+- **Zeroize CLOB secrets** — DONE. `ClobAuth` (`src/auth.rs`) now derives
+  `ZeroizeOnDrop` (added the `zeroize` crate), wiping the key/secret/passphrase
+  heap buffers when the struct or any clone drops. The EOA key is already
+  zeroized by alloy's `PrivateKeySigner`. The Phase 0 redacting `Debug` is
+  intact.
+- **`poly derive-keys` scrollback hint** — DONE. `cmd_derive_keys`
+  (`src/main.rs`) now prints a reminder to clear terminal scrollback after
+  copying the secrets.
 - **Remaining `cargo audit` warnings are upstream, not actionable here.** Four
   warning-level (non-failing) advisories persist — `derivative`, `paste`,
   `proc-macro-error2` (unmaintained) and `anyhow` RUSTSEC-2026-0190 (downcast
   unsoundness) — all pulled transitively by `alloy`. They clear when alloy
-  updates its deps; do not attempt to patch or ignore them, just re-check on
-  each `alloy` bump.
+  updates its deps; do not patch or ignore them, just re-check on each `alloy`
+  bump.
+
+Landed in `8dc8b68`.
+
+## Plan complete — the security remediation is done
+
+Phases 0–3 are all landed. `cargo audit` passes with an **empty** ignore list,
+`ethers`/old-TLS/`lru` are gone, secrets are redacted in `Debug` and zeroized
+on drop. There is no Phase 4 of *this* plan.
+
+## Next step — cut a release (v0.6.0)
+
+The Phase 1–3 work (alloy, reqwest/tungstenite, ratatui, zeroize) is a large
+dependency/security change sitting under `[Unreleased]` in `CHANGELOG.md`; it
+should ship. Per the "Releasing" checklist in `CLAUDE.md`:
+
+1. Bump `version` in `Cargo.toml` `0.5.0` → **`0.6.0`** (minor: no breaking
+   CLI/API change, but a substantial dependency swap and a new user-visible
+   `derive-keys` hint), then `cargo update -p poly` to sync `Cargo.lock`.
+2. Move the `[Unreleased]` entries into a dated `## [0.6.0] - <date>` section
+   and add the compare link at the bottom of `CHANGELOG.md`.
+3. Commit, push, then **create and push the git tag** (`git tag v0.6.0 &&
+   git push origin v0.6.0`) — the tag push is what triggers the CI release
+   pipeline. Never skip the tag.
+
+**Before tagging, do the two user-only verifications that Phases 1–2 could not
+automate** — they gate confidence in this release:
+
+- **Real signed order** (Phase 1 residual): place one small live order (or a
+  `--dry-run` plus a genuine buy with funded credentials). The EIP-712 digests
+  are proven byte-identical, and the signature is encoded to match ethers'
+  `r||s||v` (v∈{27,28}), but only a live CLOB accept/reject confirms
+  wire-compatibility end-to-end.
+- **TUI visual pass** (Phase 2 residual): launch `poly`, open the Balance tab,
+  and confirm the net-worth panel's right-aligned "last tick" label sits
+  correctly on the border after the `block::Title` → `Line` swap. The render
+  smoke tests only assert "no panic," not layout.
 
 ## Other open items (not phased)
 
