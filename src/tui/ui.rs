@@ -702,3 +702,45 @@ fn render_redeem_all_confirm(f: &mut Frame, area: Rect, app: &App) {
     .alignment(Alignment::Center);
     f.render_widget(footer, sections[2]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_app;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    // Smoke-test the render paths touched by the ratatui 0.30 bump: the
+    // top-level layout (`Frame::area`), every tab's content dispatch (incl.
+    // the Balance net-worth panel's right-aligned `Line` title), and the
+    // OrderEntry overlay (`set_cursor_position`). Asserts only that drawing a
+    // frame does not panic — rendering has no other automated coverage.
+    fn render_ok(app: &mut App) {
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+    }
+
+    #[test]
+    fn every_tab_renders_without_panic() {
+        for tab in [
+            Tab::Markets,
+            Tab::Positions,
+            Tab::Balance,
+            Tab::Analytics,
+            Tab::Observer,
+            Tab::WeatherBot,
+            Tab::Viewer,
+        ] {
+            let mut app = test_app();
+            app.active_tab = tab;
+            app.screen_stack = vec![Screen::MarketList];
+            render_ok(&mut app);
+        }
+    }
+
+    #[test]
+    fn order_entry_overlay_renders_without_panic() {
+        let mut app = test_app();
+        app.screen_stack.push(Screen::OrderEntry);
+        render_ok(&mut app);
+    }
+}
