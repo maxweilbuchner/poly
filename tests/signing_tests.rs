@@ -6,9 +6,10 @@
 //! Any change to the Order typehash, field ordering, scaling, or domain
 //! separator will break them.
 
-use ethers::signers::{LocalWallet, Signer};
-use ethers::types::{H160, U256};
-use poly::client::{order_eip712_digest, OrderSigningInputs};
+use alloy::primitives::{Address, B256, U256};
+use alloy::signers::local::PrivateKeySigner;
+use alloy::signers::SignerSync;
+use poly::client::{eip712_sig_hex, order_eip712_digest, OrderSigningInputs};
 use std::str::FromStr;
 
 // A deterministic test key — not associated with any real funds.
@@ -18,8 +19,8 @@ const TEST_SIGNER_ADDR: &str = "0x686C505e1Fc4510A27f13D0fBEAb3aec056b2237";
 // A distinct address standing in for a proxy/funder wallet.
 const TEST_FUNDER_ADDR: &str = "0x1234567890123456789012345678901234567890";
 
-fn wallet() -> LocalWallet {
-    LocalWallet::from_str(TEST_PRIVKEY).unwrap()
+fn wallet() -> PrivateKeySigner {
+    PrivateKeySigner::from_str(TEST_PRIVKEY).unwrap()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -29,11 +30,12 @@ fn hex(b: &[u8]) -> String {
 fn base_inputs() -> OrderSigningInputs {
     OrderSigningInputs {
         salt: U256::from(12345u64),
-        maker: H160::from_str(TEST_SIGNER_ADDR).unwrap(),
-        signer: H160::from_str(TEST_SIGNER_ADDR).unwrap(),
+        maker: Address::from_str(TEST_SIGNER_ADDR).unwrap(),
+        signer: Address::from_str(TEST_SIGNER_ADDR).unwrap(),
         // Real-looking CLOB token ID.
-        token_id: U256::from_dec_str(
+        token_id: U256::from_str_radix(
             "71321045679252212594626385532706912750332728571942914218458193776864606742198",
+            10,
         )
         .unwrap(),
         // 10 shares at 0.65 on a buy: cost = 6.5 pUSD, scaled = 6_500_000; size = 10_000_000.
@@ -88,7 +90,7 @@ fn neg_risk_digest_matches_v2_reference() {
 #[test]
 fn proxy_buy_digest_matches_v2_reference() {
     let inputs = OrderSigningInputs {
-        maker: H160::from_str(TEST_FUNDER_ADDR).unwrap(),
+        maker: Address::from_str(TEST_FUNDER_ADDR).unwrap(),
         signature_type: 1,
         ..base_inputs()
     };
@@ -118,10 +120,10 @@ fn eoa_buy_signature_is_deterministic() {
     // signature is reproducible given the same key and digest.
     let inputs = base_inputs();
     let digest = order_eip712_digest(&inputs);
-    let sig = wallet().sign_hash(digest.into()).unwrap();
+    let sig = wallet().sign_hash_sync(&B256::from(digest)).unwrap();
     // Locked from current Rust implementation; if `eoa_buy_digest_matches_v2_reference`
     // passes but this fails, k256 deterministic-nonce behaviour changed.
-    let sig_hex = format!("0x{}", sig);
+    let sig_hex = eip712_sig_hex(&sig);
     assert!(sig_hex.starts_with("0x"));
     assert_eq!(sig_hex.len(), 2 + 130);
 }

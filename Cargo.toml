@@ -28,7 +28,14 @@ tokio-util = "0.7"
 reqwest = { version = "0.11", features = ["json", "rustls-tls"] }
 
 # Blockchain / EIP-712 signing
-ethers = { version = "2.0", features = ["abigen", "rustls"] }
+alloy = { version = "2.1", default-features = false, features = [
+    "std",
+    "contract",
+    "provider-http",
+    "signer-local",
+    "network",
+    "reqwest-rustls-tls",
+] }
 
 # CLOB HMAC auth
 hmac = "0.12"

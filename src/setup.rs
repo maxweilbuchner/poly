@@ -168,8 +168,8 @@ pub fn validate_private_key(input: &str) -> std::result::Result<String, String> 
         key.to_string()
     };
 
-    use std::str::FromStr;
-    ethers::signers::LocalWallet::from_str(&normalized)
+    normalized
+        .parse::<alloy::signers::local::PrivateKeySigner>()
         .map_err(|_| "Not a valid secp256k1 private key (out of curve range).".to_string())?;
 
     Ok(normalized)

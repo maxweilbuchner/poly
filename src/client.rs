@@ -1,10 +1,10 @@
-use ethers::providers::{Http, Provider};
-use ethers::signers::{LocalWallet, Signer};
-use ethers::types::{H160, U256};
+use alloy::primitives::{keccak256, Address, B256, U256};
+use alloy::signers::local::PrivateKeySigner;
+use alloy::signers::SignerSync;
+use alloy::sol;
 use rand::Rng;
 use reqwest::Client;
 use serde::Deserialize;
-use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -93,8 +93,8 @@ const NEG_RISK_CTF_EXCHANGE: &str = "0xe2222d279d744050d28e00520010520000310F59"
 #[derive(Debug, Clone)]
 pub struct OrderSigningInputs {
     pub salt: U256,
-    pub maker: H160,
-    pub signer: H160,
+    pub maker: Address,
+    pub signer: Address,
     pub token_id: U256,
     pub maker_amount: u64,
     pub taker_amount: u64,
@@ -114,78 +114,78 @@ pub struct OrderSigningInputs {
 pub fn order_eip712_digest(i: &OrderSigningInputs) -> [u8; 32] {
     // V2 typehash — 11 fields, no taker/expiration/nonce/feeRateBps. Field
     // order matches `clob-client-v2/src/order-utils/model/ctfExchangeV2TypedData.ts`.
-    let type_hash = ethers::utils::keccak256(
+    let type_hash = keccak256(
         b"Order(uint256 salt,address maker,address signer,uint256 tokenId,uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,uint256 timestamp,bytes32 metadata,bytes32 builder)",
     );
 
-    let domain_type_hash = ethers::utils::keccak256(
+    let domain_type_hash = keccak256(
         b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
     );
-    let domain_name_hash = ethers::utils::keccak256(b"Polymarket CTF Exchange");
-    let domain_version_hash = ethers::utils::keccak256(b"2");
+    let domain_name_hash = keccak256(b"Polymarket CTF Exchange");
+    let domain_version_hash = keccak256(b"2");
     let chain_id = U256::from(137u64);
     let exchange_addr = if i.neg_risk {
         NEG_RISK_CTF_EXCHANGE
     } else {
         CTF_EXCHANGE
     };
-    let verifying_contract: H160 = exchange_addr.parse().expect("valid CTF exchange address");
+    let verifying_contract: Address = exchange_addr.parse().expect("valid CTF exchange address");
 
     let domain_separator = {
         let mut enc = Vec::with_capacity(5 * 32);
-        enc.extend_from_slice(&domain_type_hash);
-        enc.extend_from_slice(&domain_name_hash);
-        enc.extend_from_slice(&domain_version_hash);
+        enc.extend_from_slice(domain_type_hash.as_slice());
+        enc.extend_from_slice(domain_name_hash.as_slice());
+        enc.extend_from_slice(domain_version_hash.as_slice());
+        enc.extend_from_slice(&chain_id.to_be_bytes::<32>());
         let mut v = [0u8; 32];
-        chain_id.to_big_endian(&mut v);
+        v[12..].copy_from_slice(verifying_contract.as_slice());
         enc.extend_from_slice(&v);
-        let mut v = [0u8; 32];
-        v[12..].copy_from_slice(verifying_contract.as_bytes());
-        enc.extend_from_slice(&v);
-        ethers::utils::keccak256(enc)
+        keccak256(&enc)
     };
 
     let struct_hash = {
         let mut enc = Vec::with_capacity(12 * 32);
-        enc.extend_from_slice(&type_hash);
+        enc.extend_from_slice(type_hash.as_slice());
+        enc.extend_from_slice(&i.salt.to_be_bytes::<32>());
         let mut v = [0u8; 32];
-        i.salt.to_big_endian(&mut v);
+        v[12..].copy_from_slice(i.maker.as_slice());
         enc.extend_from_slice(&v);
         let mut v = [0u8; 32];
-        v[12..].copy_from_slice(i.maker.as_bytes());
+        v[12..].copy_from_slice(i.signer.as_slice());
         enc.extend_from_slice(&v);
-        let mut v = [0u8; 32];
-        v[12..].copy_from_slice(i.signer.as_bytes());
-        enc.extend_from_slice(&v);
-        let mut v = [0u8; 32];
-        i.token_id.to_big_endian(&mut v);
-        enc.extend_from_slice(&v);
-        let mut v = [0u8; 32];
-        U256::from(i.maker_amount).to_big_endian(&mut v);
-        enc.extend_from_slice(&v);
-        let mut v = [0u8; 32];
-        U256::from(i.taker_amount).to_big_endian(&mut v);
-        enc.extend_from_slice(&v);
+        enc.extend_from_slice(&i.token_id.to_be_bytes::<32>());
+        enc.extend_from_slice(&U256::from(i.maker_amount).to_be_bytes::<32>());
+        enc.extend_from_slice(&U256::from(i.taker_amount).to_be_bytes::<32>());
         let mut v = [0u8; 32];
         v[31] = i.side_u8;
         enc.extend_from_slice(&v);
         let mut v = [0u8; 32];
         v[31] = i.signature_type;
         enc.extend_from_slice(&v);
-        let mut v = [0u8; 32];
-        U256::from(i.timestamp_ms).to_big_endian(&mut v);
-        enc.extend_from_slice(&v);
+        enc.extend_from_slice(&U256::from(i.timestamp_ms).to_be_bytes::<32>());
         enc.extend_from_slice(&i.metadata);
         enc.extend_from_slice(&i.builder);
-        ethers::utils::keccak256(enc)
+        keccak256(&enc)
     };
 
     let mut msg = [0u8; 66];
     msg[0] = 0x19;
     msg[1] = 0x01;
-    msg[2..34].copy_from_slice(&domain_separator);
-    msg[34..66].copy_from_slice(&struct_hash);
-    ethers::utils::keccak256(msg)
+    msg[2..34].copy_from_slice(domain_separator.as_slice());
+    msg[34..66].copy_from_slice(struct_hash.as_slice());
+    keccak256(msg).0
+}
+
+/// Encode an EIP-712 signature as `0x` + 65-byte hex (`r || s || v`) with the
+/// legacy `v ∈ {27, 28}` recovery convention the Polymarket CLOB expects. This
+/// reproduces byte-for-byte what ethers' `Signature` Display produced before
+/// the alloy migration, so signed orders stay wire-compatible.
+pub fn eip712_sig_hex(sig: &alloy::primitives::Signature) -> String {
+    let mut out = [0u8; 65];
+    out[..32].copy_from_slice(&sig.r().to_be_bytes::<32>());
+    out[32..64].copy_from_slice(&sig.s().to_be_bytes::<32>());
+    out[64] = 27 + sig.v() as u8;
+    format!("0x{}", hex::encode(out))
 }
 // V2 collateral: pUSD (Polymarket USD), 6 decimals, ERC-20 on Polygon. Backed
 // 1:1 by USDC via the Collateral Onramp. Replaces USDC.e at the V2 cutover.
@@ -193,20 +193,20 @@ const COLLATERAL_ADDRESS: &str = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB";
 /// Gnosis ConditionalTokens contract — holds ERC-1155 outcome tokens and handles redemption.
 const CTF_ADDRESS: &str = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045";
 
-ethers::contract::abigen!(
-    ERC20,
-    r#"[
-        function balanceOf(address account) external view returns (uint256)
-        function allowance(address owner, address spender) external view returns (uint256)
-    ]"#
-);
+sol! {
+    #[sol(rpc)]
+    contract ERC20 {
+        function balanceOf(address account) external view returns (uint256);
+        function allowance(address owner, address spender) external view returns (uint256);
+    }
+}
 
-ethers::contract::abigen!(
-    ConditionalTokens,
-    r#"[
-        function redeemPositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] indexSets) external
-    ]"#
-);
+sol! {
+    #[sol(rpc)]
+    contract ConditionalTokens {
+        function redeemPositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] indexSets) external;
+    }
+}
 
 // ── Raw Gamma API types ───────────────────────────────────────────────────────
 
@@ -345,10 +345,13 @@ const MAX_CONCURRENT_REQUESTS: usize = 8;
 #[derive(Clone)]
 pub struct PolyClient {
     http: Client,
-    wallet: Option<LocalWallet>,
-    funder_address: Option<H160>,
+    wallet: Option<PrivateKeySigner>,
+    funder_address: Option<Address>,
     pub auth: Option<ClobAuth>,
-    provider: Option<Provider<Http>>,
+    /// Polygon RPC endpoint (`POLYGON_RPC_URL`). Providers are built on demand
+    /// from this in the few methods that touch the chain, avoiding alloy's
+    /// verbose concrete provider type in the struct.
+    rpc_url: Option<String>,
     gamma_url: String,
     clob_url: String,
     data_url: String,
@@ -363,9 +366,8 @@ impl PolyClient {
         auth: Option<ClobAuth>,
         rpc_url: Option<String>,
     ) -> Self {
-        let wallet = private_key.and_then(|k| LocalWallet::from_str(&k).ok());
-        let funder_address = funder_address_str.and_then(|a| a.parse::<H160>().ok());
-        let provider = rpc_url.and_then(|u| Provider::<Http>::try_from(u).ok());
+        let wallet = private_key.and_then(|k| k.parse::<PrivateKeySigner>().ok());
+        let funder_address = funder_address_str.and_then(|a| a.parse::<Address>().ok());
         let http = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
@@ -375,7 +377,7 @@ impl PolyClient {
             wallet,
             funder_address,
             auth,
-            provider,
+            rpc_url,
             gamma_url: GAMMA_API.to_string(),
             clob_url: crate::config::clob_url_override().unwrap_or_else(|| CLOB_API.to_string()),
             data_url: DATA_API.to_string(),
@@ -395,7 +397,7 @@ impl PolyClient {
             wallet: None,
             funder_address: None,
             auth: None,
-            provider: None,
+            rpc_url: None,
             gamma_url: gamma_url.to_string(),
             clob_url: clob_url.to_string(),
             data_url: data_url.to_string(),
@@ -416,7 +418,7 @@ impl PolyClient {
         auth: ClobAuth,
     ) -> Self {
         let mut c = Self::new_test(gamma_url, clob_url, data_url);
-        c.wallet = LocalWallet::from_str(private_key).ok();
+        c.wallet = private_key.parse::<PrivateKeySigner>().ok();
         c.auth = Some(auth);
         c
     }
@@ -846,10 +848,7 @@ impl PolyClient {
 
     /// USDC balance on-chain (Polygon mainnet).
     pub async fn get_balance(&self) -> Result<f64> {
-        let provider = self
-            .provider
-            .as_ref()
-            .ok_or_else(|| AppError::Auth("No RPC URL configured (POLYGON_RPC_URL)".into()))?;
+        let provider = self.read_provider()?;
         let address = self
             .funder_address
             .or_else(|| self.wallet.as_ref().map(|w| w.address()))
@@ -857,10 +856,10 @@ impl PolyClient {
                 AppError::Auth("No wallet or funder address configured (POLY_PRIVATE_KEY)".into())
             })?;
 
-        let usdc: H160 = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
-        let contract = ERC20::new(usdc, provider.clone().into());
-        let raw: U256 = contract
-            .balance_of(address)
+        let usdc: Address = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
+        let contract = ERC20::new(usdc, &provider);
+        let raw = contract
+            .balanceOf(address)
             .call()
             .await
             .map_err(AppError::other)?;
@@ -869,10 +868,7 @@ impl PolyClient {
 
     /// USDC allowance granted to the CTF Exchange.
     pub async fn get_allowance(&self) -> Result<f64> {
-        let provider = self
-            .provider
-            .as_ref()
-            .ok_or_else(|| AppError::Auth("No RPC URL configured (POLYGON_RPC_URL)".into()))?;
+        let provider = self.read_provider()?;
         let address = self
             .funder_address
             .or_else(|| self.wallet.as_ref().map(|w| w.address()))
@@ -880,10 +876,10 @@ impl PolyClient {
                 AppError::Auth("No wallet or funder address configured (POLY_PRIVATE_KEY)".into())
             })?;
 
-        let usdc: H160 = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
-        let spender: H160 = CTF_EXCHANGE.parse().map_err(AppError::other)?;
-        let contract = ERC20::new(usdc, provider.clone().into());
-        let raw: U256 = contract
+        let usdc: Address = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
+        let spender: Address = CTF_EXCHANGE.parse().map_err(AppError::other)?;
+        let contract = ERC20::new(usdc, &provider);
+        let raw = contract
             .allowance(address, spender)
             .call()
             .await
@@ -1402,18 +1398,16 @@ impl PolyClient {
         // V2: fees are protocol-set at match time and not part of the signed order.
         let (auth, wallet) = self.require_auth()?;
 
-        let salt = {
-            let mut rng = rand::rng();
-            U256::from(rng.random_range(1u64..=9_007_199_254_740_991u64))
-        };
+        let salt_u64 = rand::rng().random_range(1u64..=9_007_199_254_740_991u64);
+        let salt = U256::from(salt_u64);
 
-        let token_id_u256 = U256::from_dec_str(token_id)
+        let token_id_u256 = U256::from_str_radix(token_id, 10)
             .map_err(|_| format!("Invalid token_id (must be decimal integer): {}", token_id))?;
 
         let signer = wallet.address();
         let maker = self.funder_address.unwrap_or(signer);
         // `taker` is unsigned in V2 (sent in JSON body, not in EIP-712 struct).
-        let taker = H160::zero();
+        let taker = Address::ZERO;
         let timestamp_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -1464,15 +1458,17 @@ impl PolyClient {
             neg_risk,
         });
 
-        let signature = wallet.sign_hash(digest.into()).map_err(AppError::other)?;
-        let sig_str = format!("0x{}", signature);
+        let signature = wallet
+            .sign_hash_sync(&B256::from(digest))
+            .map_err(AppError::other)?;
+        let sig_str = eip712_sig_hex(&signature);
 
         let zero_bytes32 = format!("0x{}", "0".repeat(64));
         // V2 JSON body: `salt` is an integer (V2 SDK does parseInt(order.salt, 10));
         // `taker` and `expiration` are unsigned server-side fields kept here for the API.
         let body = serde_json::json!({
             "order": {
-                "salt": salt.as_u64(),
+                "salt": salt_u64,
                 "maker": format!("{:#x}", maker),
                 "signer": format!("{:#x}", signer),
                 "taker": format!("{:#x}", taker),
@@ -1618,9 +1614,6 @@ impl PolyClient {
         let wallet = self.wallet.as_ref().ok_or_else(|| {
             AppError::Auth("POLY_PRIVATE_KEY required for on-chain redemption".into())
         })?;
-        let provider = self.provider.as_ref().ok_or_else(|| {
-            AppError::Auth("POLYGON_RPC_URL required for on-chain redemption".into())
-        })?;
 
         // If a distinct funder/proxy address is configured, the CTF tokens live there
         // and the EOA cannot redeem directly.
@@ -1641,23 +1634,30 @@ impl PolyClient {
         let offset = 32usize.saturating_sub(decoded.len());
         cid_bytes[offset..].copy_from_slice(&decoded[..decoded.len().min(32)]);
 
-        let ctf_addr: H160 = CTF_ADDRESS.parse().map_err(AppError::other)?;
-        let collateral: H160 = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
+        let ctf_addr: Address = CTF_ADDRESS.parse().map_err(AppError::other)?;
+        let collateral: Address = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
 
-        use ethers::middleware::SignerMiddleware;
-        let signer = SignerMiddleware::new(provider.clone(), wallet.clone().with_chain_id(137u64));
-        let client = std::sync::Arc::new(signer);
-        let ctf = ConditionalTokens::new(ctf_addr, client);
+        let rpc = self.rpc_url.as_ref().ok_or_else(|| {
+            AppError::Auth("POLYGON_RPC_URL required for on-chain redemption".into())
+        })?;
+        let eth_wallet = alloy::network::EthereumWallet::from(wallet.clone());
+        let provider = alloy::providers::ProviderBuilder::new()
+            .wallet(eth_wallet)
+            .connect_http(rpc.parse().map_err(AppError::other)?);
+        let ctf = ConditionalTokens::new(ctf_addr, &provider);
 
-        let parent = [0u8; 32];
+        let parent = B256::ZERO;
+        let condition = B256::from(cid_bytes);
         let index_sets = vec![U256::from(1u64), U256::from(2u64)];
 
-        let call = ctf.redeem_positions(collateral, parent, cid_bytes, index_sets);
-        let pending = call.send().await.map_err(AppError::other)?;
-        let receipt = pending
+        let receipt = ctf
+            .redeemPositions(collateral, parent, condition, index_sets)
+            .send()
             .await
             .map_err(AppError::other)?
-            .ok_or_else(|| AppError::Other("Transaction dropped from mempool".into()))?;
+            .get_receipt()
+            .await
+            .map_err(AppError::other)?;
 
         Ok(format!("{:#x}", receipt.transaction_hash))
     }
@@ -1835,7 +1835,7 @@ impl PolyClient {
         })
     }
 
-    fn require_auth(&self) -> Result<(&ClobAuth, &LocalWallet)> {
+    fn require_auth(&self) -> Result<(&ClobAuth, &PrivateKeySigner)> {
         let auth = self.auth.as_ref().ok_or_else(|| {
             AppError::Auth(
                 "No CLOB credentials configured (POLY_API_KEY / POLY_API_SECRET / POLY_API_PASSPHRASE)".into()
@@ -1845,6 +1845,16 @@ impl PolyClient {
             AppError::Auth("No wallet private key configured (POLY_PRIVATE_KEY)".into())
         })?;
         Ok((auth, wallet))
+    }
+
+    /// Build a read-only HTTP provider from the configured Polygon RPC URL.
+    fn read_provider(&self) -> Result<impl alloy::providers::Provider> {
+        let url = self
+            .rpc_url
+            .as_ref()
+            .ok_or_else(|| AppError::Auth("No RPC URL configured (POLYGON_RPC_URL)".into()))?;
+        Ok(alloy::providers::ProviderBuilder::new()
+            .connect_http(url.parse().map_err(AppError::other)?))
     }
 
     /// Returns `true` when both a wallet private key and CLOB API credentials are present.
@@ -1932,55 +1942,50 @@ impl PolyClient {
         // ── EIP-712 ClobAuth signing ──────────────────────────────────────────
         // Domain has no verifyingContract (3-field variant)
         let domain_type_hash =
-            ethers::utils::keccak256(b"EIP712Domain(string name,string version,uint256 chainId)");
-        let domain_name_hash = ethers::utils::keccak256(b"ClobAuthDomain");
-        let domain_version_hash = ethers::utils::keccak256(b"1");
+            keccak256(b"EIP712Domain(string name,string version,uint256 chainId)");
+        let domain_name_hash = keccak256(b"ClobAuthDomain");
+        let domain_version_hash = keccak256(b"1");
 
         let domain_separator = {
             let mut enc = Vec::with_capacity(4 * 32);
-            enc.extend_from_slice(&domain_type_hash);
-            enc.extend_from_slice(&domain_name_hash);
-            enc.extend_from_slice(&domain_version_hash);
-            let mut v = [0u8; 32];
-            U256::from(137u64).to_big_endian(&mut v);
-            enc.extend_from_slice(&v);
-            ethers::utils::keccak256(enc)
+            enc.extend_from_slice(domain_type_hash.as_slice());
+            enc.extend_from_slice(domain_name_hash.as_slice());
+            enc.extend_from_slice(domain_version_hash.as_slice());
+            enc.extend_from_slice(&U256::from(137u64).to_be_bytes::<32>());
+            keccak256(&enc)
         };
 
-        let type_hash = ethers::utils::keccak256(
-            b"ClobAuth(address address,string timestamp,uint256 nonce,string message)",
-        );
+        let type_hash =
+            keccak256(b"ClobAuth(address address,string timestamp,uint256 nonce,string message)");
 
         let message = "This message attests that I control the given wallet";
-        let timestamp_hash = ethers::utils::keccak256(timestamp.as_bytes());
-        let message_hash = ethers::utils::keccak256(message.as_bytes());
+        let timestamp_hash = keccak256(timestamp.as_bytes());
+        let message_hash = keccak256(message.as_bytes());
 
         let nonce_val: u64 = if self.funder_address.is_some() { 2 } else { 0 };
         let struct_hash = {
             let mut enc = Vec::with_capacity(5 * 32);
-            enc.extend_from_slice(&type_hash);
+            enc.extend_from_slice(type_hash.as_slice());
             let mut v = [0u8; 32];
-            v[12..].copy_from_slice(address.as_bytes());
+            v[12..].copy_from_slice(address.as_slice());
             enc.extend_from_slice(&v);
-            enc.extend_from_slice(&timestamp_hash);
-            let mut v = [0u8; 32];
-            U256::from(nonce_val).to_big_endian(&mut v);
-            enc.extend_from_slice(&v);
-            enc.extend_from_slice(&message_hash);
-            ethers::utils::keccak256(enc)
+            enc.extend_from_slice(timestamp_hash.as_slice());
+            enc.extend_from_slice(&U256::from(nonce_val).to_be_bytes::<32>());
+            enc.extend_from_slice(message_hash.as_slice());
+            keccak256(&enc)
         };
 
         let digest = {
             let mut msg = [0u8; 66];
             msg[0] = 0x19;
             msg[1] = 0x01;
-            msg[2..34].copy_from_slice(&domain_separator);
-            msg[34..66].copy_from_slice(&struct_hash);
-            ethers::utils::keccak256(msg)
+            msg[2..34].copy_from_slice(domain_separator.as_slice());
+            msg[34..66].copy_from_slice(struct_hash.as_slice());
+            keccak256(msg)
         };
 
-        let signature = wallet.sign_hash(digest.into()).map_err(AppError::other)?;
-        let sig_str = format!("0x{}", signature);
+        let signature = wallet.sign_hash_sync(&digest).map_err(AppError::other)?;
+        let sig_str = eip712_sig_hex(&signature);
         let addr_str = format!("{:#x}", address);
 
         // ── POST /auth/api-key ────────────────────────────────────────────────

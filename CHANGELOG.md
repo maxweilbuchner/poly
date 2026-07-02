@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Replaced the unmaintained `ethers` 2.0 dependency with `alloy` for all EIP-712 order signing, key handling, address types, and on-chain reads/redemption. EIP-712 order digests are byte-identical (verified against the unchanged `tests/signing_tests.rs` golden vectors) and signed orders stay wire-compatible (`r || s || v` with the legacy `v ∈ {27,28}` convention preserved explicitly). This removes `ethers`' transitive old-rustls/`ring` 0.16 stack; the remaining old `rustls-webpki` advisories now trace only to the direct `reqwest` 0.11 / `tokio-tungstenite` 0.20 deps and are cleared by bumping those.
+
 ## [0.5.0] - 2026-06-17
 
 ### Added
