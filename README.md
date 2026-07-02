@@ -195,7 +195,7 @@ cargo build --release
 ./target/release/poly --help
 ```
 
-Requires Rust 1.88+. SQLite is bundled (no system dependency).
+Requires Rust 1.91+. SQLite is bundled (no system dependency).
 
 ## Architecture
 

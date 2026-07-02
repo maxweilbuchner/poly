@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-07-02
+
 ### Changed
 - Replaced the unmaintained `ethers` 2.0 dependency with `alloy` for all EIP-712 order signing, key handling, address types, and on-chain reads/redemption. EIP-712 order digests are byte-identical (verified against the unchanged `tests/signing_tests.rs` golden vectors) and signed orders stay wire-compatible (`r || s || v` with the legacy `v ∈ {27,28}` convention preserved explicitly).
 - Bumped `reqwest` 0.11 → 0.13 and `tokio-tungstenite` 0.20 → 0.29, removing the last consumers of the old `rustls` 0.21 / `rustls-webpki` 0.101 / `ring` 0.16 stack.
@@ -258,7 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...HEAD
+[0.6.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...v0.6.0
 [0.5.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.5...v0.5.0
 [0.4.5]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.4...v0.4.5
 [0.4.4]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.3...v0.4.4
