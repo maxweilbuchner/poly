@@ -22,7 +22,7 @@ variables:
 
 fmt:
   stage: check
-  image: rust:1.88
+  image: rust:1.91
   <<: *rust-cache
   script:
     - rustup component add rustfmt
@@ -30,7 +30,7 @@ fmt:
 
 clippy:
   stage: check
-  image: rust:1.88
+  image: rust:1.91
   <<: *rust-cache
   script:
     - rustup component add clippy
@@ -40,7 +40,7 @@ clippy:
 # so it passes on known/deferred advisories but fails on any *new* one.
 audit:
   stage: check
-  image: rust:1.88
+  image: rust:1.91
   cache:
     - key: ${CI_COMMIT_REF_SLUG}
       paths:
@@ -57,7 +57,7 @@ audit:
 
 test:
   stage: test
-  image: rust:1.88
+  image: rust:1.91
   <<: *rust-cache
   script:
     - cargo test --all-targets
@@ -69,7 +69,7 @@ test:
 
 build-linux:
   stage: build
-  image: rust:1.88
+  image: rust:1.91
   <<: *rust-cache
   script:
     - cargo build --release
