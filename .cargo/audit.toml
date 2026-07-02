@@ -12,17 +12,16 @@
 # rustls-webpki RUSTSEC-2026-0104/0098/0099) no longer fire, so the ignore
 # list is now empty.
 #
-# ── Remaining: ratatui 0.27 -> lru (Phase 2) ─────────────────────────────────
-# The `lru` unsoundness (RUSTSEC-2026-0002) is warning-level (non-failing) and
-# reachable only inside ratatui's internal cache; it clears with the deferred
-# ratatui major bump. It is intentionally NOT ignored so it stays visible.
+# ── ratatui 0.27 -> 0.30: DONE ────────────────────────────────────────────────
+# The `lru` unsoundness (RUSTSEC-2026-0002) came in via ratatui's internal
+# cache; the ratatui/crossterm bump cleared it. No longer present.
 
 [advisories]
 ignore = []
 
 # Unmaintained/unsound advisories are warnings (non-failing) by default and are
 # left visible in the audit output as a standing reminder of remaining upgrade
-# debt: lru (RUSTSEC-2026-0002, via ratatui), plus transitive unmaintained
-# crates pulled by alloy (derivative, proc-macro-error2, paste) and the anyhow
-# downcast unsoundness (RUSTSEC-2026-0190). None are failing-level; revisit if
-# any is upgraded to a vulnerability.
+# debt: transitive unmaintained crates pulled by alloy (derivative,
+# proc-macro-error2, paste) and the anyhow downcast unsoundness
+# (RUSTSEC-2026-0190). None are failing-level; revisit if any is upgraded to a
+# vulnerability.

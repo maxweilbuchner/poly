@@ -259,11 +259,11 @@ fn render_net_worth_chart(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ))
         .title(
-            ratatui::widgets::block::Title::from(Span::styled(
+            Line::from(Span::styled(
                 last_label,
                 Style::default().fg(theme::VERY_DIM),
             ))
-            .alignment(ratatui::layout::Alignment::Right),
+            .right_aligned(),
         )
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL_BG));

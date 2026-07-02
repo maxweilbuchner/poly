@@ -20,10 +20,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // Fill the full terminal with the theme background so margins aren't black.
     f.render_widget(
         Block::default().style(Style::default().bg(theme::BG)),
-        f.size(),
+        f.area(),
     );
 
-    let area = f.size().inner(Margin {
+    let area = f.area().inner(Margin {
         horizontal: 2,
         vertical: 1,
     });
@@ -59,7 +59,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // Render global modal overlays on top of everything.
     // OrderEntry and CloseConfirm are drawn here so they work from any tab.
-    let full = f.size();
+    let full = f.area();
     match app.current_screen() {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),

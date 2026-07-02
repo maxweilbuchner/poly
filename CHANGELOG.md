@@ -10,9 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Replaced the unmaintained `ethers` 2.0 dependency with `alloy` for all EIP-712 order signing, key handling, address types, and on-chain reads/redemption. EIP-712 order digests are byte-identical (verified against the unchanged `tests/signing_tests.rs` golden vectors) and signed orders stay wire-compatible (`r || s || v` with the legacy `v ∈ {27,28}` convention preserved explicitly).
 - Bumped `reqwest` 0.11 → 0.13 and `tokio-tungstenite` 0.20 → 0.29, removing the last consumers of the old `rustls` 0.21 / `rustls-webpki` 0.101 / `ring` 0.16 stack.
+- Bumped `ratatui` 0.27 → 0.30 and `crossterm` 0.27 → 0.29 (migrated `Frame::size()` → `area()`, `Frame::set_cursor()` → `set_cursor_position()`, and the removed `widgets::block::Title` → right-aligned `Line`).
 
 ### Security
-- Eliminated all four RUSTSEC advisories that were previously ignored in `.cargo/audit.toml` (RUSTSEC-2025-0009 `ring`, and RUSTSEC-2026-0104/0098/0099 `rustls-webpki`). They were rooted in `ethers`' and the old `reqwest`/`tokio-tungstenite`'s transitive TLS stack; with those removed, `cargo audit` now passes with an **empty** ignore list. Total dependency count dropped from 565 to 536.
+- Eliminated all four RUSTSEC advisories that were previously ignored in `.cargo/audit.toml` (RUSTSEC-2025-0009 `ring`, and RUSTSEC-2026-0104/0098/0099 `rustls-webpki`). They were rooted in `ethers`' and the old `reqwest`/`tokio-tungstenite`'s transitive TLS stack; with those removed, `cargo audit` now passes with an **empty** ignore list.
+- Cleared the `lru` unsoundness advisory (RUSTSEC-2026-0002) via the `ratatui` 0.30 bump — it entered through ratatui's internal cache. `cargo audit` now reports no `lru` finding.
 
 ## [0.5.0] - 2026-06-17
 

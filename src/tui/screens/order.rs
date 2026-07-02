@@ -188,7 +188,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         let cx = rows[3].x + 18 + app.order_form.size_input.len() as u16;
         let cy = rows[3].y;
         if cx < rows[3].x + rows[3].width {
-            f.set_cursor(cx, cy);
+            f.set_cursor_position((cx, cy));
         }
     }
 
@@ -223,7 +223,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
             let cx = rows[4].x + 18 + app.order_form.price_input.len() as u16;
             let cy = rows[4].y;
             if cx < rows[4].x + rows[4].width {
-                f.set_cursor(cx, cy);
+                f.set_cursor_position((cx, cy));
             }
         }
     }

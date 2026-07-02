@@ -584,7 +584,7 @@ mod tests {
             let mut terminal = Terminal::new(backend).unwrap();
             terminal
                 .draw(|f| {
-                    let area = f.size();
+                    let area = f.area();
                     render(f, area, &mut app);
                 })
                 .unwrap();
@@ -604,7 +604,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
             .draw(|f| {
-                let area = f.size();
+                let area = f.area();
                 render(f, area, &mut app);
             })
             .unwrap();
