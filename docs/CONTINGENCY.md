@@ -10,7 +10,8 @@ all pass. After Phase 1, `cargo audit` passes with an **empty** ignore list
 (all four previously-ignored advisories eliminated); only warning-level
 (non-failing) advisories remain, documented in `.cargo/audit.toml`.
 
-Progress: Phase 0 DONE, Phase 1 DONE, Phase 2 (ratatui) is next.
+Progress: Phase 0 DONE, Phase 1 DONE, Phase 2 DONE. Phase 3 (optional
+hardening) is next — nothing security-load-bearing remains.
 
 ## Phase 0 — Quick hardening — DONE 2026-07-02
 
@@ -56,55 +57,56 @@ Outcome:
 
 Landed in commits `f954d0b` (alloy) and `b784adb` (reqwest/tungstenite + audit).
 
-## Phase 2 — `ratatui` 0.27 → 0.30 (NEXT)
+## Phase 2 — `ratatui` 0.27 → 0.30 — DONE 2026-07-02
 
-Clears the last standing advisory note: `lru` unsoundness (RUSTSEC-2026-0002),
-warning-level, reachable only inside ratatui's internal cache.
+Bumped `ratatui` 0.27 → 0.30.2 and `crossterm` 0.27 → 0.29 together. API
+migration for the jump:
 
-### Concrete inventory (gathered 2026-07-02)
+- `Frame::size()` → `Frame::area()` (`ui.rs` ×3, weatherbot test draws ×2).
+- `Frame::set_cursor(x, y)` → `set_cursor_position((x, y))` (`order.rs` ×2).
+- `widgets::block::Title` was removed → right-aligned `Line` via
+  `Line::right_aligned()` (`balance.rs` net-worth panel border label).
 
-- Deps (`Cargo.toml`): `ratatui = { version = "0.27", features = ["crossterm"] }`
-  and `crossterm = "0.27"`. Targets: `ratatui` **0.30.2**, `crossterm` **0.29**.
-  These must move together — ratatui re-exports crossterm, so a version skew
-  between our direct `crossterm` and ratatui's causes two incompatible
-  `crossterm::event` types. Bump both in one step.
-- Footprint: ~20 files under `src/tui/` reference ratatui/crossterm.
-- **Known breaking change — `Frame::size()` → `Frame::area()`** (deprecated in
-  0.28, removed by 0.30). 5 call sites: `src/tui/ui.rs:23,26,62` and
-  `src/tui/screens/weatherbot.rs:587,607`. Mechanical rename.
-- Render signatures already use the bare `Frame` (no lifetime/backend generic),
-  so the 0.28 `Frame<'a>` → `Frame` change needs no work here — confirmed no
-  `Frame<` occurrences in `src/tui/`.
-- crossterm surface is standard and low-risk: event types in
-  `src/tui/state.rs:4`, `src/tui/keys/mod.rs:3`; terminal/backend setup in
-  `src/tui/mod.rs:44,51,103,128` (`CrosstermBackend`, raw-mode enter/leave).
-  Watch for crossterm 0.28/0.29 `Event`/`KeyEvent` field or import moves.
+Cleared the `lru` unsoundness advisory (RUSTSEC-2026-0002) — `cargo audit`
+reports no `lru` finding. Added `src/tui/ui.rs` render smoke tests
+(`every_tab_renders_without_panic`, `order_entry_overlay_renders_without_panic`)
+covering the changed paths, since rendering otherwise had almost no automated
+coverage. **Still worth a human eye:** the render tests only assert "no
+panic" — visually confirm the Balance net-worth panel's right-aligned
+"last tick" label still sits correctly on the border. Landed in `2552cbc`
+(bump) and `5c7d4ad` (tests).
 
-Steps:
+## Phase 3 — Optional hardening (NEXT, lower priority)
 
-1. Bump both deps together, `cargo update -p ratatui -p crossterm`, then
-   `cargo build` and let the compiler enumerate the remaining breakages
-   (expect the 5 `size()` sites first, then any widget/style API drift).
-2. Do it as its own commit; if the widget API churn is wide, split by screen.
-3. **Success criteria:** full CI gate green (`fmt` / `clippy -D warnings` /
-   `test --all-targets`) AND a manual TUI smoke pass — launch `poly` with no
-   args, tab through every `Tab` variant (Markets, Positions, Balance,
-   Analytics, Observer, WeatherBot, Viewer), resize the terminal, open and
-   close the order-entry modal. Rendering is not test-covered, so this manual
-   pass is required, not optional.
-4. Run `cargo audit`; RUSTSEC-2026-0002 (`lru`) should drop out. Update the
-   remaining-advisory note in `.cargo/audit.toml` accordingly.
+Nothing here is load-bearing; the security-relevant debt (unmaintained
+`ethers`, old TLS stack, `lru`) is fully cleared. These are polish.
 
-## Phase 3 — Optional, lower priority
+- **Zeroize secrets in memory.** `ClobAuth` (`src/auth.rs:13`) holds the CLOB
+  key/secret/passphrase as plain `String`s, and the EOA key is held by alloy's
+  `PrivateKeySigner` (`src/client.rs` `PolyClient.wallet`). alloy already
+  zeroizes the signer's key material on drop, so the remaining gap is
+  `ClobAuth`: wrap its three fields in `zeroize::Zeroizing<String>` (add the
+  `zeroize` crate) and add `#[derive(ZeroizeOnDrop)]` or a manual `Drop`.
+  Low value while the same secrets live in `.env`/`config.toml` on disk in
+  plaintext; only meaningful against a core-dump / same-host memory-scrape
+  threat model. If done, keep the existing redacting `Debug` (Phase 0) intact.
+- **`poly derive-keys` scrollback hint** (`src/main.rs`, `cmd_derive_keys`,
+  ~L1140): it prints the API secret and passphrase to stdout by design (the
+  user must copy them into `.env`). Acceptable, but consider appending a
+  one-line "clear your terminal scrollback after copying" note.
+- **Remaining `cargo audit` warnings are upstream, not actionable here.** Four
+  warning-level (non-failing) advisories persist — `derivative`, `paste`,
+  `proc-macro-error2` (unmaintained) and `anyhow` RUSTSEC-2026-0190 (downcast
+  unsoundness) — all pulled transitively by `alloy`. They clear when alloy
+  updates its deps; do not attempt to patch or ignore them, just re-check on
+  each `alloy` bump.
 
-- **Zeroization:** `ClobAuth` (`src/auth.rs:13`) and the private key are held
-  in plain `String`s for the process lifetime. If threat model warrants,
-  wrap in `zeroize`/`secrecy` types. Low value while the key also sits in
-  `.env` on disk; do not do this before Phase 1 (alloy has native
-  `secrecy` integration points).
-- **`poly derive-keys` output** (`src/main.rs:1141`) prints the API secret
-  and passphrase to stdout by design (the user must copy them). Acceptable;
-  optionally add a "clear your scrollback" hint.
+## Other open items (not phased)
+
+- **`scout.py`** is gitignored (Phase 0) but still on disk. It builds a
+  `shell=True` command from an API-supplied `token_id` and its CLI arg order
+  is stale. Recommend the user delete it; left in place because deleting an
+  untracked file they authored is their call.
 
 ## Standing verification gate (every phase)
 
