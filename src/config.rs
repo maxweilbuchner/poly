@@ -96,7 +96,7 @@ pub fn config_write_path() -> PathBuf {
 
 /// Credentials read from environment variables only. Callers merge these
 /// with the config file (env always wins).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EnvCredentials {
     pub private_key: Option<String>,
     pub api_key: Option<String>,
@@ -104,6 +104,39 @@ pub struct EnvCredentials {
     pub api_passphrase: Option<String>,
     pub funder_address: Option<String>,
     pub rpc_url: Option<String>,
+}
+
+// Manual `Debug` so a stray `{:?}` (error context, tracing) can never leak the
+// wallet private key or CLOB secret. Only presence is reported, never the
+// value. `funder_address` and `rpc_url` are not secrets but are redacted the
+// same way for uniformity.
+impl std::fmt::Debug for EnvCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let present = |o: &Option<String>| {
+            if o.is_some() {
+                "Some(<redacted>)"
+            } else {
+                "None"
+            }
+        };
+        f.debug_struct("EnvCredentials")
+            .field(
+                "private_key",
+                &format_args!("{}", present(&self.private_key)),
+            )
+            .field("api_key", &format_args!("{}", present(&self.api_key)))
+            .field("api_secret", &format_args!("{}", present(&self.api_secret)))
+            .field(
+                "api_passphrase",
+                &format_args!("{}", present(&self.api_passphrase)),
+            )
+            .field(
+                "funder_address",
+                &format_args!("{}", present(&self.funder_address)),
+            )
+            .field("rpc_url", &format_args!("{}", present(&self.rpc_url)))
+            .finish()
+    }
 }
 
 /// Read all credential variables (including legacy aliases) from the
@@ -132,4 +165,38 @@ pub fn clob_url_override() -> Option<String> {
 /// `tracing_subscriber::EnvFilter`).
 pub fn rust_log_set() -> bool {
     std::env::var("RUST_LOG").is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_leaks_secret_values() {
+        let creds = EnvCredentials {
+            private_key: Some("0xdeadbeefprivatekey".into()),
+            api_key: Some("api-key-uuid".into()),
+            api_secret: Some("super-secret-hmac".into()),
+            api_passphrase: Some("passphrase-value".into()),
+            funder_address: Some("0xfunder".into()),
+            rpc_url: Some("https://rpc.example".into()),
+        };
+        let dbg = format!("{:?}", creds);
+        for secret in [
+            "0xdeadbeefprivatekey",
+            "super-secret-hmac",
+            "passphrase-value",
+            "api-key-uuid",
+        ] {
+            assert!(!dbg.contains(secret), "debug output leaked `{}`", secret);
+        }
+        assert!(dbg.contains("Some(<redacted>)"));
+    }
+
+    #[test]
+    fn debug_reports_absence_as_none() {
+        let dbg = format!("{:?}", EnvCredentials::default());
+        assert!(dbg.contains("private_key: None"));
+        assert!(!dbg.contains("<redacted>"));
+    }
 }

@@ -10,26 +10,24 @@ Baseline at time of writing: `cargo fmt --check`, `cargo clippy --all-targets
 advisories and 6 warning-level advisories, all documented in
 `.cargo/audit.toml`.
 
-## Phase 0 — Quick hardening (one short session, no behaviour change)
+## Phase 0 — Quick hardening — DONE 2026-07-02
 
-1. **Redact `Debug` on `EnvCredentials`** (`src/config.rs:99`). The struct
-   derives `Debug` with `private_key`, `api_secret`, `api_passphrase` as plain
-   `Option<String>`. No call site debug-prints it today, but any future
-   `{:?}` (error context, tracing) would leak the wallet private key.
-   Fix: replace the derive with a manual `impl Debug` that prints
-   `Some(<redacted>)`/`None` per field. Add a unit test asserting the debug
-   output does not contain a seeded secret value.
-2. **Clean the repo root scratch files.** ~20 untracked JSON dumps (some
-   4 MB+) and 5 one-off Python scripts (`scout.py`, `find_markets.py`,
-   `filter_markets.py`, `list_dates.py`) sit in the repo root. They are not
-   gitignored, so one careless `git add .` commits real position data and a
-   stale autonomous-trading script. Confirm with the user, then delete them
-   (or move to a gitignored `scratch/`) and add `/*.json` root-level ignores
-   (keep `package`-style exceptions as needed).
-   Note: `scout.py` also builds a `shell=True` command via f-string from
-   API-supplied `token_id` (`scout.py:77-80`) — command injection if the API
-   response is ever attacker-influenced — and its CLI arg order no longer
-   matches `poly buy <token> <price> <size>`. Prefer deletion over repair.
+1. **Redact `Debug` on `EnvCredentials`** — DONE. Replaced the derive with a
+   manual `impl Debug` (`src/config.rs`) that reports only presence
+   (`Some(<redacted>)`/`None`) per field. Guarded by two new unit tests:
+   `debug_never_leaks_secret_values` and `debug_reports_absence_as_none`.
+2. **Repo-root scratch files** — DONE (contained, not deleted). Added
+   root-anchored `/*.json` and `/*.py` rules to `.gitignore` so a stray
+   `git add .` can no longer commit position data or the stale trading
+   scripts. Removed the one file that had already been committed,
+   `will_search.json` (156 KB of *public* market-search data — no secrets).
+   The untracked dumps and scripts were left on disk (deleting untracked,
+   un-versioned files is irreversible; that call is the user's).
+   **Still open — deletion candidate:** `scout.py` builds a `shell=True`
+   command via f-string from API-supplied `token_id` (`scout.py:77-80`,
+   command-injection pattern) and its CLI arg order no longer matches
+   `poly buy <token> <price> <size>`. It is now gitignored but still on disk;
+   recommend the user delete it rather than repair.
 
 ## Phase 1 — `ethers` → `alloy` migration (the main security debt)
 
@@ -40,13 +38,45 @@ rustls-webpki CRL panic + two name-constraint bypasses) and most of the
 warning-level ones (ring, rustls-pemfile, fxhash, instant, paste). See the
 rationale block in `.cargo/audit.toml`.
 
+### Concrete `ethers` inventory (v0.5.0, gathered 2026-07-02)
+
+Single dependency line: `Cargo.toml:31` —
+`ethers = { version = "2.0", features = ["abigen", "rustls"] }`.
+
+Only two source files touch it (`src/client.rs`, 22 refs; `src/setup.rs`,
+1 ref). Grouped by concern, with `alloy` targets:
+
+- **Wallet / signing** — `LocalWallet::from_str` (`client.rs:366,419`),
+  `wallet.sign_hash(digest)` (`client.rs:1467,1982`), `Signer` trait,
+  `with_chain_id` (`client.rs:1648`). Also `setup.rs:172`
+  (`LocalWallet::from_str` for key validation in the wizard).
+  → `alloy-signer-local` (`PrivateKeySigner`) + `alloy-signer` (`sign_hash`).
+- **Primitive types** — `H160`, `U256` used throughout for addresses,
+  amounts, salt, token id (`client.rs:95-98,126,132,164-188,860-886,
+  1407-1481,1644-1653,1935-1970`). → `alloy-primitives` (`Address`, `U256`).
+  Note `U256::to_big_endian(&mut [u8;32])` and `U256::from_dec_str` have
+  direct alloy equivalents but slightly different signatures — check each.
+- **Keccak / manual EIP-712** — `ethers::utils::keccak256` (many sites in the
+  two hand-rolled digest fns: `order_eip712_digest` around `client.rs:114-188`
+  and the CLOB-auth digest around `client.rs:1935-1979`).
+  → `alloy_primitives::keccak256`. These are pure functions; migrating them is
+  low-risk and directly covered by `tests/signing_tests.rs`.
+- **On-chain reads / redemption** — `Provider::<Http>::try_from`
+  (`client.rs:368`), `abigen!` for the two contracts (`client.rs:196,204`),
+  `SignerMiddleware` (`client.rs:1647-1648`), contract calls for USDC balance
+  / allowance (`client.rs:860-886`) and CTF redeem (`client.rs:1644-1653`).
+  → `alloy-provider` + `alloy-sol-types` (`sol!` macro replaces `abigen!`).
+  This is the largest surface; do it last (see step 3).
+
+Suggested `alloy` deps to add: `alloy-primitives`, `alloy-signer`,
+`alloy-signer-local`, `alloy-sol-types`, `alloy-provider`, `alloy-network`
+(or the `alloy` umbrella crate with matching features). Pin one workspace
+version to avoid primitive-type mismatches.
+
 Steps:
 
-1. Inventory `ethers` usage: wallet/key management, EIP-712 typed-data
-   signing in `client.rs::place_order`, address derivation, and on-chain
-   balance reads via `POLYGON_RPC_URL`. Expect `alloy` equivalents:
-   `alloy-signer-local` (wallet), `alloy-sol-types` / `alloy-dyn-abi`
-   (EIP-712), `alloy-provider` (RPC).
+1. Start with types + keccak + the two manual digest functions, which are
+   self-contained and fully guarded by `tests/signing_tests.rs`.
 2. Migrate signing first. **The regression guard is
    `tests/signing_tests.rs`** — golden EIP-712 digest values must produce
    byte-identical signatures after the migration. Do not touch the golden

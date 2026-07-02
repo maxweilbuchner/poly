@@ -16,6 +16,13 @@ config.toml
 *.key
 *.pem
 
+# Scratch: root-level ad-hoc data dumps (poly CLI JSON output, incl. real
+# positions) and one-off exploration scripts. Anchored to the repo root so
+# tracked sources under src/, scripts/, docs/ are unaffected. Keeps a stray
+# `git add .` from committing account data or stale trading scripts.
+/*.json
+/*.py
+
 # IDE
 .idea/
 .vscode/
