@@ -4,11 +4,13 @@ Actionable remediation plan from the 2026-07-02 full repo check. Written so a
 future agent session can execute each phase independently. Re-verify each
 finding before acting — file/line references reflect the state at v0.5.0.
 
-Baseline at time of writing: `cargo fmt --check`, `cargo clippy --all-targets
--- -D warnings -A clippy::uninlined_format_args`, and `cargo test
---all-targets` (250+ tests) all pass. `cargo audit` passes with 4 ignored
-advisories and 6 warning-level advisories, all documented in
-`.cargo/audit.toml`.
+Baseline: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings -A
+clippy::uninlined_format_args`, and `cargo test --all-targets` (250+ tests)
+all pass. After Phase 1, `cargo audit` passes with an **empty** ignore list
+(all four previously-ignored advisories eliminated); only warning-level
+(non-failing) advisories remain, documented in `.cargo/audit.toml`.
+
+Progress: Phase 0 DONE, Phase 1 DONE, Phase 2 (ratatui) is next.
 
 ## Phase 0 — Quick hardening — DONE 2026-07-02
 
@@ -29,77 +31,69 @@ advisories and 6 warning-level advisories, all documented in
    `poly buy <token> <price> <size>`. It is now gitignored but still on disk;
    recommend the user delete it rather than repair.
 
-## Phase 1 — `ethers` → `alloy` migration (the main security debt)
+## Phase 1 — `ethers` → `alloy` migration + old-TLS-stack removal — DONE 2026-07-02
 
-`ethers` 2.0 is unmaintained and transitively pins `reqwest 0.11` +
-`tokio-tungstenite 0.20`, dragging in an old rustls stack. This is the root
-cause of **all four** ignored RUSTSEC advisories (ring 0.16 panic,
-rustls-webpki CRL panic + two name-constraint bypasses) and most of the
-warning-level ones (ring, rustls-pemfile, fxhash, instant, paste). See the
-rationale block in `.cargo/audit.toml`.
+Replaced the unmaintained `ethers` 2.0 with `alloy` 2.1 and bumped the two
+direct deps (`reqwest` 0.11→0.13, `tokio-tungstenite` 0.20→0.29) that also
+pulled the old `rustls` 0.21 / `rustls-webpki` 0.101 / `ring` 0.16 stack.
 
-### Concrete `ethers` inventory (v0.5.0, gathered 2026-07-02)
+Outcome:
 
-Single dependency line: `Cargo.toml:31` —
-`ethers = { version = "2.0", features = ["abigen", "rustls"] }`.
+- `ethers` fully gone (`cargo tree -i ethers-core` errors). All EIP-712
+  signing, key handling, `Address`/`U256` primitives, and the
+  `sol!`-generated ERC20/ConditionalTokens contract calls now use alloy.
+- **All four** previously-ignored RUSTSEC advisories (RUSTSEC-2025-0009 `ring`,
+  RUSTSEC-2026-0104/0098/0099 `rustls-webpki`) no longer fire. `.cargo/audit.toml`
+  now has an **empty** ignore list and `cargo audit` passes clean. Dependency
+  count 565 → 536.
+- EIP-712 order digests are byte-identical: the unchanged golden vectors in
+  `tests/signing_tests.rs` all pass. The order signature is encoded explicitly
+  as `r || s || v` with the legacy `v ∈ {27,28}` convention (see
+  `client.rs::eip712_sig_hex`) so signed orders stay wire-compatible with the
+  CLOB — this is the one behaviour that could NOT be verified end-to-end
+  without live credentials + funds, so treat the first real order after this
+  change as the final confirmation.
 
-Only two source files touch it (`src/client.rs`, 22 refs; `src/setup.rs`,
-1 ref). Grouped by concern, with `alloy` targets:
+Landed in commits `f954d0b` (alloy) and `b784adb` (reqwest/tungstenite + audit).
 
-- **Wallet / signing** — `LocalWallet::from_str` (`client.rs:366,419`),
-  `wallet.sign_hash(digest)` (`client.rs:1467,1982`), `Signer` trait,
-  `with_chain_id` (`client.rs:1648`). Also `setup.rs:172`
-  (`LocalWallet::from_str` for key validation in the wizard).
-  → `alloy-signer-local` (`PrivateKeySigner`) + `alloy-signer` (`sign_hash`).
-- **Primitive types** — `H160`, `U256` used throughout for addresses,
-  amounts, salt, token id (`client.rs:95-98,126,132,164-188,860-886,
-  1407-1481,1644-1653,1935-1970`). → `alloy-primitives` (`Address`, `U256`).
-  Note `U256::to_big_endian(&mut [u8;32])` and `U256::from_dec_str` have
-  direct alloy equivalents but slightly different signatures — check each.
-- **Keccak / manual EIP-712** — `ethers::utils::keccak256` (many sites in the
-  two hand-rolled digest fns: `order_eip712_digest` around `client.rs:114-188`
-  and the CLOB-auth digest around `client.rs:1935-1979`).
-  → `alloy_primitives::keccak256`. These are pure functions; migrating them is
-  low-risk and directly covered by `tests/signing_tests.rs`.
-- **On-chain reads / redemption** — `Provider::<Http>::try_from`
-  (`client.rs:368`), `abigen!` for the two contracts (`client.rs:196,204`),
-  `SignerMiddleware` (`client.rs:1647-1648`), contract calls for USDC balance
-  / allowance (`client.rs:860-886`) and CTF redeem (`client.rs:1644-1653`).
-  → `alloy-provider` + `alloy-sol-types` (`sol!` macro replaces `abigen!`).
-  This is the largest surface; do it last (see step 3).
+## Phase 2 — `ratatui` 0.27 → 0.30 (NEXT)
 
-Suggested `alloy` deps to add: `alloy-primitives`, `alloy-signer`,
-`alloy-signer-local`, `alloy-sol-types`, `alloy-provider`, `alloy-network`
-(or the `alloy` umbrella crate with matching features). Pin one workspace
-version to avoid primitive-type mismatches.
+Clears the last standing advisory note: `lru` unsoundness (RUSTSEC-2026-0002),
+warning-level, reachable only inside ratatui's internal cache.
+
+### Concrete inventory (gathered 2026-07-02)
+
+- Deps (`Cargo.toml`): `ratatui = { version = "0.27", features = ["crossterm"] }`
+  and `crossterm = "0.27"`. Targets: `ratatui` **0.30.2**, `crossterm` **0.29**.
+  These must move together — ratatui re-exports crossterm, so a version skew
+  between our direct `crossterm` and ratatui's causes two incompatible
+  `crossterm::event` types. Bump both in one step.
+- Footprint: ~20 files under `src/tui/` reference ratatui/crossterm.
+- **Known breaking change — `Frame::size()` → `Frame::area()`** (deprecated in
+  0.28, removed by 0.30). 5 call sites: `src/tui/ui.rs:23,26,62` and
+  `src/tui/screens/weatherbot.rs:587,607`. Mechanical rename.
+- Render signatures already use the bare `Frame` (no lifetime/backend generic),
+  so the 0.28 `Frame<'a>` → `Frame` change needs no work here — confirmed no
+  `Frame<` occurrences in `src/tui/`.
+- crossterm surface is standard and low-risk: event types in
+  `src/tui/state.rs:4`, `src/tui/keys/mod.rs:3`; terminal/backend setup in
+  `src/tui/mod.rs:44,51,103,128` (`CrosstermBackend`, raw-mode enter/leave).
+  Watch for crossterm 0.28/0.29 `Event`/`KeyEvent` field or import moves.
 
 Steps:
 
-1. Start with types + keccak + the two manual digest functions, which are
-   self-contained and fully guarded by `tests/signing_tests.rs`.
-2. Migrate signing first. **The regression guard is
-   `tests/signing_tests.rs`** — golden EIP-712 digest values must produce
-   byte-identical signatures after the migration. Do not touch the golden
-   values; if they fail, the migration is wrong, not the tests.
-3. Migrate the RPC balance check, then remove `ethers` from `Cargo.toml`
-   and verify it is gone from `Cargo.lock` (`cargo tree -i ethers-core`
-   should error).
-4. Bump `reqwest`/`tokio-tungstenite` to current, run the full CI gate plus
-   `cargo audit`, then **re-triage `.cargo/audit.toml`**: every ignore entry
-   rooted in ethers should now be deletable. An ignore list that no longer
-   matches reality silently masks new advisories.
-5. Verify live behaviour where possible: `poly book <token>` (public read)
-   and a `--dry-run` order build; note in the commit what could not be
-   verified without credentials.
-
-## Phase 2 — `ratatui` 0.27 → current
-
-Clears the `lru` unsoundness warning (RUSTSEC-2026-0002, reachable only via
-ratatui's internal cache). Major-version bump with API churn across
-`src/tui/`. Do it as its own commit series, screen by screen if needed.
-Success criteria: CI gate passes and a manual TUI smoke pass — each tab in
-the `Tab` enum renders, resize works, order-entry modal opens/closes.
-Remove the `lru` note from `.cargo/audit.toml` afterwards.
+1. Bump both deps together, `cargo update -p ratatui -p crossterm`, then
+   `cargo build` and let the compiler enumerate the remaining breakages
+   (expect the 5 `size()` sites first, then any widget/style API drift).
+2. Do it as its own commit; if the widget API churn is wide, split by screen.
+3. **Success criteria:** full CI gate green (`fmt` / `clippy -D warnings` /
+   `test --all-targets`) AND a manual TUI smoke pass — launch `poly` with no
+   args, tab through every `Tab` variant (Markets, Positions, Balance,
+   Analytics, Observer, WeatherBot, Viewer), resize the terminal, open and
+   close the order-entry modal. Rendering is not test-covered, so this manual
+   pass is required, not optional.
+4. Run `cargo audit`; RUSTSEC-2026-0002 (`lru`) should drop out. Update the
+   remaining-advisory note in `.cargo/audit.toml` accordingly.
 
 ## Phase 3 — Optional, lower priority
 
