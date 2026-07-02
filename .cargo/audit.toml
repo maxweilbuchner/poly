@@ -1,39 +1,28 @@
 # cargo-audit configuration (https://github.com/rustsec/rustsec/tree/main/cargo-audit)
 #
 # This file makes `cargo audit` GREEN today while still FAILING on any *new*
-# advisory. Every entry below is a known finding that cannot be fixed without a
-# major dependency migration that is deliberately deferred (see below), not a
-# finding we consider unimportant. Re-triage this list whenever the migration
-# lands or a new advisory appears.
+# advisory. Re-triage this list whenever a dependency migration lands or a new
+# advisory appears.
 #
-# ── Root cause: `ethers` 2.0 (unmaintained) ──────────────────────────────────
-# ethers 2.0 transitively pins `reqwest 0.11` + `tokio-tungstenite 0.20`, which
-# pull an old `rustls` stack (`ring 0.16`, old `rustls-webpki`, `rustls-pemfile
-# 1.0`) plus `fxhash`/`instant`/`paste`. Bumping only our direct deps does NOT
-# remove these — ethers keeps its own copies — so the real fix is migrating
-# ethers -> alloy (tracked as the follow-up to the security review). Until then
-# these are acknowledged here rather than silently passing.
+# ── ethers 2.0 -> alloy: DONE ─────────────────────────────────────────────────
+# The `ethers` migration removed the old rustls stack, and bumping the direct
+# `reqwest` 0.11 -> 0.13 and `tokio-tungstenite` 0.20 -> 0.29 deps removed the
+# last consumers of `rustls` 0.21 / `rustls-webpki` 0.101 / `ring` 0.16. All
+# four advisories previously ignored here (RUSTSEC-2025-0009 ring, and the
+# rustls-webpki RUSTSEC-2026-0104/0098/0099) no longer fire, so the ignore
+# list is now empty.
 #
-# ── Root cause: `ratatui` 0.27 -> `lru` ──────────────────────────────────────
-# The `lru` unsoundness is reachable only inside ratatui's internal cache; the
-# fix is a ratatui major bump, deferred with the same migration.
+# ── Remaining: ratatui 0.27 -> lru (Phase 2) ─────────────────────────────────
+# The `lru` unsoundness (RUSTSEC-2026-0002) is warning-level (non-failing) and
+# reachable only inside ratatui's internal cache; it clears with the deferred
+# ratatui major bump. It is intentionally NOT ignored so it stays visible.
 
 [advisories]
-ignore = [
-    # ring 0.16: AES functions may panic when overflow-checking is enabled.
-    # Reached only via the old rustls stack pulled by ethers' reqwest 0.11.
-    "RUSTSEC-2025-0009",
-    # rustls-webpki: reachable panic parsing a certificate revocation list.
-    # We do not use CRLs; old webpki comes in via ethers' TLS stack.
-    "RUSTSEC-2026-0104",
-    # rustls-webpki: name constraints for URI names incorrectly accepted.
-    "RUSTSEC-2026-0098",
-    # rustls-webpki: name constraints accepted for a wildcard-asserting cert.
-    "RUSTSEC-2026-0099",
-]
+ignore = []
 
 # Unmaintained/unsound advisories are warnings (non-failing) by default and are
-# left visible in the audit output as a standing reminder of the ethers/ratatui
-# migration debt: ring (RUSTSEC-2025-0010), rustls-pemfile (RUSTSEC-2025-0134),
-# lru (RUSTSEC-2026-0002), fxhash (RUSTSEC-2025-0057), instant
-# (RUSTSEC-2024-0384), paste (RUSTSEC-2024-0436).
+# left visible in the audit output as a standing reminder of remaining upgrade
+# debt: lru (RUSTSEC-2026-0002, via ratatui), plus transitive unmaintained
+# crates pulled by alloy (derivative, proc-macro-error2, paste) and the anyhow
+# downcast unsoundness (RUSTSEC-2026-0190). None are failing-level; revisit if
+# any is upgraded to a vulnerability.

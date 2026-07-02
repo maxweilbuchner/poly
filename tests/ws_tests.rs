@@ -134,7 +134,7 @@ async fn ws_order_book_emits_event_on_book_frame() {
         ]
     })
     .to_string();
-    ws.send(Message::Text(book_frame)).await.unwrap();
+    ws.send(Message::Text(book_frame.into())).await.unwrap();
 
     let ev = next_matching(&mut rx, |e| matches!(e, AppEvent::OrderBookUpdated(_))).await;
     let books = match ev {
@@ -251,7 +251,7 @@ async fn ws_user_channel_sends_auth_then_emits_connected() {
         "status": "MATCHED"
     })
     .to_string();
-    ws.send(Message::Text(frame)).await.unwrap();
+    ws.send(Message::Text(frame.into())).await.unwrap();
 
     let ev = next_matching(&mut rx, |e| matches!(e, AppEvent::UserOrderUpdate(_, _))).await;
     match ev {

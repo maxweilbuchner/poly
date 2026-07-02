@@ -1109,7 +1109,7 @@ pub fn spawn_ws_order_book_at_url(
                 r#"{{"assets_ids": [{}], "type": "market"}}"#,
                 ids_json.join(", ")
             );
-            if write.send(Message::Text(subscribe)).await.is_err() {
+            if write.send(Message::Text(subscribe.into())).await.is_err() {
                 break 'ws;
             }
 
@@ -1170,7 +1170,7 @@ pub fn spawn_ws_order_book_at_url(
                         }
                     }
                     _ = ping_interval.tick() => {
-                        if write.send(Message::Ping(vec![])).await.is_err() {
+                        if write.send(Message::Ping(Vec::new().into())).await.is_err() {
                             break 'ws;
                         }
                     }
@@ -1254,7 +1254,7 @@ pub fn spawn_ws_user_channel_at_url(
 
             // Authenticate with CLOB credentials.
             let auth_msg = auth.ws_auth_message().to_string();
-            if write.send(Message::Text(auth_msg)).await.is_err() {
+            if write.send(Message::Text(auth_msg.into())).await.is_err() {
                 break 'ws;
             }
 
@@ -1294,7 +1294,7 @@ pub fn spawn_ws_user_channel_at_url(
                         }
                     }
                     _ = ping_interval.tick() => {
-                        if write.send(Message::Ping(vec![])).await.is_err() {
+                        if write.send(Message::Ping(Vec::new().into())).await.is_err() {
                             break 'ws;
                         }
                     }
