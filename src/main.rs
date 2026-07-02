@@ -1141,6 +1141,7 @@ async fn cmd_derive_keys(client: &PolyClient) -> client::Result<()> {
     println!("POLY_API_KEY={}", key);
     println!("POLY_API_SECRET={}", secret);
     println!("POLY_API_PASSPHRASE={}", passphrase);
+    display::print_info("\nThese are secrets — clear your terminal scrollback after copying them.");
     Ok(())
 }
 

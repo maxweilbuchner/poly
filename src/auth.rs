@@ -6,10 +6,15 @@ use hmac::{Hmac, Mac};
 use reqwest::header::HeaderMap;
 use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::ZeroizeOnDrop;
 
 type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Clone)]
+/// CLOB REST credentials. `ZeroizeOnDrop` wipes the key/secret/passphrase
+/// heap buffers when the struct (or any clone) is dropped, so they don't
+/// linger in freed memory. The EOA private key is handled separately by
+/// alloy's `PrivateKeySigner`, which already zeroizes on drop.
+#[derive(Clone, ZeroizeOnDrop)]
 pub struct ClobAuth {
     pub key: String,
     pub secret: String,

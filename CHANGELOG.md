@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Eliminated all four RUSTSEC advisories that were previously ignored in `.cargo/audit.toml` (RUSTSEC-2025-0009 `ring`, and RUSTSEC-2026-0104/0098/0099 `rustls-webpki`). They were rooted in `ethers`' and the old `reqwest`/`tokio-tungstenite`'s transitive TLS stack; with those removed, `cargo audit` now passes with an **empty** ignore list.
 - Cleared the `lru` unsoundness advisory (RUSTSEC-2026-0002) via the `ratatui` 0.30 bump — it entered through ratatui's internal cache. `cargo audit` now reports no `lru` finding.
+- `ClobAuth` now zeroizes its key/secret/passphrase heap buffers on drop (`ZeroizeOnDrop`), so CLOB credentials don't linger in freed memory. The EOA private key is already zeroized by alloy's signer. `poly derive-keys` now reminds the user to clear their terminal scrollback after copying the printed secrets.
 
 ## [0.5.0] - 2026-06-17
 
