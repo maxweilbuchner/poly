@@ -16,12 +16,49 @@ use serde::{Deserialize, Serialize};
 // tab. A disarmed bot still paper-trades to build a track record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryExecutionConfig {
-    /// Below this ask we *distrust* our own lock (market disagrees) and skip.
+    /// Below this ask a *real* order is refused. Calibrated from the June 2026
+    /// paper ledger: every one of the 15 losses entered below 0.97 (the market
+    /// priced 4–15% flip risk and was right), while entries at ≥0.97 went
+    /// 141/141. Paper trades still record down to `paper_floor_price` so the
+    /// sub-floor band keeps building a track record without risking capital.
     #[serde(default = "default_floor_price")]
     pub floor_price: f64,
+    /// Below this ask even a *paper* trade is skipped — the market disagrees
+    /// with our lock so strongly the signal is noise, not research.
+    #[serde(default = "default_paper_floor_price")]
+    pub paper_floor_price: f64,
     /// Above this ask there is no edge left to capture; skip.
     #[serde(default = "default_ceiling_price")]
     pub ceiling_price: f64,
+    /// A real order requires at least this many hours to resolution. Closer in,
+    /// the price has converged to ~0.99 and the taker fee eats the residual
+    /// edge (flip-curve study: net EV ≈ 0 inside T−4h).
+    #[serde(default = "default_min_hours_to_resolution")]
+    pub min_hours_to_resolution: f64,
+    /// A real order requires at most this many hours to resolution. Further
+    /// out, the day's extreme is not in yet — leaders at T−8h+ flipped 13–33%
+    /// of the time in the June 2026 flip-curve study and buying them was
+    /// firmly −EV.
+    #[serde(default = "default_max_hours_to_resolution")]
+    pub max_hours_to_resolution: f64,
+    /// Minimum per-share edge net of the estimated taker fee for a real order:
+    /// `(1 − price) − fee_per_share ≥ min_net_edge`.
+    #[serde(default = "default_min_net_edge")]
+    pub min_net_edge: f64,
+    /// Taker fee rate assumed when the live per-token rate can't be fetched.
+    /// 1000 bps × p × (1−p) matches the CLOB V2 schedule observed 2026-07.
+    #[serde(default = "default_assumed_fee_rate_bps")]
+    pub assumed_fee_rate_bps: u64,
+    /// Kill switch: refuse real orders when the mean fee-adjusted PnL of the
+    /// last `kill_switch_trailing_n` resolved live-eligible paper trades drops
+    /// below `kill_switch_min_ev`. An edge that disappears must disable the
+    /// strategy automatically; fewer resolved trades than the window → no
+    /// verdict yet, trading allowed.
+    #[serde(default = "default_kill_switch_trailing_n")]
+    pub kill_switch_trailing_n: usize,
+    /// Trailing mean net PnL (USD/trade) below which the kill switch trips.
+    #[serde(default = "default_kill_switch_min_ev")]
+    pub kill_switch_min_ev: f64,
     /// Most USD to spend on any single bracket buy.
     #[serde(default = "default_usd_cap")]
     pub usd_cap: f64,
@@ -50,7 +87,14 @@ impl Default for EntryExecutionConfig {
     fn default() -> Self {
         Self {
             floor_price: default_floor_price(),
+            paper_floor_price: default_paper_floor_price(),
             ceiling_price: default_ceiling_price(),
+            min_hours_to_resolution: default_min_hours_to_resolution(),
+            max_hours_to_resolution: default_max_hours_to_resolution(),
+            min_net_edge: default_min_net_edge(),
+            assumed_fee_rate_bps: default_assumed_fee_rate_bps(),
+            kill_switch_trailing_n: default_kill_switch_trailing_n(),
+            kill_switch_min_ev: default_kill_switch_min_ev(),
             usd_cap: default_usd_cap(),
             max_buys_per_day: default_max_buys_per_day(),
             metar_staleness_secs: default_metar_staleness(),
@@ -63,10 +107,31 @@ impl Default for EntryExecutionConfig {
 }
 
 fn default_floor_price() -> f64 {
+    0.97
+}
+fn default_paper_floor_price() -> f64 {
     0.85
 }
 fn default_ceiling_price() -> f64 {
     0.99
+}
+fn default_min_hours_to_resolution() -> f64 {
+    4.0
+}
+fn default_max_hours_to_resolution() -> f64 {
+    7.0
+}
+fn default_min_net_edge() -> f64 {
+    0.005
+}
+fn default_assumed_fee_rate_bps() -> u64 {
+    1000
+}
+fn default_kill_switch_trailing_n() -> usize {
+    40
+}
+fn default_kill_switch_min_ev() -> f64 {
+    0.0
 }
 fn default_usd_cap() -> f64 {
     5.0
@@ -119,7 +184,10 @@ impl WeatherBotConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         let e = &self.execution;
-        if !(0.0..=1.0).contains(&e.floor_price) || !(0.0..=1.0).contains(&e.ceiling_price) {
+        if !(0.0..=1.0).contains(&e.floor_price)
+            || !(0.0..=1.0).contains(&e.paper_floor_price)
+            || !(0.0..=1.0).contains(&e.ceiling_price)
+        {
             return Err("price band must be within 0.0..=1.0".into());
         }
         if e.floor_price >= e.ceiling_price {
@@ -128,11 +196,31 @@ impl WeatherBotConfig {
                 e.floor_price, e.ceiling_price
             ));
         }
+        if e.paper_floor_price > e.floor_price {
+            return Err(format!(
+                "paper_floor_price ({}) must not exceed floor_price ({})",
+                e.paper_floor_price, e.floor_price
+            ));
+        }
         if e.usd_cap <= 0.0 {
             return Err("usd_cap must be positive".into());
         }
         if e.peak_heat_end_hour > 23 || e.dawn_end_hour > 23 {
             return Err("window-end hours must be 0..=23".into());
+        }
+        if !(e.min_hours_to_resolution > 0.0
+            && e.min_hours_to_resolution < e.max_hours_to_resolution)
+        {
+            return Err(format!(
+                "resolution window requires 0 < min ({}) < max ({})",
+                e.min_hours_to_resolution, e.max_hours_to_resolution
+            ));
+        }
+        if e.min_net_edge < 0.0 {
+            return Err("min_net_edge must be non-negative".into());
+        }
+        if e.kill_switch_trailing_n == 0 {
+            return Err("kill_switch_trailing_n must be positive".into());
         }
         Ok(())
     }
@@ -145,11 +233,44 @@ mod tests {
     #[test]
     fn defaults_are_conservative() {
         let cfg = WeatherBotConfig::default();
-        assert!((cfg.execution.floor_price - 0.85).abs() < 1e-9);
+        // Calibrated on the June 2026 paper ledger: real orders only ≥0.97.
+        assert!((cfg.execution.floor_price - 0.97).abs() < 1e-9);
+        assert!((cfg.execution.paper_floor_price - 0.85).abs() < 1e-9);
         assert!((cfg.execution.ceiling_price - 0.99).abs() < 1e-9);
         assert!((cfg.execution.usd_cap - 5.0).abs() < 1e-9);
         assert_eq!(cfg.execution.max_buys_per_day, 3);
+        // Flip-curve entry window: T−7h .. T−4h.
+        assert!((cfg.execution.min_hours_to_resolution - 4.0).abs() < 1e-9);
+        assert!((cfg.execution.max_hours_to_resolution - 7.0).abs() < 1e-9);
+        assert_eq!(cfg.execution.assumed_fee_rate_bps, 1000);
+        assert_eq!(cfg.execution.kill_switch_trailing_n, 40);
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_paper_floor_above_floor() {
+        let cfg: WeatherBotConfig = toml::from_str(
+            r#"
+[execution]
+floor_price = 0.90
+paper_floor_price = 0.95
+"#,
+        )
+        .unwrap();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_inverted_resolution_window() {
+        let cfg: WeatherBotConfig = toml::from_str(
+            r#"
+[execution]
+min_hours_to_resolution = 8.0
+max_hours_to_resolution = 4.0
+"#,
+        )
+        .unwrap();
+        assert!(cfg.validate().is_err());
     }
 
     #[test]
@@ -187,6 +308,6 @@ ceiling_price = 0.90
         let cfg =
             WeatherBotConfig::load_or_default(std::path::Path::new("/nonexistent/weatherbot.toml"))
                 .unwrap();
-        assert!((cfg.execution.floor_price - 0.85).abs() < 1e-9);
+        assert!((cfg.execution.floor_price - 0.97).abs() < 1e-9);
     }
 }

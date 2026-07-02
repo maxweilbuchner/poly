@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 
 use crate::observer::state::Bucket;
@@ -39,6 +39,10 @@ pub struct WeatherBotMarket {
     /// Unit the brackets are expressed in (°C for most cities, °F for US ones).
     pub unit: TempUnit,
     pub tz: Tz,
+    /// When the market resolves, parsed from Gamma's `endDate`. `None` when
+    /// absent/unparseable — the executor then refuses real orders for this
+    /// group (its entry window can't be verified) but still paper-trades.
+    pub end_date: Option<DateTime<Utc>>,
     /// Ordered ascending; first is open-low, last is open-high.
     pub brackets: Vec<WeatherBracket>,
 }
@@ -60,6 +64,7 @@ struct RawGroup {
     date: NaiveDate,
     metric: TempMetric,
     unit: TempUnit,
+    end_date: Option<DateTime<Utc>>,
     brackets: Vec<RawBracket>,
 }
 
@@ -119,12 +124,22 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
             date,
             metric,
             unit,
+            end_date: None,
             brackets: Vec::new(),
         });
         // A city reports one unit; ignore a stray mismatched bracket rather
         // than mixing °C and °F temps in the same ladder.
         if entry.unit != unit {
             continue;
+        }
+        // All brackets of a ladder resolve together; take the first parseable
+        // end date seen for the group.
+        if entry.end_date.is_none() {
+            entry.end_date = m
+                .end_date
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&Utc));
         }
         entry.brackets.push(RawBracket {
             lower,
@@ -179,6 +194,7 @@ pub fn discover_open_temp_markets(markets: &[Market]) -> Vec<WeatherBotMarket> {
             metric: g.metric,
             unit: g.unit,
             tz,
+            end_date: g.end_date,
             brackets,
         });
     }
@@ -445,6 +461,38 @@ mod tests {
             crate::weatherbot::state::bracket_label(&g.brackets[2].bucket, g.unit),
             "≥87°F"
         );
+    }
+
+    #[test]
+    fn carries_group_end_date() {
+        let sh = "https://www.wunderground.com/history/daily/cn/shanghai/ZSPD";
+        let mut with_date = mkt(
+            "Will the highest temperature in Shanghai be 24°C on May 29?",
+            "highest-temperature-in-shanghai-on-may-29-2026-24c",
+            sh,
+            "0xh24",
+            "y",
+            "n",
+        );
+        with_date.end_date = Some("2026-05-29T22:00:00Z".into());
+        let got = discover_open_temp_markets(&[with_date]);
+        assert_eq!(got.len(), 1);
+        let end = got[0].end_date.expect("end date parsed");
+        assert_eq!(end.to_rfc3339(), "2026-05-29T22:00:00+00:00");
+
+        // Unparseable → None (real orders refused, paper still runs).
+        let mut bad = mkt(
+            "Will the highest temperature in Shanghai be 25°C on May 29?",
+            "highest-temperature-in-shanghai-on-may-29-2026-25c",
+            sh,
+            "0xh25",
+            "y2",
+            "n2",
+        );
+        bad.end_date = Some("not-a-date".into());
+        let got = discover_open_temp_markets(&[bad]);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].end_date.is_none());
     }
 
     #[test]

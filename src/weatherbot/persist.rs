@@ -304,6 +304,44 @@ pub fn paper_tally(trades: &[PaperTrade]) -> PaperTally {
     }
 }
 
+/// Trailing fee-adjusted expectancy of the live strategy, measured on its
+/// shadow: the mean net PnL (paper PnL minus the estimated taker fee) over the
+/// most recent `n` *resolved* paper trades whose entry price was live-eligible
+/// (`>= floor_price`). Returns `None` until `n` such trades have resolved —
+/// no verdict on a sample too small to mean anything.
+///
+/// This is the kill-switch input: paper trades mirror every live-eligible
+/// signal 1:1 (they are recorded before the arm gate), so their trailing
+/// expectancy tracks the live edge without needing live fills.
+pub fn trailing_net_ev(
+    trades: &[PaperTrade],
+    floor_price: f64,
+    n: usize,
+    fee_rate_bps: u64,
+) -> Option<f64> {
+    let mut resolved: Vec<&PaperTrade> = trades
+        .iter()
+        .filter(|t| t.outcome != PaperOutcome::Open && t.paper_price >= floor_price)
+        .collect();
+    if resolved.len() < n || n == 0 {
+        return None;
+    }
+    resolved.sort_by_key(|t| t.entered_at);
+    let window = &resolved[resolved.len() - n..];
+    let net: f64 = window
+        .iter()
+        .map(|t| {
+            t.pnl
+                - crate::client::PolyClient::calculate_fee(
+                    t.paper_size,
+                    t.paper_price,
+                    fee_rate_bps,
+                )
+        })
+        .sum();
+    Some(net / n as f64)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct PaperLedgerFile {
     version: u32,
@@ -435,6 +473,55 @@ mod tests {
         assert!((tally.realized - (0.5 - 4.5)).abs() < 1e-9);
         assert_eq!(tally.open_count, 1);
         assert!((tally.win_rate.unwrap() - 0.5).abs() < 1e-9);
+    }
+
+    fn paper(price: f64, won: bool, entered_secs: i64) -> PaperTrade {
+        let mut t = PaperTrade {
+            bracket_condition_id: "0xa".into(),
+            token_id: format!("t{}", entered_secs),
+            city: "Tokyo".into(),
+            metric: TempMetric::Highest,
+            bracket_label: "≥29°C".into(),
+            paper_price: price,
+            paper_size: 5.0,
+            entered_at: Utc.timestamp_opt(1_780_000_000 + entered_secs, 0).unwrap(),
+            outcome: PaperOutcome::Open,
+            pnl: 0.0,
+        };
+        t.resolve(won);
+        t
+    }
+
+    #[test]
+    fn trailing_net_ev_windows_live_eligible_resolved() {
+        // 3 live-eligible wins at 0.98 + 1 sub-floor loss (excluded) + 1 open.
+        let mut trades = vec![
+            paper(0.98, true, 1),
+            paper(0.98, true, 2),
+            paper(0.90, false, 3), // below 0.97 floor — not live-eligible
+            paper(0.98, true, 4),
+        ];
+        trades.push(PaperTrade {
+            outcome: PaperOutcome::Open,
+            ..paper(0.98, true, 5)
+        });
+
+        // Not enough resolved live-eligible trades → no verdict.
+        assert_eq!(trailing_net_ev(&trades, 0.97, 4, 1000), None);
+
+        // Window of 3: each win pays 5*(1-0.98)=0.10 gross, minus the taker
+        // fee 5 * 0.10 * 0.98 * 0.02 = 0.0098 → 0.0902 net.
+        let ev = trailing_net_ev(&trades, 0.97, 3, 1000).unwrap();
+        assert!((ev - 0.0902).abs() < 1e-6, "ev = {}", ev);
+
+        // A loss inside the window drags the mean negative.
+        let trades = vec![
+            paper(0.98, true, 1),
+            paper(0.98, false, 2), // -4.9 gross
+            paper(0.98, true, 3),
+        ];
+        let ev = trailing_net_ev(&trades, 0.97, 3, 1000).unwrap();
+        assert!(ev < 0.0, "ev = {}", ev);
     }
 
     #[test]

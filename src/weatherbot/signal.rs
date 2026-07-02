@@ -19,6 +19,11 @@ pub enum LockState {
     Locked {
         winning_index: usize,
         observed_extreme_c: i32,
+        /// Degrees (market-native unit) between the observed extreme and the
+        /// flip point into the adjacent bracket; `None` when the winning
+        /// bracket is open-ended (cannot flip). Recorded in the audit trail so
+        /// losses can be analyzed against the margin that was actually seen.
+        headroom_deg: Option<i32>,
     },
 }
 
@@ -68,7 +73,7 @@ pub fn detect_lock(
     let bucket = &brackets[idx];
 
     // Gates 2 & 3 — direction-specific margin + forecast.
-    match metric {
+    let headroom_deg = match metric {
         TempMetric::Highest => {
             if let Some(upper) = bucket.upper {
                 // Headroom before the extreme would flip into the next-higher
@@ -86,6 +91,7 @@ pub fn detect_lock(
                     };
                 }
             }
+            bucket.upper.map(|u| (u + 1) - observed)
         }
         TempMetric::Lowest => {
             if let Some(lower) = bucket.lower {
@@ -104,12 +110,14 @@ pub fn detect_lock(
                     };
                 }
             }
+            bucket.lower.map(|l| observed - (l - 1))
         }
-    }
+    };
 
     LockState::Locked {
         winning_index: idx,
         observed_extreme_c: observed,
+        headroom_deg,
     }
 }
 
@@ -123,6 +131,10 @@ pub struct EntryContext<'a> {
     pub icao: &'a str,
     pub metric: TempMetric,
     pub bracket_label: &'a str,
+    /// Hours until the market resolves, measured at signal time. `None` when
+    /// the market carries no parseable end date — the executor then refuses a
+    /// real order (the entry window can't be verified) but still paper-trades.
+    pub hours_to_resolution: Option<f64>,
 }
 
 /// Turn a lock + a live YES ask into a buy suggestion, applying the price
@@ -136,7 +148,9 @@ pub fn entry_signal(
     ctx: &EntryContext,
 ) -> Option<EntrySignal> {
     let LockState::Locked {
-        observed_extreme_c, ..
+        observed_extreme_c,
+        headroom_deg,
+        ..
     } = lock
     else {
         return None;
@@ -155,6 +169,8 @@ pub fn entry_signal(
         metric: ctx.metric,
         bracket_label: ctx.bracket_label.to_string(),
         observed_extreme_c: *observed_extreme_c,
+        headroom_deg: *headroom_deg,
+        hours_to_resolution: ctx.hours_to_resolution,
         price,
         edge_to_one: 1.0 - price,
     })
@@ -195,6 +211,7 @@ mod tests {
             icao: "ZSPD",
             metric: TempMetric::Highest,
             bracket_label: "26°C",
+            hours_to_resolution: Some(6.0),
         }
     }
 
@@ -206,7 +223,8 @@ mod tests {
             lock,
             LockState::Locked {
                 winning_index: 6,
-                observed_extreme_c: 31
+                observed_extreme_c: 31,
+                headroom_deg: None
             }
         );
     }
@@ -226,7 +244,8 @@ mod tests {
             lock,
             LockState::Locked {
                 winning_index: 3,
-                observed_extreme_c: 26
+                observed_extreme_c: 26,
+                headroom_deg: Some(1)
             }
         );
     }
@@ -273,7 +292,8 @@ mod tests {
             lock,
             LockState::Locked {
                 winning_index: 0,
-                observed_extreme_c: 10
+                observed_extreme_c: 10,
+                headroom_deg: None
             }
         );
     }
@@ -287,7 +307,8 @@ mod tests {
             lock,
             LockState::Locked {
                 winning_index: 1,
-                observed_extreme_c: 24
+                observed_extreme_c: 24,
+                headroom_deg: Some(1)
             }
         );
     }
@@ -309,6 +330,7 @@ mod tests {
         let lock = LockState::Locked {
             winning_index: 6,
             observed_extreme_c: 31,
+            headroom_deg: None,
         };
         let sig = entry_signal(&lock, 0.90, (0.85, 0.96), &ctx()).unwrap();
         assert!((sig.edge_to_one - 0.10).abs() < 1e-9);
@@ -321,6 +343,7 @@ mod tests {
         let lock = LockState::Locked {
             winning_index: 6,
             observed_extreme_c: 31,
+            headroom_deg: None,
         };
         assert!(entry_signal(&lock, 0.97, (0.85, 0.96), &ctx()).is_none());
     }
@@ -330,6 +353,7 @@ mod tests {
         let lock = LockState::Locked {
             winning_index: 6,
             observed_extreme_c: 31,
+            headroom_deg: None,
         };
         assert!(entry_signal(&lock, 0.80, (0.85, 0.96), &ctx()).is_none());
     }

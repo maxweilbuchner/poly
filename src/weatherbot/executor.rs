@@ -24,7 +24,9 @@ use crate::execution::{
 use crate::types::{OrderType, PlaceOrderParams, Side};
 use crate::weatherbot::audit::{record, AuditKind, AuditLog};
 use crate::weatherbot::config::EntryExecutionConfig;
-use crate::weatherbot::persist::{save_entry_states, save_paper_ledger, PaperOutcome, PaperTrade};
+use crate::weatherbot::persist::{
+    save_entry_states, save_paper_ledger, trailing_net_ev, PaperOutcome, PaperTrade,
+};
 use crate::weatherbot::state::{EntrySignal, EntryState};
 
 /// One buy trigger from the classifier into the executor.
@@ -115,7 +117,10 @@ pub fn spawn_entry_executor(
                 }
             }
 
-            // ── Price band (re-affirm the classifier's gate) ─────────────
+            // ── Paper band (re-affirm the classifier's gate) ─────────────
+            // The paper band is deliberately wider than the live floor: the
+            // sub-floor range keeps building a shadow track record so a future
+            // re-gating decision has data, without risking capital on it.
             if sig.price > cfg.ceiling_price {
                 let reason = format!(
                     "ask {:.4} above ceiling {:.4}",
@@ -125,8 +130,11 @@ pub fn spawn_entry_executor(
                 transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
                 continue;
             }
-            if sig.price < cfg.floor_price {
-                let reason = format!("ask {:.4} below floor {:.4}", sig.price, cfg.floor_price);
+            if sig.price < cfg.paper_floor_price {
+                let reason = format!(
+                    "ask {:.4} below paper floor {:.4}",
+                    sig.price, cfg.paper_floor_price
+                );
                 write_skip(&audit, sig, &reason);
                 transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
                 continue;
@@ -161,6 +169,66 @@ pub fn spawn_entry_executor(
             // still lets this bracket buy.
             if disarmed.load(std::sync::atomic::Ordering::Relaxed) {
                 continue;
+            }
+
+            // ── Live-order gates (evidence-calibrated; paper unaffected) ──
+            // Price floor: every June 2026 paper loss entered below 0.97 —
+            // the market's 4–15% flip-risk pricing beat our lock heuristic.
+            if sig.price < cfg.floor_price {
+                let reason = format!(
+                    "ask {:.4} below live floor {:.4} (paper-only band)",
+                    sig.price, cfg.floor_price
+                );
+                write_skip(&audit, sig, &reason);
+                transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
+                continue;
+            }
+            // Entry window: leaders more than ~7h out still flip 13–33% of
+            // the time (−EV); inside ~4h the residual edge no longer clears
+            // the taker fee. `None` (no parseable end date) refuses — an
+            // unverifiable window is treated as outside it.
+            match sig.hours_to_resolution {
+                Some(h) if h >= cfg.min_hours_to_resolution && h <= cfg.max_hours_to_resolution => {
+                }
+                Some(h) => {
+                    let reason = format!(
+                        "T-{:.1}h outside entry window [{:.0}h, {:.0}h]",
+                        h, cfg.min_hours_to_resolution, cfg.max_hours_to_resolution
+                    );
+                    write_skip(&audit, sig, &reason);
+                    transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
+                    continue;
+                }
+                None => {
+                    let reason = "no market end date — entry window unverifiable".to_string();
+                    write_skip(&audit, sig, &reason);
+                    transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
+                    continue;
+                }
+            }
+            // Kill switch: if the trailing fee-adjusted expectancy of the
+            // live-eligible shadow trades has gone non-positive, the edge is
+            // gone — stop placing real orders until it recovers.
+            let trailing = {
+                let ledger = paper_ledger.lock().await;
+                trailing_net_ev(
+                    &ledger,
+                    cfg.floor_price,
+                    cfg.kill_switch_trailing_n,
+                    cfg.assumed_fee_rate_bps,
+                )
+            };
+            if let Some(ev) = trailing {
+                if ev < cfg.kill_switch_min_ev {
+                    let reason = format!(
+                        "kill switch: trailing {}-trade net EV ${:.4} < ${:.4}",
+                        cfg.kill_switch_trailing_n, ev, cfg.kill_switch_min_ev
+                    );
+                    tracing::warn!("{}", reason);
+                    write_skip(&audit, sig, &reason);
+                    transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
+                    continue;
+                }
             }
 
             // ── Circuit breaker (real orders only) ───────────────────────
@@ -208,6 +276,26 @@ pub fn spawn_entry_executor(
                 continue;
             }
 
+            // ── Net edge after the taker fee ─────────────────────────────
+            // The fee is ~10% of the gross edge-to-one at any entry price
+            // (1000 bps × p × (1−p) ≈ 0.1 × (1−p) for p near 1). Refuse when
+            // what survives is below the configured minimum.
+            let fee_rate_bps = client
+                .get_fee_rate(&sig.token_id)
+                .await
+                .unwrap_or(cfg.assumed_fee_rate_bps);
+            let fee_per_share = PolyClient::calculate_fee(1.0, limit, fee_rate_bps);
+            let net_edge = (1.0 - limit) - fee_per_share;
+            if net_edge < cfg.min_net_edge {
+                let reason = format!(
+                    "net edge {:.4} after fee ({} bps) below minimum {:.4}",
+                    net_edge, fee_rate_bps, cfg.min_net_edge
+                );
+                write_skip(&audit, sig, &reason);
+                transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
+                continue;
+            }
+
             // ── Submit the real FOK buy ──────────────────────────────────
             // FOK: take the whole size at the edge or nothing. A partial fill
             // at the favorite is fine to skip — we're never forced to act.
@@ -243,6 +331,11 @@ pub fn spawn_entry_executor(
                             "best_ask": best_ask,
                             "neg_risk": sig.neg_risk,
                             "order_id": order_id,
+                            "fee_rate_bps": fee_rate_bps,
+                            "net_edge": net_edge,
+                            "observed_extreme_c": sig.observed_extreme_c,
+                            "headroom_deg": sig.headroom_deg,
+                            "hours_to_resolution": sig.hours_to_resolution,
                         }),
                     ));
                     remaining_buys = remaining_buys.saturating_sub(1);
@@ -351,6 +444,11 @@ async fn record_intent_once(
             "size": paper_size,
             "edge_to_one": sig.edge_to_one,
             "neg_risk": sig.neg_risk,
+            // Gate context, so losses can be analyzed without re-deriving
+            // what the bot saw (the June 2026 forensics had to infer it).
+            "observed_extreme_c": sig.observed_extreme_c,
+            "headroom_deg": sig.headroom_deg,
+            "hours_to_resolution": sig.hours_to_resolution,
         }),
     ));
     let trade = PaperTrade {
@@ -419,6 +517,8 @@ mod tests {
             metric: TempMetric::Highest,
             bracket_label: "≥29°C".into(),
             observed_extreme_c: 31,
+            headroom_deg: None,
+            hours_to_resolution: Some(6.0),
             price: 0.92,
             edge_to_one: 0.08,
         }

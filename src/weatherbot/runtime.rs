@@ -310,7 +310,12 @@ fn spawn_classifier(
         // Per-group memory of the last METAR timestamp we published, to flag a
         // newly-arrived poll with a dot the user clears by viewing the tab.
         let mut last_published_obs: HashMap<String, DateTime<Utc>> = HashMap::new();
-        let band = (config.execution.floor_price, config.execution.ceiling_price);
+        // Signals fire on the *paper* band; the executor applies the tighter
+        // live floor (plus window/fee/kill-switch gates) to real orders only.
+        let band = (
+            config.execution.paper_floor_price,
+            config.execution.ceiling_price,
+        );
         let mut ticker = tokio::time::interval(CLASSIFIER_INTERVAL);
         loop {
             tokio::select! {
@@ -401,6 +406,9 @@ fn spawn_classifier(
                         // Only flag on a live book ask; a stale gamma fallback is
                         // shown but never auto-fires a buy.
                         if let Some(a) = live_ask {
+                            let hours_to_resolution = wm
+                                .end_date
+                                .map(|end| (end - now).num_seconds() as f64 / 3600.0);
                             let ctx = EntryContext {
                                 group_key: &wm.group_key,
                                 bracket_condition_id: &wb.condition_id,
@@ -410,6 +418,7 @@ fn spawn_classifier(
                                 icao: &wm.icao,
                                 metric: wm.metric,
                                 bracket_label: &label,
+                                hours_to_resolution,
                             };
                             signal = entry_signal(&lock, a, band, &ctx);
                         }

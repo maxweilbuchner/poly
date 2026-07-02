@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- WeatherBot live-order gates re-calibrated from the June 2026 evidence study (263 resolved paper trades + a CLOB price-history backfill of all 1,713 resolved weather brackets). Real orders now require **all** of: ask ≥ `floor_price` (default raised 0.85 → **0.97** — every one of the 15 June paper losses entered below 0.97, while ≥0.97 entries went 141/141), time-to-resolution inside `[min_hours_to_resolution, max_hours_to_resolution]` (default **T−7h…T−4h**, the only region of the flip curve where the leader's no-flip rate beats the price net of fees; leaders at T−8h+ flipped 13–33% of the time), and per-share edge net of the estimated taker fee ≥ `min_net_edge` (live per-token fee rate, falling back to `assumed_fee_rate_bps` = 1000). Paper trading keeps the wider band (new `paper_floor_price`, default 0.85) so the sub-floor range keeps building a shadow track record without risking capital.
+- WeatherBot now has an automatic **kill switch**: when the mean fee-adjusted PnL of the last `kill_switch_trailing_n` (default 40) resolved live-eligible paper trades drops below `kill_switch_min_ev` (default $0), real orders are refused until the trailing expectancy recovers. Paper trades mirror every live-eligible signal 1:1, so the shadow ledger tracks the live edge even while disarmed.
+- WeatherBot audit records (`would_order`, `order_submitted`) now capture the gate context that June's loss forensics had to infer: observed extreme, headroom to the adjacent bracket's flip point, hours-to-resolution, and (on submit) the live fee rate and net edge.
+
 ## [0.6.0] - 2026-07-02
 
 ### Changed

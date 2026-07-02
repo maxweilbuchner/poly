@@ -135,6 +135,12 @@ pub struct EntrySignal {
     pub metric: TempMetric,
     pub bracket_label: String,
     pub observed_extreme_c: i32,
+    /// Degrees of headroom to the adjacent bracket's flip point at signal
+    /// time; `None` for an open-ended winning bracket. Audit context.
+    pub headroom_deg: Option<i32>,
+    /// Hours until resolution at signal time; `None` when the market has no
+    /// parseable end date. Gates the executor's entry window.
+    pub hours_to_resolution: Option<f64>,
     /// YES ask used to compute edge — what the executor will try to cross.
     pub price: f64,
     /// `1.00 - price`: riskless edge if the lock holds.
