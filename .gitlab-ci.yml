@@ -91,6 +91,10 @@ build-linux:
 
 build-macos-arm:
   stage: build
+  # SaaS macOS runners are not reliably available for this project (they were
+  # skipped even on the v0.5.0 release). A failure here must not block the
+  # Linux-primary release — the release job needs it only optionally.
+  allow_failure: true
   tags:
     - saas-macos-medium-m2
   script:
@@ -114,6 +118,9 @@ build-macos-arm:
 
 build-macos-x86:
   stage: build
+  # See build-macos-arm — allowed to fail so an unavailable macOS runner does
+  # not block the release.
+  allow_failure: true
   tags:
     - saas-macos-medium-m2
   script:
