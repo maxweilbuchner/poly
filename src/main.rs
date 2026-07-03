@@ -3,6 +3,8 @@ mod client;
 mod config;
 mod db;
 mod display;
+#[allow(dead_code)]
+mod engine;
 mod error;
 mod execution;
 mod forecast;
@@ -355,6 +357,36 @@ enum Command {
     /// and CTF allowance. Exits non-zero if any critical check fails.
     #[command(display_order = 26)]
     Doctor,
+
+    /// Run the strategy engine — headless systematic trading with central risk management
+    ///
+    /// Runs a named strategy in paper mode by default: signals are evaluated,
+    /// risk-checked, and recorded as simulated fills (with estimated fees) in
+    /// the engine ledger, but no order reaches the exchange. `--live` places
+    /// real orders and asks for interactive confirmation first.
+    #[command(display_order = 27, subcommand)]
+    Engine(EngineCommand),
+}
+
+#[derive(Subcommand)]
+enum EngineCommand {
+    /// Run a strategy (paper mode unless --live)
+    Run {
+        /// Strategy name (see `poly engine list`)
+        strategy: String,
+
+        /// Place real orders (asks for confirmation; default is paper trading)
+        #[arg(long)]
+        live: bool,
+
+        /// Engine config file (default: $XDG_CONFIG_HOME/poly/engine.toml)
+        #[arg(long)]
+        config: Option<String>,
+    },
+    /// Show the engine ledger performance report
+    Status,
+    /// List available strategies
+    List,
 }
 
 #[tokio::main]
@@ -481,6 +513,7 @@ async fn main() {
         Command::Compact => cmd_compact().await,
         Command::Prune { keep_days } => cmd_prune(keep_days).await,
         Command::Doctor => cmd_doctor(&client, json).await,
+        Command::Engine(ec) => cmd_engine(client.clone(), ec).await,
         Command::Setup | Command::Completions { .. } => unreachable!(),
     };
 
@@ -1623,6 +1656,10 @@ fn build_tui_config() -> tui::TuiConfig {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn needs_auth(cmd: &Command) -> bool {
+    // Engine: paper mode only reads public data; live placement signs orders.
+    if let Command::Engine(EngineCommand::Run { live, .. }) = cmd {
+        return *live;
+    }
     matches!(
         cmd,
         Command::Buy { .. }
@@ -1639,6 +1676,60 @@ fn needs_auth(cmd: &Command) -> bool {
             | Command::Export { .. }
             | Command::DeriveKeys
     )
+}
+
+async fn cmd_engine(client: PolyClient, ec: EngineCommand) -> client::Result<()> {
+    use engine::strategies::STRATEGIES;
+    match ec {
+        EngineCommand::List => {
+            for (name, desc) in STRATEGIES {
+                println!("{:<16} {}", name, desc);
+            }
+            Ok(())
+        }
+        EngineCommand::Status => {
+            let trades = engine::ledger::load_ledger_from(&engine::ledger::ledger_path());
+            if trades.is_empty() {
+                println!("engine ledger is empty — run `poly engine run <strategy>` first");
+                return Ok(());
+            }
+            engine::print_status(&trades);
+            Ok(())
+        }
+        EngineCommand::Run {
+            strategy,
+            live,
+            config,
+        } => {
+            let path = config
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(engine::EngineConfig::default_path);
+            let cfg = engine::EngineConfig::load_or_default(&path)
+                .map_err(|e| AppError::Other(e.into()))?;
+            if live {
+                // Live is a per-run, interactive decision — never a config
+                // default. Mirrors the bots' start-disarmed principle.
+                println!(
+                    "LIVE mode: '{}' will place real orders (per-order cap ${:.2}, {} orders/day max).",
+                    strategy, cfg.risk.per_order_usd, cfg.risk.max_orders_per_day
+                );
+                print!("Type 'live' to confirm: ");
+                use std::io::Write;
+                std::io::stdout().flush().ok();
+                let mut answer = String::new();
+                std::io::stdin()
+                    .read_line(&mut answer)
+                    .map_err(AppError::other)?;
+                if answer.trim() != "live" {
+                    println!("aborted — nothing was traded");
+                    return Ok(());
+                }
+            }
+            engine::strategies::run_by_name(&strategy, std::sync::Arc::new(client), cfg, live)
+                .await
+                .map_err(|e| AppError::Other(e.to_string().into()))
+        }
+    }
 }
 
 /// CLOB token IDs are large decimal integers (uint256, ~70+ digits). A purely

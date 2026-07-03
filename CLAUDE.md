@@ -50,6 +50,10 @@ src/
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
 ├── error.rs      Typed error handling with actionable messages
 ├── execution.rs  Plumbing shared by the bot executors (fill confirmation, retry safety, CLOB minimums)
+├── engine/       Strategy engine (`poly engine`): Strategy trait + registry (strategies/),
+│                 central RiskManager chokepoint (risk.rs), paper/live execution + settlement
+│                 (mod.rs), performance ledger + audit JSONL (ledger.rs). Paper-first: live
+│                 requires --live plus interactive confirmation, never a config default.
 ├── tui/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent

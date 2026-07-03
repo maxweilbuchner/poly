@@ -148,6 +148,12 @@ poly history --limit 20
 poly export positions --output positions.csv
 poly export orders
 
+# Strategy engine (headless systematic trading)
+poly engine list                           # available strategies
+poly engine run lock-harvest               # paper-trade a strategy (default)
+poly engine run lock-harvest --live        # real orders (interactive confirm)
+poly engine status                         # ledger report: PnL, win rate, drawdown
+
 # Utilities
 poly setup                                 # interactive credential wizard
 poly doctor                                # diagnose config, credentials, on-chain state
@@ -211,6 +217,8 @@ src/
 ├── types.rs      Shared data types (Market, Order, Position, etc.)
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
+├── engine/       Strategy engine: pluggable strategies, central risk manager,
+│                 paper/live execution, settlement, performance ledger
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── error.rs      Typed error handling with actionable messages
 ├── tui/
