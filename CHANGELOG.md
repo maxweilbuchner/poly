@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-07-03
+
 ### Added
 - **Strategy engine** (`poly engine`) — a headless systematic-trading runtime that runs any pluggable strategy with central risk management: `poly engine run <name>` (paper mode by default; `--live` places real orders and requires typing `live` at an interactive confirmation), `poly engine status` (ledger performance report: win rate, realized PnL, profit factor, max drawdown, open exposure), `poly engine list`. Every strategy intent passes one `RiskManager` chokepoint (per-order USD cap, daily order count, daily loss limit, total and per-market exposure caps, trailing-EV kill switch) and every decision — including rejections — is appended to `engine_audit.jsonl`. Paper fills charge the estimated taker fee; settlement reads the on-chain market resolution, never the strategy's own opinion. Config: `~/.config/poly/engine.toml` (`[risk]` + one table per strategy).
 - **`lock-harvest` strategy** — the June 2026 evidence study as code: buys the locked weather bracket only in the 0.97–0.99 ask band inside the T−7h…T−4h window, with METAR plausibility guards, staleness refusal, and per-signal gate context (observed extreme, headroom, hours-to-resolution) recorded in the audit trail. Reuses the WeatherBot's ladder discovery and METAR replay; execution, risk, and accounting belong to the engine.
@@ -269,7 +271,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...HEAD
+[0.7.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...v0.7.0
 [0.6.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...v0.6.0
 [0.5.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.5...v0.5.0
 [0.4.5]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.4...v0.4.5
