@@ -48,6 +48,12 @@ pub struct TickContext {
     /// Tick counter since engine start (strategies use it to pace slow work
     /// like market re-discovery without owning their own timers).
     pub tick: u64,
+    /// Whether this run places real orders. Strategies must not use it to
+    /// *widen* what they trade live — the engine's paper-first rule stands —
+    /// but a strategy may run an extra **paper-only** arm to build evidence for
+    /// a thesis its live gates do not yet admit. `false` in every default and
+    /// test construction.
+    pub live: bool,
 }
 
 /// A pluggable trading strategy. Implementations hold their own state

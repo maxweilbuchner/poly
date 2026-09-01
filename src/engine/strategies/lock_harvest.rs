@@ -111,6 +111,41 @@ pub struct LockHarvestConfig {
     /// 1: one extra leg per ladder per day.
     #[serde(default = "default_adjacent_no_max_legs")]
     pub adjacent_no_max_legs: usize,
+    /// **Paper-only** extended entry window, in hours to resolution.
+    ///
+    /// The June study is unambiguous that leaders at T−8h+ flip 13–33% of the
+    /// time, so the live window stays `[min, max]` and this never widens it:
+    /// a live run ignores this setting entirely, whatever it says. What it does
+    /// is let paper mode *also* record entries in `(max, shadow]` that pass
+    /// every other gate, so the "enter earlier for more edge per trade" thesis
+    /// accumulates its own track record before anyone argues for moving the
+    /// live gates.
+    ///
+    /// `None` (default) is the feature off, byte-identical to not having it.
+    /// Must exceed `max_hours_to_resolution` — a shadow window inside the live
+    /// one would record nothing new.
+    #[serde(default)]
+    pub shadow_max_hours_to_resolution: Option<f64>,
+}
+
+impl LockHarvestConfig {
+    /// Reject configs whose windows cannot mean what they say. Mirrors
+    /// [`RiskConfig::validate`](crate::engine::risk::RiskConfig::validate):
+    /// a malformed config is a hard error, never a silent fallback.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(shadow) = self.shadow_max_hours_to_resolution {
+            if !shadow.is_finite() {
+                return Err("shadow_max_hours_to_resolution must be finite".into());
+            }
+            if shadow <= self.max_hours_to_resolution {
+                return Err(format!(
+                    "shadow_max_hours_to_resolution ({}) must exceed max_hours_to_resolution ({}) — a shadow window inside the live one records nothing new",
+                    shadow, self.max_hours_to_resolution
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for LockHarvestConfig {
@@ -130,6 +165,7 @@ impl Default for LockHarvestConfig {
             cities: None,
             adjacent_no: false,
             adjacent_no_max_legs: default_adjacent_no_max_legs(),
+            shadow_max_hours_to_resolution: None,
         }
     }
 }
@@ -171,19 +207,61 @@ fn default_adjacent_no_max_legs() -> usize {
     1
 }
 
+/// Which entry window an intent was admitted through. Recorded on every
+/// intent so the ledger can score the studied window separately from the
+/// paper-only experiment rather than pooling them into one misleading number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// The June-study window `[min, max]` — the only one that ever trades live.
+    Live,
+    /// The paper-only extension `(max, shadow]`.
+    Shadow,
+}
+
+impl Window {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Window::Live => "live",
+            Window::Shadow => "shadow",
+        }
+    }
+}
+
+/// Which window, if any, admits an entry at `hours` to resolution.
+///
+/// The shadow window is consulted only when `live` is false. That is the whole
+/// safety property: a live run behaves exactly as if
+/// `shadow_max_hours_to_resolution` were unset, no matter what the config says.
+pub fn classify_window(hours: f64, live: bool, cfg: &LockHarvestConfig) -> Option<Window> {
+    if !hours.is_finite() {
+        return None;
+    }
+    if hours >= cfg.min_hours_to_resolution && hours <= cfg.max_hours_to_resolution {
+        return Some(Window::Live);
+    }
+    if live {
+        return None;
+    }
+    match cfg.shadow_max_hours_to_resolution {
+        Some(shadow) if hours > cfg.max_hours_to_resolution && hours <= shadow => {
+            Some(Window::Shadow)
+        }
+        _ => None,
+    }
+}
+
 /// Pure entry filter: everything that must hold *besides* the lock itself.
-/// Returns the sized shares to buy, or `None` with no side effects — kept
-/// pure so the June-study scenarios can be replayed against it in tests.
-pub fn entry_size(
+/// Returns the sized shares to buy and the window that admitted them, or
+/// `None` with no side effects — kept pure so the June-study scenarios can be
+/// replayed against it in tests.
+pub fn entry_size_for(
     ask: f64,
     hours_to_resolution: Option<f64>,
     metar_age_secs: Option<i64>,
+    live: bool,
     cfg: &LockHarvestConfig,
-) -> Option<f64> {
-    let hours = hours_to_resolution?;
-    if hours < cfg.min_hours_to_resolution || hours > cfg.max_hours_to_resolution {
-        return None;
-    }
+) -> Option<(f64, Window)> {
+    let window = classify_window(hours_to_resolution?, live, cfg)?;
     if !(cfg.floor_price..=cfg.ceiling_price).contains(&ask) {
         return None;
     }
@@ -192,7 +270,17 @@ pub fn entry_size(
         return None;
     }
     // Round like the CLOB expects (2 dp); the risk manager enforces minimums.
-    Some((cfg.usd_per_entry / ask * 100.0).floor() / 100.0)
+    Some(((cfg.usd_per_entry / ask * 100.0).floor() / 100.0, window))
+}
+
+/// The live-mode entry filter: [`entry_size_for`] with the shadow window off.
+pub fn entry_size(
+    ask: f64,
+    hours_to_resolution: Option<f64>,
+    metar_age_secs: Option<i64>,
+    cfg: &LockHarvestConfig,
+) -> Option<f64> {
+    entry_size_for(ask, hours_to_resolution, metar_age_secs, true, cfg).map(|(size, _)| size)
 }
 
 // ── Adjacent NO legs ─────────────────────────────────────────────────────────
@@ -207,6 +295,8 @@ pub struct NoLeg {
     /// True when the bracket is dead by arithmetic rather than by the headroom
     /// guard — see [`adjacent_dead_indices`].
     pub certain: bool,
+    /// Which entry window admitted this leg.
+    pub window: Window,
 }
 
 /// Adjacent brackets a lock on `winning_index` renders dead, **most certain
@@ -266,18 +356,21 @@ pub fn plan_no_legs(
     no_asks: &[Option<f64>],
     hours_to_resolution: Option<f64>,
     metar_age_secs: Option<i64>,
+    live: bool,
     cfg: &LockHarvestConfig,
 ) -> Vec<NoLeg> {
     adjacent_dead_indices(metric, winning_index, no_asks.len())
         .into_iter()
         .filter_map(|(index, certain)| {
             let ask = no_asks[index]?;
-            let size = entry_size(ask, hours_to_resolution, metar_age_secs, cfg)?;
+            let (size, window) =
+                entry_size_for(ask, hours_to_resolution, metar_age_secs, live, cfg)?;
             Some(NoLeg {
                 index,
                 ask,
                 size,
                 certain,
+                window,
             })
         })
         .collect()
@@ -317,6 +410,7 @@ pub fn no_leg_intent(ctx: &NoLegContext, leg: &NoLeg, no_token: &str) -> Intent 
             "locked_winner": ctx.winner_label,
             // Arithmetic-dead vs. dead-while-the-headroom-guard-holds.
             "certain": leg.certain,
+            "window": leg.window.tag(),
             "icao": wm.icao,
             "observed_extreme": ctx.observed_extreme,
             "headroom_deg": ctx.headroom_deg,
@@ -519,7 +613,9 @@ impl Strategy for LockHarvest {
             let winner_label = bracket_label(&wb.bucket, wm.unit);
 
             if let Some(ask) = yes_ask {
-                if let Some(size) = entry_size(ask, hours, metar_age, &self.cfg) {
+                if let Some((size, window)) =
+                    entry_size_for(ask, hours, metar_age, ctx.live, &self.cfg)
+                {
                     intents.push(Intent {
                         token_id: token.clone(),
                         condition_id: wb.condition_id.clone(),
@@ -531,6 +627,7 @@ impl Strategy for LockHarvest {
                         neg_risk: wb.neg_risk,
                         label: format!("{} {} {}", wm.city, wm.metric.short(), winner_label),
                         context: serde_json::json!({
+                            "window": window.tag(),
                             "icao": wm.icao,
                             "observed_extreme": observed_extreme_c,
                             "headroom_deg": headroom_deg,
@@ -569,6 +666,7 @@ impl Strategy for LockHarvest {
                 &no_asks,
                 hours,
                 metar_age,
+                ctx.live,
                 &self.cfg,
             );
             let opened = self.no_legs.entry(wm.group_key.clone()).or_default();
@@ -768,6 +866,7 @@ floor_price = 0.97
             &asks(Some(0.98)),
             Some(6.0),
             Some(300),
+            true,
             &c,
         );
         assert_eq!(plan.len(), 1);
@@ -785,6 +884,7 @@ floor_price = 0.97
             &asks(Some(0.95)),
             Some(6.0),
             Some(300),
+            true,
             &c
         )
         .is_empty());
@@ -795,6 +895,7 @@ floor_price = 0.97
             &asks(Some(0.98)),
             Some(14.7),
             Some(300),
+            true,
             &c
         )
         .is_empty());
@@ -805,6 +906,7 @@ floor_price = 0.97
             &asks(Some(0.98)),
             Some(6.0),
             Some(3600),
+            true,
             &c
         )
         .is_empty());
@@ -815,6 +917,7 @@ floor_price = 0.97
             &asks(None),
             Some(6.0),
             Some(300),
+            true,
             &c
         )
         .is_empty());
@@ -827,7 +930,15 @@ floor_price = 0.97
         let mut asks = vec![None; 5];
         asks[1] = Some(0.98);
         asks[3] = Some(0.97);
-        let plan = plan_no_legs(TempMetric::Highest, 2, &asks, Some(6.0), Some(300), &c);
+        let plan = plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks,
+            Some(6.0),
+            Some(300),
+            true,
+            &c,
+        );
         assert_eq!(plan.len(), 2, "both qualify");
         // With a budget of one, the caller takes the head — the certain side.
         assert_eq!(plan[0].index, 1);
@@ -836,7 +947,7 @@ floor_price = 0.97
         assert!(!plan[1].certain);
 
         // Lowest reverses the priority.
-        let plan = plan_no_legs(TempMetric::Lowest, 2, &asks, Some(6.0), Some(300), &c);
+        let plan = plan_no_legs(TempMetric::Lowest, 2, &asks, Some(6.0), Some(300), true, &c);
         assert_eq!(plan[0].index, 3);
         assert!(plan[0].certain);
     }
@@ -869,7 +980,15 @@ floor_price = 0.97
         asks[1] = Some(0.98); // certain side
         asks[3] = Some(0.97); // guarded side
 
-        let plan = plan_no_legs(TempMetric::Highest, 2, &asks, Some(6.0), Some(300), &c);
+        let plan = plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks,
+            Some(6.0),
+            Some(300),
+            true,
+            &c,
+        );
         let ctx = NoLegContext {
             market: &wm,
             winner_label: "24°C",
@@ -924,6 +1043,7 @@ floor_price = 0.97
             ask: 0.98,
             size: 5.10,
             certain: true,
+            window: Window::Live,
         };
         let ctx = NoLegContext {
             market: &wm,
@@ -950,6 +1070,175 @@ floor_price = 0.97
         assert_eq!(i.context["certain"], true);
         assert_eq!(i.context["icao"], "ZSPD");
         assert!(i.label.contains("NO 23°C"), "label: {}", i.label);
+    }
+
+    // ── Paper-only shadow window ─────────────────────────────────────────
+
+    fn shadow_cfg(shadow: Option<f64>) -> LockHarvestConfig {
+        LockHarvestConfig {
+            shadow_max_hours_to_resolution: shadow,
+            ..LockHarvestConfig::default()
+        }
+    }
+
+    #[test]
+    fn shadow_window_defaults_off_and_changes_nothing() {
+        let c = cfg();
+        assert_eq!(c.shadow_max_hours_to_resolution, None);
+        assert!(c.validate().is_ok());
+
+        // With the feature off, paper and live classify identically — the
+        // pre-existing behaviour, byte for byte.
+        for hours in [3.9, 4.0, 6.0, 7.0, 7.1, 12.0] {
+            assert_eq!(
+                classify_window(hours, false, &c),
+                classify_window(hours, true, &c),
+                "hours {} must not depend on mode when shadow is None",
+                hours
+            );
+        }
+        // And an engine.toml that never mentions it keeps it off.
+        let table: toml::value::Table = toml::from_str(
+            r#"
+[lock_harvest]
+floor_price = 0.97
+"#,
+        )
+        .unwrap();
+        let parsed: LockHarvestConfig = table
+            .get("lock_harvest")
+            .cloned()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(parsed.shadow_max_hours_to_resolution, None);
+    }
+
+    #[test]
+    fn shadow_window_admits_only_paper_entries_past_the_live_edge() {
+        let c = shadow_cfg(Some(10.0)); // live [4,7], shadow (7,10]
+
+        // Inside the studied window: Live in either mode.
+        assert_eq!(classify_window(6.0, false, &c), Some(Window::Live));
+        assert_eq!(classify_window(6.0, true, &c), Some(Window::Live));
+        // The live window's edges stay inclusive.
+        assert_eq!(classify_window(7.0, false, &c), Some(Window::Live));
+        assert_eq!(classify_window(4.0, true, &c), Some(Window::Live));
+
+        // Just past the live edge: paper records it, live refuses.
+        assert_eq!(classify_window(7.01, false, &c), Some(Window::Shadow));
+        assert_eq!(classify_window(7.01, true, &c), None);
+        // The far edge of the shadow window is inclusive.
+        assert_eq!(classify_window(10.0, false, &c), Some(Window::Shadow));
+        // Beyond it, nothing — the shadow window is bounded, not open-ended.
+        assert_eq!(classify_window(10.01, false, &c), None);
+
+        // Too *late* is never shadowed: inside T−4h the fee eats the edge, and
+        // the shadow thesis is about entering earlier, not later.
+        assert_eq!(classify_window(3.9, false, &c), None);
+        assert_eq!(classify_window(f64::NAN, false, &c), None);
+    }
+
+    #[test]
+    fn live_mode_ignores_the_shadow_config_entirely() {
+        let c = shadow_cfg(Some(10.0));
+        // The June study's whole point: T−8h leaders flip 13–33% of the time.
+        // No config value may put that trade on the wire.
+        assert_eq!(entry_size_for(0.98, Some(8.0), Some(300), true, &c), None);
+        // The same entry in paper mode is recorded, tagged shadow.
+        let (size, window) = entry_size_for(0.98, Some(8.0), Some(300), false, &c).unwrap();
+        assert!((size - 5.10).abs() < 1e-9, "same sizing rule");
+        assert_eq!(window, Window::Shadow);
+
+        // `entry_size` is the live filter, so it refuses regardless of mode.
+        assert_eq!(entry_size(0.98, Some(8.0), Some(300), &c), None);
+        // In-window entries are unaffected and tagged live.
+        assert_eq!(
+            entry_size_for(0.98, Some(6.0), Some(300), true, &c)
+                .unwrap()
+                .1,
+            Window::Live
+        );
+    }
+
+    #[test]
+    fn shadow_entries_still_pass_every_other_gate() {
+        let c = shadow_cfg(Some(10.0));
+        // Below the price floor — the June loss profile is excluded early too.
+        assert_eq!(entry_size_for(0.95, Some(8.0), Some(300), false, &c), None);
+        // Above the ceiling.
+        assert_eq!(entry_size_for(0.995, Some(8.0), Some(300), false, &c), None);
+        // Stale or missing METAR.
+        assert_eq!(entry_size_for(0.98, Some(8.0), Some(3600), false, &c), None);
+        assert_eq!(entry_size_for(0.98, Some(8.0), None, false, &c), None);
+        // Unknown resolution time.
+        assert_eq!(entry_size_for(0.98, None, Some(300), false, &c), None);
+    }
+
+    #[test]
+    fn shadow_window_must_extend_beyond_the_live_one() {
+        assert!(shadow_cfg(Some(10.0)).validate().is_ok());
+        // Inside or equal to the live window records nothing new — reject
+        // rather than silently no-op.
+        let err = shadow_cfg(Some(7.0)).validate().unwrap_err();
+        assert!(
+            err.contains("must exceed max_hours_to_resolution"),
+            "{}",
+            err
+        );
+        assert!(shadow_cfg(Some(5.0)).validate().is_err());
+        assert!(shadow_cfg(Some(f64::NAN)).validate().is_err());
+        assert!(shadow_cfg(Some(f64::INFINITY)).validate().is_err());
+    }
+
+    #[test]
+    fn no_legs_inherit_the_shadow_window_and_tag_it() {
+        let c = LockHarvestConfig {
+            shadow_max_hours_to_resolution: Some(10.0),
+            ..LockHarvestConfig::default()
+        };
+        let mut asks = vec![None; 5];
+        asks[1] = Some(0.98); // certain side of a Highest lock at index 2
+
+        // Paper at T−8h: the NO leg is admitted through the shadow window.
+        let plan = plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks,
+            Some(8.0),
+            Some(300),
+            false,
+            &c,
+        );
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].window, Window::Shadow);
+
+        // Live at the same hour: nothing, whatever the config says.
+        assert!(plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks,
+            Some(8.0),
+            Some(300),
+            true,
+            &c
+        )
+        .is_empty());
+
+        // The tag reaches the audit trail.
+        let wm = market(TempMetric::Highest);
+        let ctx = NoLegContext {
+            market: &wm,
+            winner_label: "24°C",
+            observed_extreme: 24,
+            headroom_deg: Some(1),
+            hours_to_resolution: Some(8.0),
+            metar_age_secs: Some(300),
+        };
+        let i = no_leg_intent(&ctx, &plan[0], "no-token");
+        assert_eq!(i.context["window"], "shadow");
+        assert_eq!(i.context["leg"], "adjacent_no");
+        assert_eq!(i.context["hours_to_resolution"], 8.0);
     }
 
     #[test]

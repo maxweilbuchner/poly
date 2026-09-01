@@ -300,6 +300,7 @@ pub async fn run<S: Strategy>(
             http: Arc::clone(&http),
             now: chrono::Utc::now(),
             tick,
+            live,
         };
         tick += 1;
 

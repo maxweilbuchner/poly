@@ -53,6 +53,9 @@ pub async fn run_by_name(
                     .map_err(|e| format!("[lock_harvest] config: {}", e))?,
                 None => Default::default(),
             };
+            strat_cfg
+                .validate()
+                .map_err(|e| format!("[lock_harvest] config: {}", e))?;
             let strategy = lock_harvest::LockHarvest::new(strat_cfg);
             crate::engine::run(client, strategy, cfg, live).await
         }
