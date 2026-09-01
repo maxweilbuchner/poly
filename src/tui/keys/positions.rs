@@ -14,6 +14,7 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
+        KeyCode::Char('8') => switch_tab(app, Tab::Engine, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }

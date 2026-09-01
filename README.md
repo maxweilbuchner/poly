@@ -64,6 +64,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Observer | `5` | METAR-driven stop-loss monitor for held weather markets (read-only) |
 | Viewer | `6` | Browse any wallet's portfolio by address |
 | WeatherBot | `7` | METAR-driven entry bot: auto-discovers open °C/°F temperature markets and flags/buys the locked favorite |
+| Engine | `8` | Strategy engine audit view: ledger performance, kill-switch state, trailing-EV sparkline, recent decisions (read-only) |
 
 ### Key Bindings
 
@@ -114,6 +115,11 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `↑↓` navigate the watched-market list, `Enter` buy the flagged bracket
 - `o` arm/disarm — the single live/paper switch. Armed places real auto-buys; disarmed paper-trades only. Starts DISARMED every launch
 - A leading `●` marks markets with a new METAR reading since you last viewed the tab
+
+**Engine**
+- `↑↓` / `jk` navigate the decisions table (newest first), `Home`/`End` jump to newest/oldest
+- `r` reload the ledger + audit trail (also auto-refreshes every 5s while the tab is visible)
+- Read-only: the tab never starts, stops, or arms the engine — run it with `poly engine run <strategy>`
 
 ## CLI Commands
 

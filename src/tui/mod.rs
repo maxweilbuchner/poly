@@ -2,6 +2,7 @@ pub mod screens {
     pub mod analytics;
     pub mod balance;
     pub mod detail;
+    pub mod engine;
     pub mod markets;
     pub mod observer;
     pub mod order;
@@ -637,6 +638,10 @@ pub fn test_app() -> App {
         weatherbot_last_discovery_tick: 0,
         weatherbot_unseen: std::collections::HashSet::new(),
         weatherbot_scroll: 0,
+        engine_snapshot: None,
+        engine_table_state: ratatui::widgets::TableState::default(),
+        engine_loading: false,
+        engine_loaded_at: None,
     }
 }
 

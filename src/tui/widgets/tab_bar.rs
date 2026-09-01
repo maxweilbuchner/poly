@@ -17,6 +17,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         (Tab::Observer, "5 Observer"),
         (Tab::Viewer, "6 Viewer"),
         (Tab::WeatherBot, "7 WeatherBot"),
+        (Tab::Engine, "8 Engine"),
     ];
 
     let mut spans: Vec<Span> = Vec::new();

@@ -15,6 +15,7 @@ use super::theme;
 mod analytics;
 mod balance;
 mod detail;
+mod engine;
 mod markets;
 mod modals;
 mod observer;
@@ -28,6 +29,7 @@ pub use modals::root_menu_items;
 use analytics::handle_analytics_key;
 use balance::handle_balance_key;
 use detail::handle_detail_key;
+use engine::handle_engine_key;
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
 use observer::handle_observer_key;
@@ -138,6 +140,10 @@ pub(super) fn handle_key(
             handle_weatherbot_key(app, key, client, tx);
             false
         }
+        Tab::Engine => {
+            handle_engine_key(app, key, client, tx);
+            false
+        }
     }
 }
 
@@ -169,6 +175,7 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Viewer => vec![Screen::MarketList],
         Tab::Observer => vec![Screen::MarketList],
         Tab::WeatherBot => vec![Screen::MarketList],
+        Tab::Engine => vec![Screen::MarketList],
     };
 
     match tab {
@@ -221,6 +228,14 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
             // "new METAR" dots.
             app.weatherbot_unseen.clear();
         }
+        Tab::Engine => {
+            // Read-only: load the ledger + audit tail once on entry, then let
+            // the Tick handler keep it fresh while the tab stays visible.
+            if !app.engine_loading {
+                app.engine_loading = true;
+                tasks::spawn_engine_status(tx.clone());
+            }
+        }
     }
 }
 
@@ -260,7 +275,7 @@ pub(super) fn handle_mouse(
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                 // Tab bar clicked. Layout (each labelled span includes its
                 // own leading + trailing space, separators take 1 col):
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Observer │ 6 Viewer │ 7 WeatherBot "
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Observer │ 6 Viewer │ 7 WeatherBot │ 8 Engine "
                 //  0         1         2         3         4         5         6         7         8         9
                 //  0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890
                 let c = mouse.column;
@@ -278,6 +293,8 @@ pub(super) fn handle_mouse(
                     Some(Tab::Viewer)
                 } else if (77..=90).contains(&c) {
                     Some(Tab::WeatherBot)
+                } else if (92..=101).contains(&c) {
+                    Some(Tab::Engine)
                 } else {
                     None
                 };

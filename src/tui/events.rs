@@ -112,6 +112,23 @@ pub(super) fn handle_event(
             // fresh markets on the throttled discovery cadence.
             super::bootstrap_weatherbot_runtime(app, Arc::clone(&client), tx);
 
+            // Engine tab: re-read the ledger + audit tail every 5 s while
+            // visible. Disk-only, and the tab is read-only, so there is
+            // nothing to start or cancel — just a periodic refresh.
+            if app.active_tab == Tab::Engine
+                && !app.engine_loading
+                && !matches!(
+                    app.current_screen(),
+                    Some(Screen::QuitConfirm) | Some(Screen::Help)
+                )
+                && app
+                    .engine_loaded_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                app.engine_loading = true;
+                tasks::spawn_engine_status(tx.clone());
+            }
+
             // 10-minute net worth logging.
             // First run: ~30 s after startup.
             // Subsequent runs: 5 min after the last completed log (wall-clock).
@@ -500,6 +517,20 @@ pub(super) fn handle_event(
                 app.weatherbot_selected = n - 1;
             }
             app.weatherbot_snapshot = Some(snapshot);
+        }
+
+        AppEvent::EngineStatusLoaded(snapshot) => {
+            // Keep the decisions selection in range as records accumulate.
+            let n = snapshot.audit.len();
+            match app.engine_table_state.selected() {
+                Some(_) if n == 0 => app.engine_table_state.select(None),
+                Some(i) if i >= n => app.engine_table_state.select(Some(n - 1)),
+                None if n > 0 => app.engine_table_state.select(Some(n - 1)),
+                _ => {}
+            }
+            app.engine_snapshot = Some(snapshot);
+            app.engine_loading = false;
+            app.engine_loaded_at = Some(Instant::now());
         }
 
         AppEvent::ViewerPositionsLoaded(mut positions) => {

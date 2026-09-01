@@ -280,6 +280,48 @@ pub enum EngineAuditKind {
     Settled,
 }
 
+/// How much of the audit file's tail [`load_audit_tail`] is willing to read.
+/// The log is append-only and unbounded; readers only ever want the recent end.
+const AUDIT_TAIL_BYTES: u64 = 256 * 1024;
+
+/// Read up to the last `n` audit records, oldest-first.
+///
+/// Seeks to the end and reads at most [`AUDIT_TAIL_BYTES`], so a multi-megabyte
+/// audit log costs the same as a small one. The first line of the read window is
+/// dropped when the window did not start at the beginning of the file (it is
+/// almost certainly a partial record). Malformed lines are skipped rather than
+/// failing the whole read — the display is diagnostic, not authoritative.
+pub fn load_audit_tail(path: &std::path::Path, n: usize) -> Vec<EngineAuditRecord> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if n == 0 {
+        return Vec::new();
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    let take = len.min(AUDIT_TAIL_BYTES);
+    if f.seek(SeekFrom::End(-(take as i64))).is_err() {
+        return Vec::new();
+    }
+    let mut buf = String::new();
+    if f.take(take).read_to_string(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = buf.lines().collect();
+    if take < len && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let start = lines.len().saturating_sub(n);
+    lines[start..]
+        .iter()
+        .filter_map(|l| serde_json::from_str::<EngineAuditRecord>(l).ok())
+        .collect()
+}
+
 pub struct EngineAudit {
     path: PathBuf,
     lock: std::sync::Mutex<()>,
@@ -457,5 +499,38 @@ mod tests {
         let text = std::fs::read_to_string(tmp.path()).unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("risk_rejected"));
+    }
+
+    #[test]
+    fn audit_tail_reads_last_n_oldest_first() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let audit = EngineAudit::open(tmp.path().to_path_buf()).unwrap();
+        for i in 0..10 {
+            audit.append(
+                "lock-harvest",
+                EngineAuditKind::Intent,
+                &format!("tok{}", i),
+                "l",
+                serde_json::json!({ "i": i }),
+            );
+        }
+        let tail = load_audit_tail(tmp.path(), 3);
+        assert_eq!(tail.len(), 3);
+        assert_eq!(tail[0].token_id, "tok7", "oldest-first within the window");
+        assert_eq!(tail[2].token_id, "tok9");
+
+        // Fewer records than requested → all of them; malformed lines skipped.
+        use std::io::Write as _;
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(tmp.path())
+                .unwrap(),
+            "not json"
+        )
+        .unwrap();
+        assert_eq!(load_audit_tail(tmp.path(), 100).len(), 10);
+        assert!(load_audit_tail(tmp.path(), 0).is_empty());
+        assert!(load_audit_tail(std::path::Path::new("/nonexistent/audit.jsonl"), 5).is_empty());
     }
 }

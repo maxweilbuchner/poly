@@ -29,6 +29,7 @@ pub enum Tab {
     Analytics,
     Observer,
     WeatherBot,
+    Engine,
     Viewer,
 }
 
@@ -477,6 +478,29 @@ pub struct App {
     pub weatherbot_unseen: HashSet<String>,
     /// Scroll offset of the WeatherBot table's visible window.
     pub weatherbot_scroll: usize,
+
+    // Engine tab — read-only window on the strategy engine's on-disk state.
+    /// Last loaded ledger + audit tail + risk config. `None` until the first load.
+    pub engine_snapshot: Option<Box<EngineSnapshot>>,
+    /// Selection + scroll offset of the decisions table.
+    pub engine_table_state: ratatui::widgets::TableState,
+    /// True while a load is in flight, so Tick doesn't stack duplicate reads.
+    pub engine_loading: bool,
+    /// When the last load completed, driving the periodic refresh.
+    pub engine_loaded_at: Option<Instant>,
+}
+
+/// Point-in-time read of the engine's on-disk state. Built entirely off the
+/// render thread (see `tasks::spawn_engine_status`) — the TUI never writes it.
+#[derive(Debug, Clone)]
+pub struct EngineSnapshot {
+    pub trades: Vec<crate::engine::ledger::EngineTrade>,
+    /// Most recent audit records, oldest-first.
+    pub audit: Vec<crate::engine::ledger::EngineAuditRecord>,
+    pub risk: crate::engine::risk::RiskConfig,
+    /// Set when `engine.toml` exists but failed to parse/validate; the risk
+    /// figures shown then come from defaults, not from what the engine runs.
+    pub config_error: Option<String>,
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -614,6 +638,11 @@ impl App {
             weatherbot_last_discovery_tick: 0,
             weatherbot_unseen: HashSet::new(),
             weatherbot_scroll: 0,
+
+            engine_snapshot: None,
+            engine_table_state: ratatui::widgets::TableState::default(),
+            engine_loading: false,
+            engine_loaded_at: None,
         }
     }
 
@@ -1155,6 +1184,9 @@ pub enum AppEvent {
 
     /// Weather-bot runtime published a new snapshot.
     WeatherBotSnapshot(crate::weatherbot::WeatherBotSnapshot),
+
+    /// Engine tab: ledger, audit tail and risk config read from disk.
+    EngineStatusLoaded(Box<EngineSnapshot>),
 
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),

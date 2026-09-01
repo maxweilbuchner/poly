@@ -82,6 +82,7 @@ pub(super) fn handle_viewer_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => {} // already here
         KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
+        KeyCode::Char('8') => switch_tab(app, Tab::Engine, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::WeatherBot, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;

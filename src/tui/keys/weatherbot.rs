@@ -20,7 +20,8 @@ pub(super) fn handle_weatherbot_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
         KeyCode::Char('6') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('7') => {} // already here
-        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('8') => switch_tab(app, Tab::Engine, client, tx),
+        KeyCode::Tab => switch_tab(app, Tab::Engine, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);

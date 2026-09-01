@@ -7,7 +7,9 @@ use tokio::sync::watch;
 use crate::client::PolyClient;
 use crate::types::{Market, MarketStatus, OrderBook, PlaceOrderParams, PricePoint, Side};
 
-use super::state::{market_category, market_category_from_parts, AnalyticsStats, AppEvent};
+use super::state::{
+    market_category, market_category_from_parts, AnalyticsStats, AppEvent, EngineSnapshot,
+};
 
 pub fn copy_to_clipboard(text: &str) {
     use std::io::Write;
@@ -1552,6 +1554,44 @@ pub fn spawn_load_forecast(
                     condition_id,
                     error: e.to_string(),
                 });
+            }
+        }
+    });
+}
+
+/// Number of audit records the Engine tab keeps in memory. The file is
+/// append-only and unbounded; the tab only ever shows the recent end of it.
+pub const ENGINE_AUDIT_TAIL: usize = 300;
+
+/// Engine tab: read the trade ledger, the tail of the audit JSONL, and the
+/// engine config from disk. Read-only — the TUI never mutates engine state.
+pub fn spawn_engine_status(tx: UnboundedSender<AppEvent>) {
+    tokio::spawn(async move {
+        let loaded = tokio::task::spawn_blocking(|| {
+            use crate::engine::ledger;
+            let trades = ledger::load_ledger_from(&ledger::ledger_path());
+            let audit =
+                ledger::load_audit_tail(&ledger::EngineAudit::default_path(), ENGINE_AUDIT_TAIL);
+            let (risk, config_error) = match crate::engine::EngineConfig::load_or_default(
+                &crate::engine::EngineConfig::default_path(),
+            ) {
+                Ok(cfg) => (cfg.risk, None),
+                Err(e) => (crate::engine::risk::RiskConfig::default(), Some(e)),
+            };
+            EngineSnapshot {
+                trades,
+                audit,
+                risk,
+                config_error,
+            }
+        })
+        .await;
+        match loaded {
+            Ok(snapshot) => {
+                let _ = tx.send(AppEvent::EngineStatusLoaded(Box::new(snapshot)));
+            }
+            Err(e) => {
+                let _ = tx.send(AppEvent::Error(crate::error::AppError::other(e)));
             }
         }
     });

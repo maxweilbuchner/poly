@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Engine tab** (`8`) — a read-only TUI window on the strategy engine, which until now was only visible through `poly engine status`. Shows the ledger performance summary (win rate, realized PnL, profit factor, max drawdown, open exposure), the trailing-EV kill switch's live armed/tripped state against the configured threshold, a sparkline of the rolling mean net PnL over resolved trades, and a scrollable table of the recent audit trail — including the intents the risk manager **refused** and the exact control that fired. Reads only the tail of `engine_audit.jsonl`, off the render thread, and refreshes every 5s (`r` forces a reload).
+
 ### Fixed
 - Release pages no longer advertise macOS download links that 404: the CI release job now probes the package registry and links only the binaries that were actually uploaded. macOS build jobs are opt-in (run the pipeline with `MACOS_BUILDS=true`) instead of always-queued-and-allowed-to-fail, so pipelines no longer sit stuck on unavailable SaaS runners and a real darwin build break fails visibly. The release rule's tag regex is now end-anchored, so pre-release tags like `v0.7.1-rc1` no longer trigger a full release.
 
