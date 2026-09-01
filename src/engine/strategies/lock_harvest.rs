@@ -20,6 +20,7 @@ use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::ledger::Outcome;
+use crate::engine::strategies::city_allowed;
 use crate::engine::strategy::{Intent, Strategy, TickContext};
 use crate::observer::metar::fetch_observations;
 use crate::observer::persist::replay_observed_max_guarded;
@@ -138,18 +139,6 @@ fn default_max_markets() -> usize {
 }
 fn default_discovery_every_ticks() -> u64 {
     20
-}
-
-/// Does the `cities` allowlist admit this ladder? Matches the city display
-/// name or the station ICAO, case-insensitively. `None` admits everything —
-/// the default, and the behaviour before the option existed.
-pub fn city_allowed(cities: Option<&[String]>, city: &str, icao: &str) -> bool {
-    match cities {
-        None => true,
-        Some(list) => list
-            .iter()
-            .any(|c| c.trim().eq_ignore_ascii_case(city) || c.trim().eq_ignore_ascii_case(icao)),
-    }
 }
 
 /// Pure entry filter: everything that must hold *besides* the lock itself.
@@ -445,25 +434,9 @@ mod tests {
     }
 
     #[test]
-    fn cities_none_admits_everything() {
+    fn cities_defaults_to_no_filter() {
         // The default must be byte-identical to the pre-option behaviour.
         assert_eq!(cfg().cities, None);
-        assert!(city_allowed(None, "Shanghai", "ZSPD"));
-        assert!(city_allowed(None, "anything", "XXXX"));
-    }
-
-    #[test]
-    fn cities_filter_matches_display_name_or_icao() {
-        let list = vec!["Shanghai".to_string(), " zbaa ".to_string()];
-        // By display name, case-insensitively.
-        assert!(city_allowed(Some(&list), "Shanghai", "ZSPD"));
-        assert!(city_allowed(Some(&list), "shanghai", "ZSPD"));
-        // By ICAO, case-insensitively and after trimming the config entry.
-        assert!(city_allowed(Some(&list), "Beijing", "ZBAA"));
-        // Anything else is excluded.
-        assert!(!city_allowed(Some(&list), "Madrid", "LEMD"));
-        // An empty allowlist trades nothing.
-        assert!(!city_allowed(Some(&[]), "Shanghai", "ZSPD"));
     }
 
     #[test]
