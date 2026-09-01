@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Release pages no longer advertise macOS download links that 404: the CI release job now probes the package registry and links only the binaries that were actually uploaded. macOS build jobs are opt-in (run the pipeline with `MACOS_BUILDS=true`) instead of always-queued-and-allowed-to-fail, so pipelines no longer sit stuck on unavailable SaaS runners and a real darwin build break fails visibly. The release rule's tag regex is now end-anchored, so pre-release tags like `v0.7.1-rc1` no longer trigger a full release.
+
 ## [0.7.0] - 2026-07-03
 
 ### Added

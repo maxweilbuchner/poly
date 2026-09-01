@@ -138,14 +138,14 @@ Search and order book commands work without credentials.
 
 When bumping the version for a release:
 
-1. Bump `version` in `Cargo.toml`, run `cargo update -p poly` to sync `Cargo.lock`
+1. Bump `version` in `Cargo.toml`, run `cargo update -p poly-cli` to sync `Cargo.lock`
 2. Move `[Unreleased]` entries in `CHANGELOG.md` into a dated `[x.y.z]` section, add the compare link at the bottom
 3. Commit, push, then **create and push the git tag**:
    ```bash
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-4. The tag push triggers the CI release pipeline (build Linux + macOS binaries, create GitLab release)
+4. The tag push triggers the CI release pipeline (builds the Linux binary, creates the GitLab release; macOS binaries are built only when the pipeline runs with `MACOS_BUILDS=true`, and the release links only binaries that actually uploaded)
 
 **Never skip the git tag.** Without it the CI release pipeline does not run and there is no downloadable binary.
 
@@ -156,7 +156,7 @@ When adding or changing user-visible features, update these files **in the same 
 - **`README.md`** — tabs table, key bindings section, CLI commands list. If you add a tab, add it to the tabs table AND add a keybindings subsection. If you change a tab's name or purpose, update its description.
 - **`CHANGELOG.md`** — add entries under `[Unreleased]`. Use Added/Changed/Fixed/Removed sections per [Keep a Changelog](https://keepachangelog.com). When bumping the version, move `[Unreleased]` entries into a dated `[x.y.z]` section and add the compare link at the bottom.
 - **`CLAUDE.md`** — update the `Tab` enum line, architecture tree, or conventions if the change affects project structure or patterns.
-- **`Cargo.toml`** — bump version when releasing. Keep `Cargo.lock` in sync (`cargo update -p poly`).
+- **`Cargo.toml`** — bump version when releasing. Keep `Cargo.lock` in sync (`cargo update -p poly-cli`).
 
 ## TUI Architecture
 

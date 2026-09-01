@@ -11,10 +11,9 @@ all pass. After Phase 1, `cargo audit` passes with an **empty** ignore list
 (non-failing) advisories remain, documented in `.cargo/audit.toml`.
 
 Progress: Phases 0–3 all DONE — the security remediation plan is complete.
-`cargo audit` passes with an empty ignore list. Next step is a **v0.6.0
-release** to ship the accumulated dependency/security work (see the end of
-this doc), gated on two user-only verifications (a real signed order and a
-TUI visual pass).
+`cargo audit` passes with an empty ignore list. The release step at the end
+of this doc is also DONE — shipped as **v0.6.0 (2026-07-02)**, followed by
+**v0.7.0 (2026-07-03)**. Do not re-execute it.
 
 ## Phase 0 — Quick hardening — DONE 2026-07-02
 
@@ -107,15 +106,15 @@ Phases 0–3 are all landed. `cargo audit` passes with an **empty** ignore list,
 `ethers`/old-TLS/`lru` are gone, secrets are redacted in `Debug` and zeroized
 on drop. There is no Phase 4 of *this* plan.
 
-## Next step — cut a release (v0.6.0)
+## Release — DONE (shipped as v0.6.0 on 2026-07-02; v0.7.0 followed on 2026-07-03)
 
-The Phase 1–3 work (alloy, reqwest/tungstenite, ratatui, zeroize) is a large
-dependency/security change sitting under `[Unreleased]` in `CHANGELOG.md`; it
-should ship. Per the "Releasing" checklist in `CLAUDE.md`:
+**DONE — kept for historical context only; do not execute.** The steps below
+were carried out for v0.6.0, and v0.7.0 has since shipped as well. For any
+future release, follow the "Releasing" checklist in `CLAUDE.md`.
 
 1. Bump `version` in `Cargo.toml` `0.5.0` → **`0.6.0`** (minor: no breaking
    CLI/API change, but a substantial dependency swap and a new user-visible
-   `derive-keys` hint), then `cargo update -p poly` to sync `Cargo.lock`.
+   `derive-keys` hint), then `cargo update -p poly-cli` to sync `Cargo.lock`.
 2. Move the `[Unreleased]` entries into a dated `## [0.6.0] - <date>` section
    and add the compare link at the bottom of `CHANGELOG.md`.
 3. Commit, push, then **create and push the git tag** (`git tag v0.6.0 &&

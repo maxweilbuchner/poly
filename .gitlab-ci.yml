@@ -91,10 +91,11 @@ build-linux:
 
 build-macos-arm:
   stage: build
-  # SaaS macOS runners are not reliably available for this project (they were
-  # skipped even on the v0.5.0 release). A failure here must not block the
-  # Linux-primary release — the release job needs it only optionally.
-  allow_failure: true
+  # SaaS macOS runners are not reliably available for this project, so macOS
+  # builds are opt-in: run the pipeline with MACOS_BUILDS=true to enable them.
+  # When enabled, a failure is a real darwin build error and fails the
+  # pipeline. The release job never depends on these jobs — it links only the
+  # binaries that were actually uploaded.
   tags:
     - saas-macos-medium-m2
   script:
@@ -113,14 +114,12 @@ build-macos-arm:
       - target/release/poly-macos-aarch64
     expire_in: 30 days
   rules:
-    - if: $CI_COMMIT_TAG
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: '$MACOS_BUILDS == "true" && $CI_COMMIT_TAG'
+    - if: '$MACOS_BUILDS == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 build-macos-x86:
   stage: build
-  # See build-macos-arm — allowed to fail so an unavailable macOS runner does
-  # not block the release.
-  allow_failure: true
+  # Opt-in via MACOS_BUILDS=true — see build-macos-arm.
   tags:
     - saas-macos-medium-m2
   script:
@@ -139,8 +138,8 @@ build-macos-x86:
       - target/release/poly-macos-x86_64
     expire_in: 30 days
   rules:
-    - if: $CI_COMMIT_TAG
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: '$MACOS_BUILDS == "true" && $CI_COMMIT_TAG'
+    - if: '$MACOS_BUILDS == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 # ── Release stage (tagged commits only) ──────────────────────────────────────
 #
@@ -150,26 +149,26 @@ build-macos-x86:
 release:
   stage: release
   image: registry.gitlab.com/gitlab-org/release-cli:latest
-  # Depend only on the Linux build so an unavailable/slow macOS SaaS runner
-  # never delays or blocks the release. The macOS jobs still run in the build
-  # stage (allow_failure) and upload their binaries opportunistically; the
-  # asset links below resolve once (if) those uploads land.
+  # Depend only on the Linux build so the release is never delayed by macOS.
+  # Asset links are built dynamically: each registry URL is probed and only
+  # binaries that actually uploaded are linked, so a skipped macOS build never
+  # produces a dead download link.
   needs:
     - job: build-linux
       artifacts: false
   script:
-    - echo "Creating release for ${CI_COMMIT_TAG}"
-  release:
-    tag_name: ${CI_COMMIT_TAG}
-    name: "poly ${CI_COMMIT_TAG}"
-    description: "Release ${CI_COMMIT_TAG}"
-    assets:
-      links:
-        - name: "poly-linux-x86_64"
-          url: "${PKG_REGISTRY}/${CI_COMMIT_TAG}/poly-linux-x86_64"
-        - name: "poly-macos-aarch64"
-          url: "${PKG_REGISTRY}/${CI_COMMIT_TAG}/poly-macos-aarch64"
-        - name: "poly-macos-x86_64"
-          url: "${PKG_REGISTRY}/${CI_COMMIT_TAG}/poly-macos-x86_64"
+    - |
+      links=""
+      for asset in poly-linux-x86_64 poly-macos-aarch64 poly-macos-x86_64; do
+        url="${PKG_REGISTRY}/${CI_COMMIT_TAG}/${asset}"
+        if wget -q --spider --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "$url"; then
+          links="$links --assets-link {\"name\":\"$asset\",\"url\":\"$url\"}"
+        else
+          echo "NOTE: $asset was not uploaded for ${CI_COMMIT_TAG}; not linking it."
+        fi
+      done
+      echo "Creating release for ${CI_COMMIT_TAG}"
+      release-cli create --tag-name "${CI_COMMIT_TAG}" --name "poly ${CI_COMMIT_TAG}" \
+        --description "Release ${CI_COMMIT_TAG}" $links
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
