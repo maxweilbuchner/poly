@@ -1185,6 +1185,9 @@ pub enum AppEvent {
     /// Weather-bot runtime published a new snapshot.
     WeatherBotSnapshot(crate::weatherbot::WeatherBotSnapshot),
 
+    /// Weather-bot alert: a live-eligible signal, or the kill switch tripping.
+    WeatherBotAlert(crate::weatherbot::Alert),
+
     /// Engine tab: ledger, audit tail and risk config read from disk.
     EngineStatusLoaded(Box<EngineSnapshot>),
 

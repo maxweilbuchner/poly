@@ -117,6 +117,7 @@ Copy `.env.example` to `.env`. Required for trading:
 - `POLY_API_KEY`, `POLY_API_SECRET`, `POLY_API_PASSPHRASE` — CLOB credentials
 - `POLYGON_RPC_URL` — Alchemy/Infura endpoint for on-chain balance checks
 - `POLY_FUNDER_ADDRESS` — optional proxy/funder wallet address
+- `POLY_ALERT_WEBHOOK` — optional URL that weather-bot alerts (live signal, kill-switch trip) are POSTed to
 
 Search and order book commands work without credentials.
 

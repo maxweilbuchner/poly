@@ -506,17 +506,35 @@ pub(crate) fn bootstrap_weatherbot_runtime(
     app.weatherbot_disarmed_flag = Some(Arc::clone(&disarmed));
     app.weatherbot_markets = Some(Arc::clone(&markets));
 
+    // Alerts (live signal / kill-switch trip) come back over their own
+    // channel; the runtime rings the bell and posts the webhook itself, and the
+    // TUI turns each one into a status-bar flash.
+    let (alert_tx, mut alert_rx) = mpsc::unbounded_channel::<crate::weatherbot::Alert>();
+
     let mut rx = crate::weatherbot::spawn_weatherbot_runtime(
         Arc::clone(&client),
         Arc::clone(&config),
         Arc::clone(&audit),
         markets,
         Arc::clone(&disarmed),
+        Some(alert_tx),
         cancel.clone(),
     );
-    app.weatherbot_snapshot = Some(crate::weatherbot::initial_snapshot(app.weatherbot_disarmed));
+    app.weatherbot_snapshot = Some(crate::weatherbot::initial_snapshot(
+        app.weatherbot_disarmed,
+        &config,
+    ));
     app.weatherbot_runtime_started = true;
     app.weatherbot_runtime_cancel = Some(cancel.clone());
+
+    let tx_alert = tx.clone();
+    tokio::spawn(async move {
+        while let Some(alert) = alert_rx.recv().await {
+            if tx_alert.send(AppEvent::WeatherBotAlert(alert)).is_err() {
+                break;
+            }
+        }
+    });
 
     let tx_wb = tx.clone();
     tokio::spawn(async move {

@@ -184,6 +184,10 @@ pub struct WatchedEntryMarket {
     /// Degrees to the adjacent bracket's flip point; `Some` only once the lock
     /// gates have run and produced a verdict.
     pub headroom_deg: Option<i32>,
+    /// Hours until this ladder's market resolves; `None` when the end date is
+    /// missing or unparseable. Drives the entry-window countdown strip and is
+    /// the same quantity the executor's window gate reads.
+    pub hours_to_resolution: Option<f64>,
 }
 
 /// Snapshot of the whole weather bot for the TUI render loop.
@@ -198,6 +202,10 @@ pub struct WeatherBotSnapshot {
     pub paper_open_count: usize,
     /// Win rate over resolved paper trades, if any have resolved.
     pub paper_win_rate: Option<f64>,
+    /// The live entry window as `(min_hours, max_hours)` to resolution, copied
+    /// from the executor config so the TUI can count down to it without
+    /// re-reading `weatherbot.toml`.
+    pub entry_window: (f64, f64),
 }
 
 /// Live quote for one bracket, plumbed from the markets snapshot into the

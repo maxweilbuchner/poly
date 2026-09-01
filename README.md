@@ -200,6 +200,17 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 
 Environment variables (`POLY_PRIVATE_KEY`, `POLY_API_KEY`, etc.) and `.env` files always take priority over the config file.
 
+### Alert webhook
+
+`POLY_ALERT_WEBHOOK` — optional URL the WeatherBot POSTs an alert to when a signal clears every live gate (a real order is about to be placed) or when the trailing-EV kill switch trips:
+
+```json
+{"event": "live_signal", "market": "Tokyo ≥29°C", "detail": "5.00 @ 0.980 (net edge 0.0102)"}
+{"event": "kill_switch_tripped", "market": "", "detail": "trailing 40-trade net EV $-0.0120 < $0.0000 — real orders refused"}
+```
+
+Alerts fire on the transition into the state, not on every poll. The terminal bell and the status-bar flash always fire; the webhook is fire-and-forget with a 5s timeout, so an unreachable endpoint never affects trading or the UI. Leave it unset to keep alerting local.
+
 ## Building
 
 ```bash

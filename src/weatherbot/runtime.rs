@@ -30,6 +30,7 @@ use crate::observer::metar::{fetch_observations, MetarObservation};
 use crate::observer::persist::replay_observed_max_guarded;
 use crate::observer::state::{bucket_index_of, Bucket};
 use crate::types::Market;
+use crate::weatherbot::alert::{Alert, Alerter};
 use crate::weatherbot::audit::AuditLog;
 use crate::weatherbot::config::WeatherBotConfig;
 use crate::weatherbot::discover::{discover_open_temp_markets, WeatherBotMarket};
@@ -72,16 +73,21 @@ type Discovered = Arc<Mutex<Vec<WeatherBotMarket>>>;
 
 /// Spawn the weather-bot runtime. `markets` is the live markets list, refreshed
 /// by the caller (the TUI market loop) so discovery and YES asks stay current.
+/// `alert_tx` receives live-signal / kill-switch alerts; `None` runs headless
+/// (the bell and webhook still fire).
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_weatherbot_runtime(
     client: Arc<PolyClient>,
     config: Arc<WeatherBotConfig>,
     audit: Arc<AuditLog>,
     markets: Arc<Mutex<Vec<Market>>>,
     disarmed: Arc<std::sync::atomic::AtomicBool>,
+    alert_tx: Option<tokio::sync::mpsc::UnboundedSender<Alert>>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> watch::Receiver<WeatherBotSnapshot> {
     let (snapshot_tx, snapshot_rx) = watch::channel(WeatherBotSnapshot {
         disarmed: disarmed.load(std::sync::atomic::Ordering::Relaxed),
+        entry_window: entry_window(&config),
         ..WeatherBotSnapshot::default()
     });
 
@@ -103,6 +109,7 @@ pub fn spawn_weatherbot_runtime(
         Arc::clone(&entry_states),
         Arc::clone(&paper_ledger),
         Arc::clone(&disarmed),
+        Arc::new(Alerter::new(alert_tx)),
         event_rx,
         cancel.clone(),
     );
@@ -387,6 +394,10 @@ fn spawn_classifier(
                     LockState::NotLocked { .. } => None,
                 };
 
+                let hours_to_resolution = wm
+                    .end_date
+                    .map(|end| (end - now).num_seconds() as f64 / 3600.0);
+
                 let mut winning_label = None;
                 let mut win_token: Option<String> = None;
                 let mut price = None;
@@ -421,9 +432,6 @@ fn spawn_classifier(
                         // Only flag on a live book ask; a stale gamma fallback is
                         // shown but never auto-fires a buy.
                         if let Some(a) = live_ask {
-                            let hours_to_resolution = wm
-                                .end_date
-                                .map(|end| (end - now).num_seconds() as f64 / 3600.0);
                             let ctx = EntryContext {
                                 group_key: &wm.group_key,
                                 bracket_condition_id: &wb.condition_id,
@@ -503,6 +511,7 @@ fn spawn_classifier(
                     ladder,
                     observed_index,
                     headroom_deg,
+                    hours_to_resolution,
                 });
             }
 
@@ -518,6 +527,7 @@ fn spawn_classifier(
                 paper_realized: tally.realized,
                 paper_open_count: tally.open_count,
                 paper_win_rate: tally.win_rate,
+                entry_window: entry_window(&config),
             };
             if snapshot_tx.send(snapshot).is_err() {
                 break;
@@ -601,6 +611,14 @@ fn ask_map(markets: &[Market]) -> HashMap<String, f64> {
     map
 }
 
+/// The executor's live entry window, as the TUI's countdown strip needs it.
+fn entry_window(config: &WeatherBotConfig) -> (f64, f64) {
+    (
+        config.execution.min_hours_to_resolution,
+        config.execution.max_hours_to_resolution,
+    )
+}
+
 /// Price every bracket of `wm` from the markets snapshot, ascending.
 fn ladder_of(wm: &WeatherBotMarket, asks: &HashMap<String, f64>) -> Vec<LadderBucket> {
     wm.brackets
@@ -631,15 +649,17 @@ fn empty_row(wm: &WeatherBotMarket, asks: &HashMap<String, f64>) -> WatchedEntry
         ladder: ladder_of(wm, asks),
         observed_index: None,
         headroom_deg: None,
+        hours_to_resolution: None,
     }
 }
 
 /// A configured-but-empty snapshot for the TUI to render before the first
-/// real classifier pass. Currently just the disarmed flag; rows fill in once
-/// discovery + polling produce data.
-pub fn initial_snapshot(disarmed: bool) -> WeatherBotSnapshot {
+/// real classifier pass. Carries the arm state and the configured entry window;
+/// rows fill in once discovery + polling produce data.
+pub fn initial_snapshot(disarmed: bool, config: &WeatherBotConfig) -> WeatherBotSnapshot {
     WeatherBotSnapshot {
         disarmed,
+        entry_window: entry_window(config),
         ..WeatherBotSnapshot::default()
     }
 }
@@ -696,9 +716,15 @@ mod tests {
     }
 
     #[test]
-    fn initial_snapshot_carries_disarmed() {
-        assert!(initial_snapshot(true).disarmed);
-        assert!(!initial_snapshot(false).disarmed);
-        assert!(initial_snapshot(true).rows.is_empty());
+    fn initial_snapshot_carries_disarmed_and_the_entry_window() {
+        let cfg = WeatherBotConfig::default();
+        assert!(initial_snapshot(true, &cfg).disarmed);
+        assert!(!initial_snapshot(false, &cfg).disarmed);
+        assert!(initial_snapshot(true, &cfg).rows.is_empty());
+        // The strip counts down against the same window the executor gates on.
+        assert_eq!(
+            initial_snapshot(true, &cfg).entry_window,
+            entry_window(&cfg)
+        );
     }
 }

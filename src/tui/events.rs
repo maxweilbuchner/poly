@@ -519,6 +519,17 @@ pub(super) fn handle_event(
             app.weatherbot_snapshot = Some(snapshot);
         }
 
+        AppEvent::WeatherBotAlert(alert) => {
+            // The runtime already rang the bell and posted the webhook; the TUI
+            // only owns the status-bar half of the alert.
+            let msg = alert.message();
+            if alert.kind.is_error() {
+                app.set_error_flash(msg);
+            } else {
+                app.set_flash(msg);
+            }
+        }
+
         AppEvent::EngineStatusLoaded(snapshot) => {
             // Keep the decisions selection in range as records accumulate.
             let n = snapshot.audit.len();

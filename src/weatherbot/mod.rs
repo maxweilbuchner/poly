@@ -18,6 +18,7 @@
 //! records would-be fills and resolves them to a running PnL/win-rate so the
 //! lock heuristic builds a measurable track record before going live.
 
+pub mod alert;
 pub mod audit;
 pub mod config;
 pub mod discover;
@@ -27,6 +28,7 @@ pub mod runtime;
 pub mod signal;
 pub mod state;
 
+pub use alert::{Alert, AlertKind, Alerter};
 pub use config::{EntryExecutionConfig, WeatherBotConfig};
 pub use discover::{discover_open_temp_markets, WeatherBotMarket, WeatherBracket};
 pub use executor::{spawn_entry_executor, EntryEvent, EntryStateMap, PaperLedger};

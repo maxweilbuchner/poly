@@ -22,6 +22,7 @@ use crate::execution::{
     start_of_utc_day, FillOutcome,
 };
 use crate::types::{OrderType, PlaceOrderParams, Side};
+use crate::weatherbot::alert::{Alert, AlertKind, Alerter, KILL_SWITCH_KEY};
 use crate::weatherbot::audit::{record, AuditKind, AuditLog};
 use crate::weatherbot::config::EntryExecutionConfig;
 use crate::weatherbot::persist::{
@@ -57,6 +58,7 @@ pub fn spawn_entry_executor(
     entry_states: EntryStateMap,
     paper_ledger: PaperLedger,
     disarmed: Arc<std::sync::atomic::AtomicBool>,
+    alerter: Arc<Alerter>,
     mut rx: mpsc::Receiver<EntryEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
@@ -225,10 +227,24 @@ pub fn spawn_entry_executor(
                         cfg.kill_switch_trailing_n, ev, cfg.kill_switch_min_ev
                     );
                     tracing::warn!("{}", reason);
+                    // The switch stays tripped until the expectancy recovers,
+                    // so alert on the edge into it, not on every refusal.
+                    alerter.fire(
+                        KILL_SWITCH_KEY,
+                        Alert {
+                            kind: AlertKind::KillSwitchTripped,
+                            market: String::new(),
+                            detail: format!(
+                                "trailing {}-trade net EV ${:.4} < ${:.4} — real orders refused",
+                                cfg.kill_switch_trailing_n, ev, cfg.kill_switch_min_ev
+                            ),
+                        },
+                    );
                     write_skip(&audit, sig, &reason);
                     transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
                     continue;
                 }
+                alerter.clear(KILL_SWITCH_KEY);
             }
 
             // ── Circuit breaker (real orders only) ───────────────────────
@@ -295,6 +311,18 @@ pub fn spawn_entry_executor(
                 transition(&entry_states, &sig.token_id, EntryState::Blocked { reason }).await;
                 continue;
             }
+
+            // Every live gate has passed: a real order is about to go out.
+            // Deduped by token, so a bracket that re-triggers each poll while
+            // in flight rings once.
+            alerter.fire(
+                &sig.token_id,
+                Alert {
+                    kind: AlertKind::LiveSignal,
+                    market: format!("{} {}", sig.city, sig.bracket_label),
+                    detail: format!("{:.2} @ {:.3} (net edge {:.4})", sized, limit, net_edge),
+                },
+            );
 
             // ── Submit the real FOK buy ──────────────────────────────────
             // FOK: take the whole size at the edge or nothing. A partial fill
