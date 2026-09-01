@@ -14,6 +14,7 @@ pub mod screens {
 }
 
 pub mod widgets {
+    pub mod ladder;
     pub mod order_book;
     pub mod status_bar;
     pub mod tab_bar;

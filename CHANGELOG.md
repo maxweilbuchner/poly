@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Bucket-ladder histogram** — the WeatherBot tab now draws the selected market's full bracket ladder beneath the table: one bar per bracket scaled by its price, the bracket containing the observed METAR extreme marked `◄ obs` with its degrees of headroom to the adjacent bracket's flip point, and the market's favored (priciest) bracket marked `◄ fav`. When the two disagree, the lock thesis is visibly not in yet. The widget (`tui::widgets::ladder`) takes plain data — no `App` — so other screens can reuse it; the per-bracket prices come from the runtime's markets snapshot, with the locked winner's live book ask preferred so the panel and the table agree.
 - **Engine tab** (`8`) — a read-only TUI window on the strategy engine, which until now was only visible through `poly engine status`. Shows the ledger performance summary (win rate, realized PnL, profit factor, max drawdown, open exposure), the trailing-EV kill switch's live armed/tripped state against the configured threshold, a sparkline of the rolling mean net PnL over resolved trades, and a scrollable table of the recent audit trail — including the intents the risk manager **refused** and the exact control that fired. Reads only the tail of `engine_audit.jsonl`, off the render thread, and refreshes every 5s (`r` forces a reload).
 
 ### Fixed

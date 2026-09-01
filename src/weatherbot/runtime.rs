@@ -40,7 +40,8 @@ use crate::weatherbot::persist::{
 };
 use crate::weatherbot::signal::{detect_lock, entry_signal, EntryContext, LockState};
 use crate::weatherbot::state::{
-    bracket_label, EntrySignal, EntryState, TempMetric, WatchedEntryMarket, WeatherBotSnapshot,
+    bracket_label, EntrySignal, EntryState, LadderBucket, TempMetric, WatchedEntryMarket,
+    WeatherBotSnapshot,
 };
 
 const METAR_POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -331,7 +332,7 @@ fn spawn_classifier(
             let mut rows: Vec<WatchedEntryMarket> = Vec::new();
             for wm in &found {
                 let Some(state_arc) = states_map.get(&wm.icao) else {
-                    rows.push(empty_row(wm));
+                    rows.push(empty_row(wm, &asks));
                     continue;
                 };
                 let today_local = now.with_timezone(&wm.tz).date_naive();
@@ -377,6 +378,15 @@ fn spawn_classifier(
                     }
                 };
 
+                // The ladder panel wants every bracket priced, not just the
+                // winner: seeing where the money actually sits is the point.
+                let mut ladder = ladder_of(wm, &asks);
+                let observed_index = observed.and_then(|o| bucket_index_of(o, &buckets));
+                let headroom_deg = match &lock {
+                    LockState::Locked { headroom_deg, .. } => *headroom_deg,
+                    LockState::NotLocked { .. } => None,
+                };
+
                 let mut winning_label = None;
                 let mut win_token: Option<String> = None;
                 let mut price = None;
@@ -402,6 +412,11 @@ fn spawn_classifier(
                         winning_label = Some(label.clone());
                         win_token = Some(token.clone());
                         price = ask;
+                        // Prefer the live book ask over the gamma snapshot for
+                        // the winner, so the panel and the table agree.
+                        if let Some(b) = ladder.get_mut(*winning_index) {
+                            b.price = ask;
+                        }
                         edge = ask.map(|a| 1.0 - a);
                         // Only flag on a live book ask; a stale gamma fallback is
                         // shown but never auto-fires a buy.
@@ -485,6 +500,9 @@ fn spawn_classifier(
                     feed_fresh,
                     latest_metar_at: latest_at,
                     has_unseen_poll,
+                    ladder,
+                    observed_index,
+                    headroom_deg,
                 });
             }
 
@@ -583,7 +601,18 @@ fn ask_map(markets: &[Market]) -> HashMap<String, f64> {
     map
 }
 
-fn empty_row(wm: &WeatherBotMarket) -> WatchedEntryMarket {
+/// Price every bracket of `wm` from the markets snapshot, ascending.
+fn ladder_of(wm: &WeatherBotMarket, asks: &HashMap<String, f64>) -> Vec<LadderBucket> {
+    wm.brackets
+        .iter()
+        .map(|b| LadderBucket {
+            label: bracket_label(&b.bucket, wm.unit),
+            price: asks.get(b.bucket.yes_token_id.as_str()).copied(),
+        })
+        .collect()
+}
+
+fn empty_row(wm: &WeatherBotMarket, asks: &HashMap<String, f64>) -> WatchedEntryMarket {
     WatchedEntryMarket {
         group_key: wm.group_key.clone(),
         city: wm.city.clone(),
@@ -599,6 +628,9 @@ fn empty_row(wm: &WeatherBotMarket) -> WatchedEntryMarket {
         feed_fresh: false,
         latest_metar_at: None,
         has_unseen_poll: false,
+        ladder: ladder_of(wm, asks),
+        observed_index: None,
+        headroom_deg: None,
     }
 }
 

@@ -147,6 +147,15 @@ pub struct EntrySignal {
     pub edge_to_one: f64,
 }
 
+/// One bracket of a market's ladder, priced, for the ladder histogram panel.
+#[derive(Clone, Debug)]
+pub struct LadderBucket {
+    /// Bracket label in the market's native unit (see [`bracket_label`]).
+    pub label: String,
+    /// Best YES ask; `None` when the bracket is unpriced on the snapshot.
+    pub price: Option<f64>,
+}
+
 /// One row in the WeatherBot tab.
 #[derive(Clone, Debug)]
 pub struct WatchedEntryMarket {
@@ -165,6 +174,16 @@ pub struct WatchedEntryMarket {
     pub latest_metar_at: Option<DateTime<Utc>>,
     /// True iff a new METAR landed since the user last viewed the tab.
     pub has_unseen_poll: bool,
+    /// The market's full bracket ladder, ascending, for the histogram panel.
+    pub ladder: Vec<LadderBucket>,
+    /// Index into `ladder` of the bracket containing the observed extreme.
+    /// Computed whether or not the market is locked — a reading that has landed
+    /// somewhere other than the favored bracket is exactly what the panel is
+    /// for. `None` before the first observation, or when it falls off the ladder.
+    pub observed_index: Option<usize>,
+    /// Degrees to the adjacent bracket's flip point; `Some` only once the lock
+    /// gates have run and produced a verdict.
+    pub headroom_deg: Option<i32>,
 }
 
 /// Snapshot of the whole weather bot for the TUI render loop.

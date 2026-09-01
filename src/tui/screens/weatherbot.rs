@@ -6,10 +6,16 @@
 //! trades below $1.00. Pressing `Enter` on a flagged row opens the pre-filled
 //! buy screen for manual submission.
 //!
+//! The selected row gets a ladder histogram beneath the table — every bracket
+//! of that market priced as a bar, with the bracket holding the observed extreme
+//! marked — so "the temperature has landed where the money is" is a glance
+//! rather than a column comparison.
+//!
 //! The table is fully responsive: City flexes with the terminal and the
 //! lowest-priority columns (Date → ICAO → Age → Feed) drop progressively as the
 //! window narrows. A scrollbar plus a selection-tracking window let it work
-//! whether the terminal shows five rows or fifty.
+//! whether the terminal shows five rows or fifty. The ladder panel yields its
+//! space back to the table when the window is short.
 
 use chrono::Utc;
 use ratatui::{
@@ -20,6 +26,7 @@ use ratatui::{
     Frame,
 };
 
+use crate::tui::widgets::ladder::{self, LadderRow};
 use crate::tui::{theme, App};
 use crate::weatherbot::state::{EntryState, WatchedEntryMarket, WeatherBotSnapshot};
 
@@ -41,17 +48,96 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
 
-    let chunks = Layout::vertical([
+    // The ladder panel is the selected row's bracket histogram. It only claims
+    // space when doing so still leaves a usable table (LADDER_MIN_TABLE rows).
+    let selected_row = snapshot.rows.get(
+        app.weatherbot_selected
+            .min(snapshot.rows.len().saturating_sub(1)),
+    );
+    let ladder_h = selected_row.map_or(0, |r| ladder_height(r, inner.height));
+
+    let mut constraints = vec![
         Constraint::Length(1), // header
         Constraint::Length(1), // column titles
         Constraint::Min(0),    // rows
-    ])
-    .split(inner);
+    ];
+    if ladder_h > 0 {
+        constraints.push(Constraint::Length(ladder_h));
+    }
+    let chunks = Layout::vertical(constraints).split(inner);
 
     let cols = Columns::for_width(chunks[1].width);
     render_header(f, chunks[0], app, &snapshot);
     render_column_titles(f, chunks[1], &cols);
     render_table(f, chunks[2], app, &snapshot, &cols);
+    if ladder_h > 0 {
+        if let Some(row) = selected_row {
+            render_ladder(f, chunks[3], row);
+        }
+    }
+}
+
+// ── Ladder panel ──────────────────────────────────────────────────────────────
+
+/// Table rows that must survive before the ladder panel may claim any space.
+const LADDER_MIN_TABLE: u16 = 4;
+/// Caption line above the bars.
+const LADDER_CAPTION_H: u16 = 1;
+
+/// Height the ladder panel wants: a caption plus one row per bracket, or 0 when
+/// the market has no ladder or the window is too short to afford it.
+fn ladder_height(row: &WatchedEntryMarket, inner_h: u16) -> u16 {
+    if row.ladder.is_empty() {
+        return 0;
+    }
+    let want = LADDER_CAPTION_H + row.ladder.len() as u16;
+    // 2 = header + column titles.
+    let affordable = inner_h.saturating_sub(2 + LADDER_MIN_TABLE);
+    if affordable < LADDER_CAPTION_H + 1 {
+        0
+    } else {
+        want.min(affordable)
+    }
+}
+
+fn render_ladder(f: &mut Frame, area: Rect, row: &WatchedEntryMarket) {
+    let chunks =
+        Layout::vertical([Constraint::Length(LADDER_CAPTION_H), Constraint::Min(0)]).split(area);
+
+    let observed = match row.observed_extreme_c {
+        Some(t) => format!("obs {}°", t),
+        None => "no observation yet".to_string(),
+    };
+    // The caption doubles as a rule, so the panel reads as attached to the tab
+    // rather than floating below a half-empty table.
+    let title = format!("{} {}", row.city, row.metric.label().to_lowercase());
+    let detail = format!("  ·  {}  ·  {} brackets ", observed, row.ladder.len());
+    let filled = 2 + title.chars().count() + detail.chars().count();
+    let caption = Line::from(vec![
+        Span::styled("  ", Style::default().fg(theme::BORDER)),
+        Span::styled(
+            title,
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(detail, Style::default().fg(theme::VERY_DIM)),
+        Span::styled(
+            "─".repeat((chunks[0].width as usize).saturating_sub(filled)),
+            Style::default().fg(theme::BORDER),
+        ),
+    ]);
+    f.render_widget(Paragraph::new(caption), chunks[0]);
+
+    let rows: Vec<LadderRow> = row
+        .ladder
+        .iter()
+        .map(|b| LadderRow {
+            label: &b.label,
+            price: b.price,
+        })
+        .collect();
+    ladder::render(f, chunks[1], &rows, row.observed_index, row.headroom_deg);
 }
 
 // ── Responsive column geometry ────────────────────────────────────────────────
@@ -525,7 +611,7 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weatherbot::state::TempMetric;
+    use crate::weatherbot::state::{LadderBucket, TempMetric};
     use chrono::NaiveDate;
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -551,7 +637,26 @@ mod tests {
             feed_fresh: true,
             latest_metar_at: Some(Utc::now()),
             has_unseen_poll: false,
+            ladder: ladder_fixture(),
+            observed_index: Some(3),
+            headroom_deg: Some(2),
         }
+    }
+
+    fn ladder_fixture() -> Vec<LadderBucket> {
+        [
+            ("≤26°C", Some(0.01)),
+            ("27°C", Some(0.02)),
+            ("28°C", None),
+            ("29–30°C", Some(0.94)),
+            ("≥31°C", Some(0.03)),
+        ]
+        .into_iter()
+        .map(|(label, price)| LadderBucket {
+            label: label.to_string(),
+            price,
+        })
+        .collect()
     }
 
     #[test]
@@ -570,8 +675,29 @@ mod tests {
     }
 
     #[test]
+    fn ladder_panel_yields_to_the_table_when_the_window_is_short() {
+        let r = row("Shanghai", true); // 5 brackets → wants 6 rows
+        assert_eq!(
+            ladder_height(&r, 50),
+            6,
+            "full ladder fits in a tall window"
+        );
+        // 2 chrome + 4 table rows must survive, so 12 leaves 6 for the panel.
+        assert_eq!(ladder_height(&r, 12), 6);
+        // Squeezed: the panel truncates rather than starving the table.
+        assert_eq!(ladder_height(&r, 10), 4);
+        // Too short to show a caption plus one bar at all.
+        assert_eq!(ladder_height(&r, 7), 0);
+        assert_eq!(ladder_height(&r, 0), 0);
+
+        let mut empty = row("Tokyo", false);
+        empty.ladder.clear();
+        assert_eq!(ladder_height(&empty, 50), 0, "no ladder, no panel");
+    }
+
+    #[test]
     fn renders_small_and_large_without_panic() {
-        for (w, h) in [(40u16, 10u16), (120, 50)] {
+        for (w, h) in [(40u16, 10u16), (120, 50), (30, 8), (20, 4)] {
             let mut app = test_app();
             app.weatherbot_snapshot = Some(WeatherBotSnapshot {
                 rows: vec![row("Shanghai", true), row("Tokyo", false)],
