@@ -41,10 +41,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::PolyClient;
 use crate::engine::ledger::{
-    metrics, portfolio_state, EngineAudit, EngineAuditKind, EngineTrade, TradeMode, TradeStatus,
+    comparable_win_rate, metrics, portfolio_state, EngineAudit, EngineAuditKind, EngineTrade,
+    TradeMode, TradeStatus,
 };
 use crate::engine::maker::{BookTop, MakerAction, PendingMakerOrder};
-use crate::engine::risk::{RiskConfig, RiskManager};
+use crate::engine::risk::{RiskConfig, RiskManager, SizingConfig, SizingMode, SizingOutcome};
 use crate::engine::strategy::{Intent, Strategy, TickContext};
 use crate::execution::{clob_minimum_violation, confirm_fill, FillOutcome};
 use crate::types::{OrderStatus, OrderType, PlaceOrderParams, Side};
@@ -98,8 +99,15 @@ pub struct EngineConfig {
     /// schedule; raise it to model a fee-bearing venue.
     #[serde(default)]
     pub assumed_maker_fee_rate_bps: u64,
+    /// Redeem settled winners on-chain as they resolve. Off by default: it
+    /// spends gas and signs a transaction, so it is an explicit opt-in. Paper
+    /// mode ignores it entirely.
+    #[serde(default)]
+    pub auto_redeem: bool,
     #[serde(default)]
     pub risk: RiskConfig,
+    #[serde(default)]
+    pub sizing: SizingConfig,
     /// Strategy-specific tables, passed through opaquely (each strategy
     /// deserializes its own section, e.g. `[lock_harvest]`).
     #[serde(flatten)]
@@ -116,7 +124,9 @@ impl Default for EngineConfig {
             maker_timeout_secs: default_maker_timeout_secs(),
             maker_reprice_secs: default_maker_reprice_secs(),
             assumed_maker_fee_rate_bps: 0,
+            auto_redeem: false,
             risk: RiskConfig::default(),
+            sizing: SizingConfig::default(),
             extra: toml::value::Table::new(),
         }
     }
@@ -163,6 +173,7 @@ impl EngineConfig {
         if self.assumed_maker_fee_rate_bps > 10_000 {
             return Err("assumed_maker_fee_rate_bps must be ≤ 10000 (100%)".into());
         }
+        self.sizing.validate()?;
         self.risk.validate()
     }
 
@@ -229,6 +240,23 @@ pub async fn run<S: Strategy>(
         cfg.risk.kill_trailing_n,
         cfg.risk.kill_min_ev,
     );
+    println!(
+        "sizing: {} | auto-redeem: {}",
+        match cfg.sizing.mode {
+            SizingMode::Fixed => "fixed (strategy's own size)".to_string(),
+            SizingMode::Kelly => format!(
+                "{:.2}× Kelly, ≥{} comparable resolved trades",
+                cfg.sizing.kelly_fraction, cfg.sizing.kelly_min_trades
+            ),
+        },
+        if cfg.auto_redeem && live {
+            "on"
+        } else if cfg.auto_redeem {
+            "on (ignored in paper mode)"
+        } else {
+            "off"
+        },
+    );
 
     let mut ticker = tokio::time::interval(Duration::from_secs(cfg.tick_secs.max(5)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -238,6 +266,12 @@ pub async fn run<S: Strategy>(
     // an attempt that never fills leaves audit records only, so the ledger
     // stays a record of fills and a expired attempt cannot block a retry.
     let mut pending: Vec<PendingMakerOrder> = Vec::new();
+    // Refreshed on the settlement cadence, never per intent: reading it live
+    // is an RPC round trip.
+    let mut bankroll = read_bankroll(&client, &cfg, live).await;
+    if cfg.sizing.mode == SizingMode::Kelly {
+        println!("bankroll: ${:.2} ({})", bankroll.usd, bankroll.source);
+    }
 
     loop {
         tokio::select! {
@@ -283,13 +317,17 @@ pub async fn run<S: Strategy>(
                 &intent,
                 live,
                 &mut pending,
+                bankroll,
             )
             .await;
         }
 
         if last_settle.elapsed() >= Duration::from_secs(cfg.settle_secs) {
             last_settle = std::time::Instant::now();
-            settle_open_trades(&client, &audit, &mut trades, &ledger_path).await;
+            settle_open_trades(&client, &audit, &mut trades, &ledger_path, &cfg, live).await;
+            if cfg.sizing.mode == SizingMode::Kelly {
+                bankroll = read_bankroll(&client, &cfg, live).await;
+            }
             let m = metrics(&trades);
             println!(
                 "[{}] {} trades ({} open) | realized ${:+.2} | win rate {} | max DD ${:.2} | exposure ${:.2}{}",
@@ -330,6 +368,77 @@ pub async fn run<S: Strategy>(
     Ok(())
 }
 
+/// The capital Kelly sizes against, and where that number came from.
+#[derive(Debug, Clone, Copy)]
+struct Bankroll {
+    usd: f64,
+    source: &'static str,
+}
+
+/// Read the bankroll for sizing. Live mode reads the on-chain balance, which
+/// is an RPC round trip — callers refresh it on the slow settlement cadence,
+/// never once per intent. Paper mode, and any live read that fails, uses the
+/// configured bankroll and says so, so the audit never implies a real balance
+/// it did not see.
+async fn read_bankroll(client: &PolyClient, cfg: &EngineConfig, live: bool) -> Bankroll {
+    let configured = |source| Bankroll {
+        usd: cfg.sizing.paper_bankroll,
+        source,
+    };
+    if !live {
+        return configured("paper_bankroll (config)");
+    }
+    match client.get_balance().await {
+        Ok(usd) if usd > 0.0 => Bankroll {
+            usd,
+            source: "on-chain balance",
+        },
+        Ok(_) => configured("paper_bankroll (config; on-chain balance read as zero)"),
+        Err(e) => {
+            tracing::warn!(
+                "bankroll: on-chain balance unavailable, using paper_bankroll: {}",
+                e
+            );
+            configured("paper_bankroll (config; on-chain balance unavailable)")
+        }
+    }
+}
+
+/// Flatten a sizing decision for the audit trail.
+fn sizing_audit(decision: &SizingOutcome, bankroll: &Bankroll) -> serde_json::Value {
+    let detail = |kelly: &crate::engine::risk::KellyDetail| {
+        serde_json::json!({
+            "win_prob": kelly.win_prob,
+            "samples": kelly.samples,
+            "full_kelly": kelly.full_kelly,
+            "applied_fraction": kelly.applied_fraction,
+            "stake_usd": kelly.stake_usd,
+            "bankroll": kelly.bankroll,
+            "bankroll_source": bankroll.source,
+        })
+    };
+    match decision {
+        SizingOutcome::Fixed { reason } => {
+            serde_json::json!({ "decision": "fixed", "reason": reason })
+        }
+        SizingOutcome::Scaled { size, kelly } => {
+            let mut v = detail(kelly);
+            v["decision"] = "scaled".into();
+            v["size"] = (*size).into();
+            v
+        }
+        SizingOutcome::Skip { reason, kelly } => {
+            let mut v = kelly
+                .as_ref()
+                .map(detail)
+                .unwrap_or_else(|| serde_json::json!({}));
+            v["decision"] = "skipped".into();
+            v["reason"] = reason.as_str().into();
+            v
+        }
+    }
+}
+
 /// Per-token idempotency: one open/settled trade per token per strategy, plus
 /// at most one resting maker attempt. Strategies re-emit while a signal holds
 /// and the ledger must not double up — but an *expired* maker attempt appears
@@ -358,13 +467,38 @@ async fn handle_intent(
     name: &str,
     mode: TradeMode,
     cfg: &EngineConfig,
-    intent: &Intent,
+    proposed: &Intent,
     live: bool,
     pending: &mut Vec<PendingMakerOrder>,
+    bankroll: Bankroll,
 ) {
-    if already_engaged(trades, pending, name, &intent.token_id) {
+    if already_engaged(trades, pending, name, &proposed.token_id) {
         return;
     }
+
+    let portfolio = portfolio_state(trades, risk.config().kill_trailing_n);
+    // Size before approving: the caps must judge the order that will actually
+    // be traded, not the one the strategy proposed. `q` is measured off the
+    // ledger over the same trailing window the kill switch uses.
+    let evidence = comparable_win_rate(
+        trades,
+        name,
+        proposed.side,
+        proposed.limit_price,
+        risk.config().kill_trailing_n,
+    );
+    let decision = risk.size(&cfg.sizing, proposed, evidence, bankroll.usd, &portfolio);
+    let resized;
+    let intent = match &decision {
+        SizingOutcome::Scaled { size, .. } => {
+            resized = Intent {
+                size: *size,
+                ..proposed.clone()
+            };
+            &resized
+        }
+        SizingOutcome::Fixed { .. } | SizingOutcome::Skip { .. } => proposed,
+    };
 
     audit.append(
         name,
@@ -373,13 +507,20 @@ async fn handle_intent(
         &intent.label,
         serde_json::json!({
             "side": intent.side,
+            "outcome": intent.outcome,
             "price": intent.limit_price,
             "size": intent.size,
+            "requested_size": proposed.size,
+            "sizing": sizing_audit(&decision, &bankroll),
             "context": intent.context,
         }),
     );
 
-    let portfolio = portfolio_state(trades, risk.config().kill_trailing_n);
+    if let SizingOutcome::Skip { reason, .. } = &decision {
+        tracing::info!(token = %intent.token_id, "sizing declined: {}", reason);
+        return;
+    }
+
     if let Err(reason) = risk.approve(intent, &portfolio) {
         tracing::info!(token = %intent.token_id, "risk rejected: {}", reason);
         audit.append(
@@ -409,6 +550,7 @@ async fn handle_intent(
         token_id: intent.token_id.clone(),
         condition_id: intent.condition_id.clone(),
         side: intent.side,
+        outcome: intent.outcome,
         label: intent.label.clone(),
         price: intent.limit_price,
         size: intent.size,
@@ -570,6 +712,7 @@ async fn post_maker_order(
         condition_id: intent.condition_id.clone(),
         label: intent.label.clone(),
         side: intent.side,
+        outcome: intent.outcome,
         limit_price: intent.limit_price,
         posted_price: price,
         size: intent.size,
@@ -966,6 +1109,7 @@ fn maker_trade(p: &PendingMakerOrder, size: f64, mode: TradeMode) -> EngineTrade
         token_id: p.token_id.clone(),
         condition_id: p.condition_id.clone(),
         side: p.side,
+        outcome: p.outcome,
         label: p.label.clone(),
         price: p.posted_price,
         size,
@@ -1027,8 +1171,11 @@ async fn settle_open_trades(
     audit: &EngineAudit,
     trades: &mut [EngineTrade],
     ledger_path: &std::path::Path,
+    cfg: &EngineConfig,
+    live: bool,
 ) {
     let mut changed = false;
+    let mut redeem: Vec<(String, String, String)> = Vec::new();
     for t in trades.iter_mut() {
         if t.status != TradeStatus::Open {
             continue;
@@ -1036,20 +1183,88 @@ async fn settle_open_trades(
         let Ok(Some(res)) = client.get_market_resolution(&t.condition_id).await else {
             continue;
         };
-        // Buy-side YES token wins iff the market resolved "Yes".
-        let won = res.resolution.eq_ignore_ascii_case("yes");
+        // The held leg wins iff the market resolved its way — a NO buy profits
+        // from a "No" resolution.
+        let won = t.outcome.wins_on(&res.resolution);
         t.settle(won, chrono::Utc::now());
         audit.append(
             &t.strategy.clone(),
             EngineAuditKind::Settled,
             &t.token_id.clone(),
             &t.label.clone(),
-            serde_json::json!({ "won": won, "pnl": t.pnl }),
+            serde_json::json!({
+                "won": won,
+                "outcome": t.outcome,
+                "resolution": res.resolution,
+                "pnl": t.pnl,
+            }),
         );
+        if should_redeem(cfg, live, won, t.mode) {
+            redeem.push((t.strategy.clone(), t.condition_id.clone(), t.label.clone()));
+        }
         changed = true;
     }
     if changed {
+        // Persist before redeeming: settlement bookkeeping must survive even
+        // if the on-chain call hangs or the process dies during it.
         ledger::save_ledger_to(ledger_path, trades);
+    }
+    for (strategy, condition_id, label) in dedupe_redemptions(redeem) {
+        redeem_winner(client, audit, &strategy, &condition_id, &label).await;
+    }
+}
+
+/// Whether a just-settled trade earns an on-chain redemption. Opt-in, live
+/// only, winners only — a paper "position" has nothing to redeem, and a loser
+/// has nothing to collect.
+fn should_redeem(cfg: &EngineConfig, live: bool, won: bool, mode: TradeMode) -> bool {
+    won && cfg.auto_redeem && live && mode == TradeMode::Live
+}
+
+/// One redemption per market: `redeemPositions` settles the whole condition,
+/// so two winning trades in the same market must not send two transactions.
+fn dedupe_redemptions(mut targets: Vec<(String, String, String)>) -> Vec<(String, String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    targets.retain(|(_, condition_id, _)| seen.insert(condition_id.clone()));
+    targets
+}
+
+/// Redeem one resolved winner on-chain. Best effort by construction: the
+/// ledger is already saved, so any failure here is audited and reported, never
+/// allowed to disturb settlement bookkeeping.
+async fn redeem_winner(
+    client: &PolyClient,
+    audit: &EngineAudit,
+    strategy: &str,
+    condition_id: &str,
+    label: &str,
+) {
+    match client.redeem_position(condition_id).await {
+        Ok(tx) => {
+            println!("redeemed {} — tx {}", label, tx);
+            audit.append(
+                strategy,
+                EngineAuditKind::Redeemed,
+                condition_id,
+                label,
+                serde_json::json!({ "condition_id": condition_id, "tx_hash": tx }),
+            );
+        }
+        Err(e) => {
+            // `redeem_position` already fails with actionable text (missing
+            // POLYGON_RPC_URL / POLY_PRIVATE_KEY, or a proxy-held position
+            // that must be redeemed on polymarket.com). Pass it through
+            // verbatim rather than flattening it to "redeem failed".
+            tracing::warn!(condition_id = %condition_id, "auto-redeem failed: {}", e);
+            println!("auto-redeem skipped for {} — {}", label, e);
+            audit.append(
+                strategy,
+                EngineAuditKind::RedeemFailed,
+                condition_id,
+                label,
+                serde_json::json!({ "condition_id": condition_id, "reason": e.to_string() }),
+            );
+        }
     }
 }
 
@@ -1159,6 +1374,7 @@ floor_price = 0.98
             condition_id: "0xc".into(),
             label: "Madrid H 34°C".into(),
             side: Side::Buy,
+            outcome: crate::engine::ledger::Outcome::Yes,
             limit_price: 0.98,
             posted_price: 0.96,
             size: 5.0,
@@ -1236,6 +1452,137 @@ floor_price = 0.98
 
         let line = std::fs::read_to_string(audit_file.path()).unwrap();
         assert!(line.contains("maker_expired"), "{}", line);
+    }
+
+    #[test]
+    fn sizing_and_redemption_defaults_preserve_current_behaviour() {
+        let cfg: EngineConfig = toml::from_str("tick_secs = 15\n").unwrap();
+        assert_eq!(cfg.sizing.mode, SizingMode::Fixed);
+        assert!(!cfg.auto_redeem, "auto-redeem must be opt-in");
+        assert!(cfg.validate().is_ok());
+
+        // The tables parse where a user would put them.
+        let cfg: EngineConfig = toml::from_str(
+            r#"
+auto_redeem = true
+
+[sizing]
+mode = "kelly"
+kelly_fraction = 0.5
+kelly_min_trades = 10
+paper_bankroll = 250.0
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.sizing.mode, SizingMode::Kelly);
+        assert!(cfg.auto_redeem);
+        assert!((cfg.sizing.kelly_fraction - 0.5).abs() < 1e-12);
+        assert_eq!(cfg.sizing.kelly_min_trades, 10);
+        assert!(cfg.validate().is_ok());
+
+        // A broken sizing table is a hard error, not a silent default.
+        let cfg: EngineConfig =
+            toml::from_str("[sizing]\nmode = \"kelly\"\nkelly_fraction = 3.0\n").unwrap();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn redemption_is_opt_in_live_and_for_winners_only() {
+        let off = EngineConfig::default();
+        let on = EngineConfig {
+            auto_redeem: true,
+            ..EngineConfig::default()
+        };
+        // Default config: settlement behaves exactly as before.
+        assert!(!should_redeem(&off, true, true, TradeMode::Live));
+        // Opted in, live, won → redeem.
+        assert!(should_redeem(&on, true, true, TradeMode::Live));
+        // …but never for a loser, a paper run, or a paper row in a live run.
+        assert!(!should_redeem(&on, true, false, TradeMode::Live));
+        assert!(!should_redeem(&on, false, true, TradeMode::Paper));
+        assert!(!should_redeem(&on, true, true, TradeMode::Paper));
+    }
+
+    #[test]
+    fn redemption_is_one_transaction_per_market() {
+        // Two winning trades in the same market settle with one redeemPositions.
+        let targets = vec![
+            (
+                "s".to_string(),
+                "0xaaa".to_string(),
+                "bucket 33".to_string(),
+            ),
+            (
+                "s".to_string(),
+                "0xaaa".to_string(),
+                "bucket 34".to_string(),
+            ),
+            (
+                "s".to_string(),
+                "0xbbb".to_string(),
+                "other market".to_string(),
+            ),
+        ];
+        let deduped = dedupe_redemptions(targets);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].1, "0xaaa");
+        assert_eq!(deduped[0].2, "bucket 33", "first winner keeps the label");
+        assert_eq!(deduped[1].1, "0xbbb");
+    }
+
+    #[test]
+    fn maker_fills_carry_the_intent_outcome() {
+        let mut p = pending_order(0);
+        p.outcome = crate::engine::ledger::Outcome::No;
+        let trade = maker_trade(&p, p.size, TradeMode::Paper);
+        assert_eq!(trade.outcome, crate::engine::ledger::Outcome::No);
+        // …so it settles on a "No" resolution, not against it.
+        let mut settled = trade.clone();
+        settled.settle(settled.outcome.wins_on("No"), chrono::Utc::now());
+        assert_eq!(settled.status, TradeStatus::Won);
+    }
+
+    #[test]
+    fn sizing_audit_records_the_whole_derivation() {
+        let bankroll = Bankroll {
+            usd: 39.2,
+            source: "paper_bankroll (config)",
+        };
+        let kelly = crate::engine::risk::KellyDetail {
+            win_prob: 0.99,
+            samples: 40,
+            full_kelly: 0.5,
+            applied_fraction: 0.125,
+            bankroll: 39.2,
+            stake_usd: 4.9,
+        };
+        let v = sizing_audit(&SizingOutcome::Scaled { size: 5.0, kelly }, &bankroll);
+        assert_eq!(v["decision"], "scaled");
+        assert_eq!(v["win_prob"], 0.99);
+        assert_eq!(v["samples"], 40);
+        assert_eq!(v["bankroll_source"], "paper_bankroll (config)");
+        assert_eq!(v["size"], 5.0);
+
+        let v = sizing_audit(
+            &SizingOutcome::Fixed {
+                reason: "sizing=fixed".into(),
+            },
+            &bankroll,
+        );
+        assert_eq!(v["decision"], "fixed");
+        assert_eq!(v["reason"], "sizing=fixed");
+
+        // A skip carries the arithmetic that produced it, not just a verdict.
+        let v = sizing_audit(
+            &SizingOutcome::Skip {
+                reason: "no Kelly edge".into(),
+                kelly: Some(kelly),
+            },
+            &bankroll,
+        );
+        assert_eq!(v["decision"], "skipped");
+        assert_eq!(v["reason"], "no Kelly edge");
+        assert_eq!(v["full_kelly"], 0.5);
     }
 
     #[test]

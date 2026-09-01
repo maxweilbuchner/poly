@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use crate::client::PolyClient;
+use crate::engine::ledger::Outcome;
 use crate::types::{OrderType, Side};
 
 /// One desired order, emitted by a strategy on a tick. Prices are CLOB
@@ -23,6 +24,10 @@ pub struct Intent {
     /// per-market exposure limits.
     pub condition_id: String,
     pub side: Side,
+    /// Which leg of the binary market `token_id` is. Settlement compares it
+    /// against the market's resolution, so a strategy buying the NO leg books
+    /// its PnL with the right sign. Defaults to YES.
+    pub outcome: Outcome,
     pub limit_price: f64,
     pub size: f64,
     pub order_type: OrderType,
@@ -72,6 +77,7 @@ mod tests {
             token_id: "tok".into(),
             condition_id: "0xc".into(),
             side: Side::Buy,
+            outcome: Outcome::Yes,
             limit_price: 0.98,
             size: 5.1,
             order_type: OrderType::Fok,

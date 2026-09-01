@@ -423,6 +423,8 @@ fn kind_display(kind: &EngineAuditKind) -> (&'static str, ratatui::style::Color)
         EngineAuditKind::MakerRepriced => ("repriced", theme::DIM),
         EngineAuditKind::MakerFilled => ("MAKER FILL", theme::GREEN),
         EngineAuditKind::MakerExpired => ("expired", theme::YELLOW),
+        EngineAuditKind::Redeemed => ("redeemed", theme::GREEN),
+        EngineAuditKind::RedeemFailed => ("redeem failed", theme::YELLOW),
     }
 }
 
@@ -527,6 +529,7 @@ mod tests {
             token_id: format!("tok{}", secs),
             condition_id: "0xc".into(),
             side: Side::Buy,
+            outcome: crate::engine::ledger::Outcome::Yes,
             label: "Madrid H 34°C".into(),
             price: 0.98,
             size: 5.0,

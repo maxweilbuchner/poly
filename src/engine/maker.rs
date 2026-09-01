@@ -24,6 +24,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::engine::ledger::Outcome;
 use crate::types::{OrderBook, Side};
 
 /// Standard CLOB price increment.
@@ -128,6 +129,9 @@ pub struct PendingMakerOrder {
     pub condition_id: String,
     pub label: String,
     pub side: Side,
+    /// Which leg of the binary market rests here — carried from the intent so
+    /// a fill settles with the right sign.
+    pub outcome: Outcome,
     /// The intent's price ceiling (buy) / floor (sell) — repricing never
     /// crosses it.
     pub limit_price: f64,
@@ -228,6 +232,7 @@ mod tests {
             condition_id: "0xc".into(),
             label: "l".into(),
             side: Side::Buy,
+            outcome: Outcome::Yes,
             limit_price: limit,
             posted_price: posted,
             size: 5.0,

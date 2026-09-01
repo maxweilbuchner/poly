@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::engine::ledger::Outcome;
 use crate::engine::strategy::{Intent, Strategy, TickContext};
 use crate::observer::metar::fetch_observations;
 use crate::observer::persist::replay_observed_max_guarded;
@@ -365,6 +366,7 @@ impl Strategy for LockHarvest {
                 token_id: token.clone(),
                 condition_id: wb.condition_id.clone(),
                 side: Side::Buy,
+                outcome: Outcome::Yes,
                 limit_price: ask,
                 size,
                 order_type: OrderType::Fok,

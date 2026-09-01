@@ -35,6 +35,27 @@ pub enum TradeStatus {
     Lost,
 }
 
+/// Which side of a binary market a token represents. The engine settles a
+/// trade by comparing this against the market's resolution, so a strategy that
+/// buys the NO leg of a bracket books its PnL with the right sign instead of
+/// inverted — which would poison the daily-loss control, the trailing-EV kill
+/// switch and every reported metric.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    #[default]
+    Yes,
+    No,
+}
+
+impl Outcome {
+    /// True when a market resolving to `resolution` pays this outcome.
+    pub fn wins_on(&self, resolution: &str) -> bool {
+        let resolved_yes = resolution.eq_ignore_ascii_case("yes");
+        resolved_yes == (*self == Outcome::Yes)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineTrade {
     pub strategy: String,
@@ -42,6 +63,10 @@ pub struct EngineTrade {
     pub token_id: String,
     pub condition_id: String,
     pub side: Side,
+    /// Which leg of the binary market `token_id` is. Absent in ledgers written
+    /// before the engine could trade the NO leg — those are all YES buys.
+    #[serde(default)]
+    pub outcome: Outcome,
     pub label: String,
     pub price: f64,
     pub size: f64,
@@ -61,8 +86,10 @@ pub struct EngineTrade {
 }
 
 impl EngineTrade {
-    /// Settle a buy-side binary trade: YES won → collect `1 − price`; lost →
-    /// forfeit `price`. Fees were paid either way. No-op if already settled.
+    /// Settle a buy-side binary trade: the held outcome won → collect
+    /// `1 − price`; lost → forfeit `price`. Fees were paid either way. Whether
+    /// the trade `won` is [`Outcome::wins_on`]'s call, not this function's.
+    /// No-op if already settled.
     pub fn settle(&mut self, won: bool, at: DateTime<Utc>) {
         if self.status != TradeStatus::Open {
             return;
@@ -146,6 +173,53 @@ pub fn metrics(trades: &[EngineTrade]) -> Metrics {
         m.profit_factor = Some(gross_win / gross_loss);
     }
     m
+}
+
+/// How far an old entry price may sit from a proposed one and still count as
+/// evidence about it. A 62% win rate on 0.60 entries says nothing about a fill
+/// at 0.98, so the sample is restricted to a neighbourhood of the price.
+pub const COMPARABLE_PRICE_BAND: f64 = 0.05;
+
+/// Ledger-derived win rate for entries comparable to `price`, plus the sample
+/// size behind it. Returns `None` when nothing comparable has resolved.
+///
+/// "Comparable" is the same strategy, the same side, and an entry price within
+/// [`COMPARABLE_PRICE_BAND`]; the estimate is the most recent `window` such
+/// trades, so it tracks the same trailing evidence the kill switch judges.
+///
+/// This is the engine's *measured* win probability — read off settled outcomes
+/// exactly as settlement reads the on-chain resolution, never the strategy's
+/// own opinion of how likely it is to be right.
+pub fn comparable_win_rate(
+    trades: &[EngineTrade],
+    strategy: &str,
+    side: Side,
+    price: f64,
+    window: usize,
+) -> Option<(f64, usize)> {
+    if window == 0 {
+        return None;
+    }
+    let mut sample: Vec<&EngineTrade> = trades
+        .iter()
+        .filter(|t| {
+            t.strategy == strategy
+                && t.side == side
+                && t.status != TradeStatus::Open
+                && (t.price - price).abs() <= COMPARABLE_PRICE_BAND + 1e-9
+        })
+        .collect();
+    if sample.is_empty() {
+        return None;
+    }
+    sample.sort_by_key(|t| t.settled_at);
+    let start = sample.len().saturating_sub(window);
+    let window = &sample[start..];
+    let wins = window
+        .iter()
+        .filter(|t| t.status == TradeStatus::Won)
+        .count();
+    Some((wins as f64 / window.len() as f64, window.len()))
 }
 
 /// Build the risk manager's view of the book from the ledger.
@@ -287,6 +361,11 @@ pub enum EngineAuditKind {
     /// Maker mode: a resting order was abandoned without filling. No ledger
     /// row is written, so the strategy may try the token again.
     MakerExpired,
+    /// A settled winner was redeemed on-chain (tx hash in details).
+    Redeemed,
+    /// Auto-redemption was skipped or failed (actionable reason in details).
+    /// Never blocks settlement bookkeeping.
+    RedeemFailed,
 }
 
 /// How much of the audit file's tail [`load_audit_tail`] is willing to read.
@@ -403,6 +482,7 @@ mod tests {
             token_id: format!("tok{}", secs),
             condition_id: "0xc".into(),
             side: Side::Buy,
+            outcome: Outcome::Yes,
             label: "t".into(),
             price,
             size,
@@ -436,6 +516,71 @@ mod tests {
         l.settle(false, Utc::now());
         // −5 * 0.98 − 0.01 = −4.91
         assert!((l.pnl + 4.91).abs() < 1e-9);
+    }
+
+    #[test]
+    fn outcome_decides_who_won_the_resolution() {
+        assert!(Outcome::Yes.wins_on("Yes"));
+        assert!(!Outcome::Yes.wins_on("No"));
+        // The NO leg is the one that pays when the market resolves No.
+        assert!(Outcome::No.wins_on("no"));
+        assert!(!Outcome::No.wins_on("YES"));
+
+        // Sign check end to end: identical entries, opposite legs, one
+        // resolution — exactly one of them may profit.
+        let mut yes = trade(0.98, 5.0, TradeStatus::Open, 0);
+        let mut no = trade(0.98, 5.0, TradeStatus::Open, 1);
+        no.outcome = Outcome::No;
+        let resolution = "No";
+        yes.settle(yes.outcome.wins_on(resolution), Utc::now());
+        no.settle(no.outcome.wins_on(resolution), Utc::now());
+        assert_eq!(yes.status, TradeStatus::Lost);
+        assert_eq!(no.status, TradeStatus::Won);
+        assert!(yes.pnl < 0.0 && no.pnl > 0.0);
+    }
+
+    #[test]
+    fn legacy_ledger_rows_load_as_yes() {
+        // A row written before `outcome` existed must not shift meaning.
+        let legacy = r#"{"version":1,"trades":[{"strategy":"lock-harvest","mode":"paper",
+            "token_id":"tok","condition_id":"0xc","side":"Buy","label":"l","price":0.98,
+            "size":5.0,"fee":0.01,"entered_at":"2026-06-01T00:00:00Z","status":"won","pnl":0.09}]}"#;
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), legacy).unwrap();
+        let loaded = load_ledger_from(tmp.path());
+        assert_eq!(loaded.len(), 1, "legacy row must still load");
+        assert_eq!(loaded[0].outcome, Outcome::Yes);
+    }
+
+    #[test]
+    fn comparable_win_rate_reads_like_entries_only() {
+        let mut trades = vec![
+            trade(0.98, 5.0, TradeStatus::Won, 0),
+            trade(0.98, 5.0, TradeStatus::Won, 1),
+            trade(0.97, 5.0, TradeStatus::Lost, 2),
+            // Far from the proposed price — different bet, not evidence.
+            trade(0.60, 5.0, TradeStatus::Lost, 3),
+            // Unresolved — no outcome to learn from.
+            trade(0.98, 5.0, TradeStatus::Open, 4),
+        ];
+        let (q, n) = comparable_win_rate(&trades, "test", Side::Buy, 0.98, 40).unwrap();
+        assert_eq!(n, 3, "0.60 entry and the open trade are excluded");
+        assert!((q - 2.0 / 3.0).abs() < 1e-9);
+
+        // The window keeps only the most recent settlements.
+        let (q, n) = comparable_win_rate(&trades, "test", Side::Buy, 0.98, 1).unwrap();
+        assert_eq!(n, 1);
+        assert!((q - 0.0).abs() < 1e-12, "most recent comparable was a loss");
+
+        // Another strategy's history is not this strategy's evidence.
+        assert!(comparable_win_rate(&trades, "other", Side::Buy, 0.98, 40).is_none());
+        // Nor is the other side of the book.
+        assert!(comparable_win_rate(&trades, "test", Side::Sell, 0.98, 40).is_none());
+        // Nothing comparable at all → no estimate rather than a fabricated one.
+        assert!(comparable_win_rate(&trades, "test", Side::Buy, 0.20, 40).is_none());
+
+        trades.clear();
+        assert!(comparable_win_rate(&trades, "test", Side::Buy, 0.98, 40).is_none());
     }
 
     #[test]
