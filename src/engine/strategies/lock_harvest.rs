@@ -10,11 +10,20 @@
 //! loss came from there — the market's residual flip-risk pricing beat the
 //! METAR lock heuristic.
 //!
+//! **Adjacent NO legs (opt-in).** One ladder yields at most one YES signal, so
+//! capacity is starved. But a lock does not only tell us which bracket wins —
+//! it tells us which brackets are *dead*, and buying a dead bracket's NO is the
+//! same read wearing a different ticker. It is in fact a strictly safer one:
+//! the winner's YES pays only if that exact bracket wins, while an adjacent NO
+//! pays in every world except the one where that adjacent bracket wins — so it
+//! also collects when some third bracket wins and the YES leg loses. Off by
+//! default (`adjacent_no`), paper-first, until the shadow ledger earns it.
+//!
 //! Reuses the WeatherBot's battle-tested primitives (ladder discovery, METAR
 //! replay with plausibility guards, lock detection); execution, risk, and
 //! accounting belong to the engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -86,6 +95,22 @@ pub struct LockHarvestConfig {
     /// `scripts/gen_airports.py`).
     #[serde(default)]
     pub cities: Option<Vec<String>>,
+    /// Also buy the NO leg of the bracket(s) the lock renders dead.
+    ///
+    /// **Off by default.** This is a new thesis, not the one the June 2026
+    /// study validated, so it earns its way in through the paper ledger like
+    /// everything else in this repo.
+    #[serde(default)]
+    pub adjacent_no: bool,
+    /// Most NO legs to open on one ladder per day.
+    ///
+    /// This cap is the *only* thing bounding correlated exposure across a
+    /// ladder. The risk manager's per-market cap keys on `condition_id`, and
+    /// each bracket is its own binary market, so it cannot see the winner's YES
+    /// and the neighbours' NOs as the single bet they effectively are. Default
+    /// 1: one extra leg per ladder per day.
+    #[serde(default = "default_adjacent_no_max_legs")]
+    pub adjacent_no_max_legs: usize,
 }
 
 impl Default for LockHarvestConfig {
@@ -103,6 +128,8 @@ impl Default for LockHarvestConfig {
             max_markets: default_max_markets(),
             discovery_every_ticks: default_discovery_every_ticks(),
             cities: None,
+            adjacent_no: false,
+            adjacent_no_max_legs: default_adjacent_no_max_legs(),
         }
     }
 }
@@ -140,6 +167,9 @@ fn default_max_markets() -> usize {
 fn default_discovery_every_ticks() -> u64 {
     20
 }
+fn default_adjacent_no_max_legs() -> usize {
+    1
+}
 
 /// Pure entry filter: everything that must hold *besides* the lock itself.
 /// Returns the sized shares to buy, or `None` with no side effects — kept
@@ -165,11 +195,147 @@ pub fn entry_size(
     Some((cfg.usd_per_entry / ask * 100.0).floor() / 100.0)
 }
 
+// ── Adjacent NO legs ─────────────────────────────────────────────────────────
+
+/// One adjacent bracket worth buying the NO of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoLeg {
+    /// Index into the ladder's `brackets`.
+    pub index: usize,
+    pub ask: f64,
+    pub size: f64,
+    /// True when the bracket is dead by arithmetic rather than by the headroom
+    /// guard — see [`adjacent_dead_indices`].
+    pub certain: bool,
+}
+
+/// Adjacent brackets a lock on `winning_index` renders dead, **most certain
+/// first**.
+///
+/// For a *Highest* ladder the bracket below the winner is dead by arithmetic:
+/// the day's maximum has already climbed past its range, and a maximum never
+/// comes back down. The bracket above is dead only while the extreme stays
+/// clear of the flip point — which is exactly the `headroom_deg >= margin_c`
+/// condition [`detect_lock`] already enforced before it returned `Locked`, so
+/// no extra guard is needed here, only the honesty of labelling it guarded
+/// rather than certain. A *Lowest* ladder mirrors it: the bracket above is the
+/// certain one, the bracket below is the guarded one.
+///
+/// Order is load-bearing — `adjacent_no_max_legs` truncates this list, so the
+/// certain side must come first.
+pub fn adjacent_dead_indices(
+    metric: TempMetric,
+    winning_index: usize,
+    ladder_len: usize,
+) -> Vec<(usize, bool)> {
+    let below = winning_index.checked_sub(1);
+    let above = match winning_index + 1 {
+        i if i < ladder_len => Some(i),
+        _ => None,
+    };
+    let (certain, guarded) = match metric {
+        TempMetric::Highest => (below, above),
+        TempMetric::Lowest => (above, below),
+    };
+    [(certain, true), (guarded, false)]
+        .into_iter()
+        .filter_map(|(idx, is_certain)| idx.map(|i| (i, is_certain)))
+        .filter(|(i, _)| *i < ladder_len)
+        .collect()
+}
+
+/// May another NO leg be opened on this ladder today?
+///
+/// Re-offering a token already emitted is always allowed: the engine may have
+/// had it rejected by risk, and a retry must not consume fresh budget. A *new*
+/// token needs room under the cap.
+pub fn may_open_no_leg(opened: &HashSet<String>, token: &str, max_legs: usize) -> bool {
+    opened.contains(token) || opened.len() < max_legs
+}
+
+/// Which adjacent NO legs clear every gate, in priority order.
+///
+/// `no_asks[i]` is the best NO ask for bracket `i` — `None` when the bracket
+/// has no NO token or no quote. Applies the same band, window and staleness
+/// gates as the YES leg via [`entry_size`]. Pure, so the selection policy is
+/// testable without a book. The per-ladder budget is applied by the caller,
+/// which owns the token bookkeeping.
+pub fn plan_no_legs(
+    metric: TempMetric,
+    winning_index: usize,
+    no_asks: &[Option<f64>],
+    hours_to_resolution: Option<f64>,
+    metar_age_secs: Option<i64>,
+    cfg: &LockHarvestConfig,
+) -> Vec<NoLeg> {
+    adjacent_dead_indices(metric, winning_index, no_asks.len())
+        .into_iter()
+        .filter_map(|(index, certain)| {
+            let ask = no_asks[index]?;
+            let size = entry_size(ask, hours_to_resolution, metar_age_secs, cfg)?;
+            Some(NoLeg {
+                index,
+                ask,
+                size,
+                certain,
+            })
+        })
+        .collect()
+}
+
+/// Everything a NO-leg intent needs beyond the bracket itself.
+pub struct NoLegContext<'a> {
+    pub market: &'a WeatherBotMarket,
+    /// Label of the bracket the lock declared the winner.
+    pub winner_label: &'a str,
+    pub observed_extreme: i32,
+    pub headroom_deg: Option<i32>,
+    pub hours_to_resolution: Option<f64>,
+    pub metar_age_secs: Option<i64>,
+}
+
+/// Build the buy-NO intent for one adjacent bracket.
+pub fn no_leg_intent(ctx: &NoLegContext, leg: &NoLeg, no_token: &str) -> Intent {
+    let wm = ctx.market;
+    let adj = &wm.brackets[leg.index];
+    let adj_label = bracket_label(&adj.bucket, wm.unit);
+    Intent {
+        token_id: no_token.to_string(),
+        condition_id: adj.condition_id.clone(),
+        side: Side::Buy,
+        // The NO leg pays when this bracket loses; the engine settles on the
+        // outcome discriminator, so the sign is right without special-casing.
+        outcome: Outcome::No,
+        limit_price: leg.ask,
+        size: leg.size,
+        order_type: OrderType::Fok,
+        neg_risk: adj.neg_risk,
+        label: format!("{} {} NO {}", wm.city, wm.metric.short(), adj_label),
+        context: serde_json::json!({
+            "leg": "adjacent_no",
+            "bracket": adj_label,
+            "locked_winner": ctx.winner_label,
+            // Arithmetic-dead vs. dead-while-the-headroom-guard-holds.
+            "certain": leg.certain,
+            "icao": wm.icao,
+            "observed_extreme": ctx.observed_extreme,
+            "headroom_deg": ctx.headroom_deg,
+            "hours_to_resolution": ctx.hours_to_resolution,
+            "metar_age_secs": ctx.metar_age_secs,
+            "ask": leg.ask,
+        }),
+    }
+}
+
 pub struct LockHarvest {
     cfg: LockHarvestConfig,
     discovered: Vec<WeatherBotMarket>,
     /// Banked daily extremes per ICAO, replayed fresh from each METAR fetch.
     extremes: HashMap<String, IcaoExtremes>,
+    /// NO tokens already offered, per ladder. `group_key` embeds the resolution
+    /// date, so this is the per-ladder-per-day budget behind
+    /// `adjacent_no_max_legs`.
+    no_legs: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -185,6 +351,7 @@ impl LockHarvest {
             cfg,
             discovered: Vec::new(),
             extremes: HashMap::new(),
+            no_legs: HashMap::new(),
         }
     }
 
@@ -250,6 +417,14 @@ impl Strategy for LockHarvest {
             }
             if !markets.is_empty() {
                 self.discovered = discover_open_temp_markets(&markets);
+                // Forget ladders that have left the market so the per-ladder
+                // NO budget stays bounded over a long-running engine.
+                let live: std::collections::HashSet<&str> = self
+                    .discovered
+                    .iter()
+                    .map(|w| w.group_key.as_str())
+                    .collect();
+                self.no_legs.retain(|k, _| live.contains(k.as_str()));
                 tracing::info!(
                     groups = self.discovered.len(),
                     "lock-harvest discovery refreshed"
@@ -326,14 +501,14 @@ impl Strategy for LockHarvest {
             };
 
             let token = &wb.bucket.yes_token_id;
-            let ask = match ctx.client.get_order_book(token).await {
-                Ok(book) => match book.asks.first().map(|l| l.price).filter(|p| *p > 0.0) {
-                    Some(a) => a,
-                    None => continue,
-                },
+            // Optional: an unquoted or out-of-band winner must not suppress the
+            // ladder's NO legs, which are justified by the lock, not by the
+            // winner's own ask.
+            let yes_ask = match ctx.client.get_order_book(token).await {
+                Ok(book) => book.asks.first().map(|l| l.price).filter(|p| *p > 0.0),
                 Err(e) => {
                     tracing::warn!(token = %token, "book fetch failed: {}", e);
-                    continue;
+                    None
                 }
             };
 
@@ -341,35 +516,80 @@ impl Strategy for LockHarvest {
                 .end_date
                 .map(|end| (end - ctx.now).num_seconds() as f64 / 3600.0);
             let metar_age = ex.latest_at.map(|at| (ctx.now - at).num_seconds());
-            let Some(size) = entry_size(ask, hours, metar_age, &self.cfg) else {
-                continue;
-            };
+            let winner_label = bracket_label(&wb.bucket, wm.unit);
 
-            let label = format!(
-                "{} {} {}",
-                wm.city,
-                wm.metric.short(),
-                bracket_label(&wb.bucket, wm.unit)
+            if let Some(ask) = yes_ask {
+                if let Some(size) = entry_size(ask, hours, metar_age, &self.cfg) {
+                    intents.push(Intent {
+                        token_id: token.clone(),
+                        condition_id: wb.condition_id.clone(),
+                        side: Side::Buy,
+                        outcome: Outcome::Yes,
+                        limit_price: ask,
+                        size,
+                        order_type: OrderType::Fok,
+                        neg_risk: wb.neg_risk,
+                        label: format!("{} {} {}", wm.city, wm.metric.short(), winner_label),
+                        context: serde_json::json!({
+                            "icao": wm.icao,
+                            "observed_extreme": observed_extreme_c,
+                            "headroom_deg": headroom_deg,
+                            "hours_to_resolution": hours,
+                            "metar_age_secs": metar_age,
+                            "ask": ask,
+                        }),
+                    });
+                }
+            }
+
+            // ── Adjacent NO legs (opt-in) ────────────────────────────────
+            if !self.cfg.adjacent_no {
+                continue;
+            }
+            let dead = adjacent_dead_indices(wm.metric, winning_index, wm.brackets.len());
+            // Quote only the brackets the lock actually killed — two books at
+            // most, and only for ladders that reached a lock verdict.
+            let mut no_asks: Vec<Option<f64>> = vec![None; wm.brackets.len()];
+            for (i, _) in &dead {
+                let Some(no_token) = wm.brackets[*i].bucket.no_token_id.as_deref() else {
+                    tracing::debug!(ladder = %wm.group_key, index = i, "no NO token on bracket");
+                    continue;
+                };
+                match ctx.client.get_order_book(no_token).await {
+                    Ok(book) => {
+                        no_asks[*i] = book.asks.first().map(|l| l.price).filter(|p| *p > 0.0)
+                    }
+                    Err(e) => tracing::warn!(token = %no_token, "NO book fetch failed: {}", e),
+                }
+            }
+
+            let plan = plan_no_legs(
+                wm.metric,
+                winning_index,
+                &no_asks,
+                hours,
+                metar_age,
+                &self.cfg,
             );
-            intents.push(Intent {
-                token_id: token.clone(),
-                condition_id: wb.condition_id.clone(),
-                side: Side::Buy,
-                outcome: Outcome::Yes,
-                limit_price: ask,
-                size,
-                order_type: OrderType::Fok,
-                neg_risk: wb.neg_risk,
-                label,
-                context: serde_json::json!({
-                    "icao": wm.icao,
-                    "observed_extreme": observed_extreme_c,
-                    "headroom_deg": headroom_deg,
-                    "hours_to_resolution": hours,
-                    "metar_age_secs": metar_age,
-                    "ask": ask,
-                }),
-            });
+            let opened = self.no_legs.entry(wm.group_key.clone()).or_default();
+            let leg_ctx = NoLegContext {
+                market: wm,
+                winner_label: &winner_label,
+                observed_extreme: observed_extreme_c,
+                headroom_deg,
+                hours_to_resolution: hours,
+                metar_age_secs: metar_age,
+            };
+            for leg in &plan {
+                let Some(no_token) = wm.brackets[leg.index].bucket.no_token_id.as_deref() else {
+                    continue;
+                };
+                if !may_open_no_leg(opened, no_token, self.cfg.adjacent_no_max_legs) {
+                    break;
+                }
+                intents.push(no_leg_intent(&leg_ctx, leg, no_token));
+                opened.insert(no_token.to_string());
+            }
         }
         intents
     }
@@ -431,6 +651,305 @@ mod tests {
     fn rejects_above_ceiling() {
         // 0.995 leaves nothing after the fee.
         assert_eq!(entry_size(0.995, Some(6.0), Some(300), &cfg()), None);
+    }
+
+    // ── Adjacent NO legs ─────────────────────────────────────────────────
+
+    /// A 5-bracket °C ladder: ≤22, 23, 24, 25, ≥26.
+    fn ladder() -> Vec<Bucket> {
+        vec![
+            bucket(None, Some(22)),
+            bucket(Some(23), Some(23)),
+            bucket(Some(24), Some(24)),
+            bucket(Some(25), Some(25)),
+            bucket(Some(26), None),
+        ]
+    }
+
+    fn bucket(lower: Option<i32>, upper: Option<i32>) -> Bucket {
+        Bucket {
+            yes_token_id: format!("yes{:?}-{:?}", lower, upper),
+            no_token_id: Some(format!("no{:?}-{:?}", lower, upper)),
+            lower,
+            upper,
+        }
+    }
+
+    fn market(metric: TempMetric) -> WeatherBotMarket {
+        use crate::weatherbot::discover::WeatherBracket;
+        use crate::weatherbot::state::TempUnit;
+        WeatherBotMarket {
+            group_key: "ZSPD-2026-09-01-H".to_string(),
+            city: "Shanghai".to_string(),
+            icao: "ZSPD".to_string(),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(),
+            metric,
+            unit: TempUnit::Celsius,
+            tz: chrono_tz::Asia::Shanghai,
+            end_date: None,
+            brackets: ladder()
+                .into_iter()
+                .enumerate()
+                .map(|(i, bucket)| WeatherBracket {
+                    bucket,
+                    condition_id: format!("0xc{}", i),
+                    neg_risk: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn adjacent_no_defaults_off_so_behaviour_is_unchanged() {
+        let c = cfg();
+        assert!(!c.adjacent_no, "paper-first: opt-in only");
+        assert_eq!(c.adjacent_no_max_legs, 1);
+        // An engine.toml that never mentions the feature keeps it off.
+        let table: toml::value::Table = toml::from_str(
+            r#"
+[lock_harvest]
+floor_price = 0.97
+"#,
+        )
+        .unwrap();
+        let parsed: LockHarvestConfig = table
+            .get("lock_harvest")
+            .cloned()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(!parsed.adjacent_no);
+        assert_eq!(parsed.adjacent_no_max_legs, 1);
+    }
+
+    #[test]
+    fn dead_brackets_put_the_arithmetically_certain_side_first() {
+        // Highest, winner at index 2: the bracket *below* is certain (the max
+        // already climbed past it and never falls back), the one above is dead
+        // only while the headroom guard holds.
+        assert_eq!(
+            adjacent_dead_indices(TempMetric::Highest, 2, 5),
+            vec![(1, true), (3, false)]
+        );
+        // Lowest mirrors it: above is certain, below is guarded.
+        assert_eq!(
+            adjacent_dead_indices(TempMetric::Lowest, 2, 5),
+            vec![(3, true), (1, false)]
+        );
+
+        // Winning on an open end: only one neighbour exists.
+        assert_eq!(
+            adjacent_dead_indices(TempMetric::Highest, 0, 5),
+            vec![(1, false)],
+            "nothing below the open-low bracket; above is the guarded side"
+        );
+        assert_eq!(
+            adjacent_dead_indices(TempMetric::Highest, 4, 5),
+            vec![(3, true)]
+        );
+        // Degenerate ladders never index out of range.
+        assert!(adjacent_dead_indices(TempMetric::Highest, 0, 1).is_empty());
+        assert!(adjacent_dead_indices(TempMetric::Highest, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn no_legs_apply_the_same_band_window_and_staleness_gates() {
+        let c = cfg();
+        let asks = |v: Option<f64>| {
+            let mut a = vec![None; 5];
+            a[1] = v; // the certain side for a Highest lock at index 2
+            a
+        };
+
+        // In band, in window, fresh → a leg.
+        let plan = plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks(Some(0.98)),
+            Some(6.0),
+            Some(300),
+            &c,
+        );
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].index, 1);
+        assert!(plan[0].certain);
+        assert!(
+            (plan[0].size - 5.10).abs() < 1e-9,
+            "same sizing rule as YES"
+        );
+
+        // Below the live floor — the June-loss profile, excluded here too.
+        assert!(plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks(Some(0.95)),
+            Some(6.0),
+            Some(300),
+            &c
+        )
+        .is_empty());
+        // Outside the entry window.
+        assert!(plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks(Some(0.98)),
+            Some(14.7),
+            Some(300),
+            &c
+        )
+        .is_empty());
+        // Stale METAR.
+        assert!(plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks(Some(0.98)),
+            Some(6.0),
+            Some(3600),
+            &c
+        )
+        .is_empty());
+        // Unquoted bracket.
+        assert!(plan_no_legs(
+            TempMetric::Highest,
+            2,
+            &asks(None),
+            Some(6.0),
+            Some(300),
+            &c
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn certain_side_wins_the_slot_when_both_neighbours_qualify() {
+        let c = cfg();
+        // Both neighbours of a Highest lock at index 2 are quoted in band.
+        let mut asks = vec![None; 5];
+        asks[1] = Some(0.98);
+        asks[3] = Some(0.97);
+        let plan = plan_no_legs(TempMetric::Highest, 2, &asks, Some(6.0), Some(300), &c);
+        assert_eq!(plan.len(), 2, "both qualify");
+        // With a budget of one, the caller takes the head — the certain side.
+        assert_eq!(plan[0].index, 1);
+        assert!(plan[0].certain);
+        assert_eq!(plan[1].index, 3);
+        assert!(!plan[1].certain);
+
+        // Lowest reverses the priority.
+        let plan = plan_no_legs(TempMetric::Lowest, 2, &asks, Some(6.0), Some(300), &c);
+        assert_eq!(plan[0].index, 3);
+        assert!(plan[0].certain);
+    }
+
+    #[test]
+    fn leg_cap_is_per_ladder_and_lets_retries_through_free() {
+        let mut opened = HashSet::new();
+        assert!(may_open_no_leg(&opened, "tokA", 1), "budget available");
+        opened.insert("tokA".to_string());
+
+        // A second, different token is over the cap.
+        assert!(!may_open_no_leg(&opened, "tokB", 1));
+        // Re-offering the same token is free — risk may have rejected it, and
+        // a retry must not consume fresh budget.
+        assert!(may_open_no_leg(&opened, "tokA", 1));
+        // A larger cap admits the second leg.
+        assert!(may_open_no_leg(&opened, "tokB", 2));
+        // A zero cap blocks everything new.
+        assert!(!may_open_no_leg(&HashSet::new(), "tokA", 0));
+    }
+
+    /// Walks plan → budget → intent exactly as `evaluate` composes them, so
+    /// the two pure halves are checked against each other rather than only in
+    /// isolation.
+    #[test]
+    fn cap_of_one_emits_only_the_certain_leg() {
+        let c = cfg(); // adjacent_no_max_legs = 1
+        let wm = market(TempMetric::Highest);
+        let mut asks = vec![None; 5];
+        asks[1] = Some(0.98); // certain side
+        asks[3] = Some(0.97); // guarded side
+
+        let plan = plan_no_legs(TempMetric::Highest, 2, &asks, Some(6.0), Some(300), &c);
+        let ctx = NoLegContext {
+            market: &wm,
+            winner_label: "24°C",
+            observed_extreme: 24,
+            headroom_deg: Some(1),
+            hours_to_resolution: Some(6.0),
+            metar_age_secs: Some(300),
+        };
+        let mut opened: HashSet<String> = HashSet::new();
+        let mut emitted = Vec::new();
+        for leg in &plan {
+            let token = wm.brackets[leg.index]
+                .bucket
+                .no_token_id
+                .clone()
+                .expect("NO token");
+            if !may_open_no_leg(&opened, &token, c.adjacent_no_max_legs) {
+                break;
+            }
+            emitted.push(no_leg_intent(&ctx, leg, &token));
+            opened.insert(token);
+        }
+
+        assert_eq!(emitted.len(), 1, "the cap admits exactly one leg");
+        assert_eq!(emitted[0].context["bracket"], "23°C", "the certain side");
+        assert_eq!(emitted[0].context["certain"], true);
+        assert_eq!(emitted[0].outcome, Outcome::No);
+
+        // A second pass on the same ladder-day adds nothing new, but re-offers
+        // the leg already opened (a retry after a risk rejection).
+        let mut second = Vec::new();
+        for leg in &plan {
+            let token = wm.brackets[leg.index]
+                .bucket
+                .no_token_id
+                .clone()
+                .expect("NO token");
+            if !may_open_no_leg(&opened, &token, c.adjacent_no_max_legs) {
+                break;
+            }
+            second.push(token);
+        }
+        assert_eq!(second.len(), 1, "only the already-opened leg re-offers");
+        assert!(second[0].contains("23"));
+    }
+
+    #[test]
+    fn no_leg_intent_carries_outcome_no_and_distinguishing_context() {
+        let wm = market(TempMetric::Highest);
+        let leg = NoLeg {
+            index: 1,
+            ask: 0.98,
+            size: 5.10,
+            certain: true,
+        };
+        let ctx = NoLegContext {
+            market: &wm,
+            winner_label: "24°C",
+            observed_extreme: 24,
+            headroom_deg: Some(1),
+            hours_to_resolution: Some(6.0),
+            metar_age_secs: Some(300),
+        };
+        let i = no_leg_intent(&ctx, &leg, "no-token");
+
+        // Settlement sign hangs off this: a NO leg wins when the bracket loses.
+        assert_eq!(i.outcome, Outcome::No);
+        assert_eq!(i.side, Side::Buy);
+        assert_eq!(i.token_id, "no-token");
+        // The adjacent bracket's own market, not the winner's.
+        assert_eq!(i.condition_id, "0xc1");
+        assert!((i.limit_price - 0.98).abs() < 1e-9);
+
+        // The audit trail must distinguish the legs of one ladder.
+        assert_eq!(i.context["leg"], "adjacent_no");
+        assert_eq!(i.context["bracket"], "23°C");
+        assert_eq!(i.context["locked_winner"], "24°C");
+        assert_eq!(i.context["certain"], true);
+        assert_eq!(i.context["icao"], "ZSPD");
+        assert!(i.label.contains("NO 23°C"), "label: {}", i.label);
     }
 
     #[test]
