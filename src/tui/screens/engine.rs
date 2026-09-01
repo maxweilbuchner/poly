@@ -419,6 +419,10 @@ fn kind_display(kind: &EngineAuditKind) -> (&'static str, ratatui::style::Color)
         EngineAuditKind::Fill => ("LIVE FILL", theme::GREEN),
         EngineAuditKind::NotFilled => ("not filled", theme::YELLOW),
         EngineAuditKind::Settled => ("settled", theme::CYAN),
+        EngineAuditKind::MakerPosted => ("maker post", theme::DIM),
+        EngineAuditKind::MakerRepriced => ("repriced", theme::DIM),
+        EngineAuditKind::MakerFilled => ("MAKER FILL", theme::GREEN),
+        EngineAuditKind::MakerExpired => ("expired", theme::YELLOW),
     }
 }
 

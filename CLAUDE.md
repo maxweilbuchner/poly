@@ -52,7 +52,8 @@ src/
 ├── execution.rs  Plumbing shared by the bot executors (fill confirmation, retry safety, CLOB minimums)
 ├── engine/       Strategy engine (`poly engine`): Strategy trait + registry (strategies/),
 │                 central RiskManager chokepoint (risk.rs), paper/live execution + settlement
-│                 (mod.rs), performance ledger + audit JSONL (ledger.rs). Paper-first: live
+│                 (mod.rs), passive maker posting/reprice/expiry rules (maker.rs),
+│                 performance ledger + audit JSONL (ledger.rs). Paper-first: live
 │                 requires --live plus interactive confirmation, never a config default.
 ├── tui/
 │   ├── mod.rs        Event loop entry point, tests

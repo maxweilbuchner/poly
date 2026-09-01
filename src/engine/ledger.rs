@@ -278,6 +278,15 @@ pub enum EngineAuditKind {
     NotFilled,
     /// An open trade settled against the market resolution.
     Settled,
+    /// Maker mode: an order was posted inside the spread and is now resting.
+    MakerPosted,
+    /// Maker mode: a resting order was cancelled and reposted at a new price.
+    MakerRepriced,
+    /// Maker mode: a resting order filled at its posted price (maker fee).
+    MakerFilled,
+    /// Maker mode: a resting order was abandoned without filling. No ledger
+    /// row is written, so the strategy may try the token again.
+    MakerExpired,
 }
 
 /// How much of the audit file's tail [`load_audit_tail`] is willing to read.
