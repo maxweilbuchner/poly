@@ -86,7 +86,9 @@ TIMEZONES = {
     "ZBAA": "Asia/Shanghai",
     "ZGGG": "Asia/Shanghai",
     "ZGSZ": "Asia/Shanghai",
+    "ZHCC": "Asia/Shanghai",
     "ZHHH": "Asia/Shanghai",
+    "ZSJN": "Asia/Shanghai",
     "ZSPD": "Asia/Shanghai",
     "ZSQD": "Asia/Shanghai",
     "ZUCK": "Asia/Shanghai",
@@ -96,6 +98,10 @@ TIMEZONES = {
 URL_RE = re.compile(
     r"wunderground\.com/history/daily/([a-z]{2})/[A-Za-z0-9%-]+(?:/[A-Za-z0-9%-]+)?/([A-Z0-9]{3,4})"
 )
+# Post-Aug-2026 description format: NOAA timeseries page, site code = ICAO
+# (usually lowercased). Keep in sync with country_icao_from_noaa_url() in
+# src/weather/location.rs.
+NOAA_URL_RE = re.compile(r"weather\.gov/wrh/timeseries\?site=([A-Za-z0-9]{3,4})\b")
 QUESTION_RE = re.compile(r"(?i)temperature in ([^?]+?) be")
 
 UA = {"user-agent": "poly-cli gen_airports/1.0"}
@@ -123,11 +129,17 @@ def collect_icaos() -> dict[str, str]:
             if "temperature" not in q.lower():
                 continue
             market_count += 1
-            url_match = URL_RE.search(desc)
             q_match = QUESTION_RE.search(q)
-            if not url_match or not q_match:
+            if not q_match:
                 continue
-            icao = url_match.group(2)
+            url_match = URL_RE.search(desc)
+            noaa_match = NOAA_URL_RE.search(desc)
+            if url_match:
+                icao = url_match.group(2)
+            elif noaa_match:
+                icao = noaa_match.group(1).upper()
+            else:
+                continue
             city = q_match.group(1).strip()
             icaos.setdefault(icao, city)
     print(
@@ -235,8 +247,33 @@ def emit(rows: list[tuple[str, str, float, float, int, str]]) -> str:
     return "\n".join(lines)
 
 
+# Matches an entry whether rustfmt left it on one line or reflowed it.
+EXISTING_RE = re.compile(
+    r'"([A-Z0-9]{3,4})" => Some\(&Airport \{.*?display: "([^"]+)"', re.S
+)
+
+
+def seed_existing(icaos: dict[str, str]) -> None:
+    """Union the ICAOs already in airports.rs into the discovered set.
+
+    Live discovery only sees markets open *right now*, so cities out of season
+    (or whose description format the regexes no longer match) would silently
+    drop from the table on a re-run. Coordinates still come fresh from
+    OurAirports; only the ICAO → display pairing is carried over.
+    """
+    if not OUTPUT.exists():
+        return
+    kept = 0
+    for icao, display in EXISTING_RE.findall(OUTPUT.read_text()):
+        if icao not in icaos:
+            kept += 1
+        icaos.setdefault(icao, display)
+    print(f"      + {kept} carried over from existing table", file=sys.stderr)
+
+
 def main() -> int:
     icaos = collect_icaos()
+    seed_existing(icaos)
     rows = lookup_coords(icaos)
     if not rows:
         print("error: no rows to emit", file=sys.stderr)

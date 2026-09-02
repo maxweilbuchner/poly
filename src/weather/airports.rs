@@ -250,7 +250,7 @@ pub fn lookup(icao: &str) -> Option<&'static Airport> {
             lat: 37.47,
             lon: 126.5,
             elev_m: 7,
-            display: "Seoul",
+            display: "Seoul (Incheon)",
             tz: "Asia/Seoul",
         }),
         "RPLL" => Some(&Airport {
@@ -337,11 +337,25 @@ pub fn lookup(icao: &str) -> Option<&'static Airport> {
             display: "Shenzhen",
             tz: "Asia/Shanghai",
         }),
+        "ZHCC" => Some(&Airport {
+            lat: 34.53,
+            lon: 113.8,
+            elev_m: 151,
+            display: "Zhengzhou",
+            tz: "Asia/Shanghai",
+        }),
         "ZHHH" => Some(&Airport {
             lat: 30.77,
             lon: 114.2,
             elev_m: 34,
             display: "Wuhan",
+            tz: "Asia/Shanghai",
+        }),
+        "ZSJN" => Some(&Airport {
+            lat: 36.86,
+            lon: 117.2,
+            elev_m: 23,
+            display: "Jinan",
             tz: "Asia/Shanghai",
         }),
         "ZSPD" => Some(&Airport {
