@@ -75,6 +75,9 @@ pub struct EngineConfig {
     #[serde(default = "default_settle_secs")]
     pub settle_secs: u64,
     /// Taker fee rate assumed when the live per-token rate is unavailable.
+    /// 500 bps matches the published weather-category taker rate (0.05, per
+    /// docs.polymarket.com/trading/fees as of 2026-09); the fee itself follows
+    /// the bell curve `rate × p × (1−p)`, so this is cents at 0.97+ entries.
     #[serde(default = "default_fee_rate_bps")]
     pub assumed_fee_rate_bps: u64,
     /// How approved intents are executed. Defaults to `taker`, so an existing
@@ -139,7 +142,7 @@ fn default_settle_secs() -> u64 {
     600
 }
 fn default_fee_rate_bps() -> u64 {
-    1000
+    500
 }
 fn default_maker_timeout_secs() -> u64 {
     900
@@ -1332,7 +1335,7 @@ floor_price = 0.98
         let cfg = EngineConfig::load_or_default(std::path::Path::new("/nonexistent/engine.toml"))
             .unwrap();
         assert_eq!(cfg.tick_secs, 30);
-        assert_eq!(cfg.assumed_fee_rate_bps, 1000);
+        assert_eq!(cfg.assumed_fee_rate_bps, 500);
     }
 
     #[test]

@@ -1,8 +1,13 @@
 //! Passive (maker) execution — resting inside the spread instead of crossing it.
 //!
-//! At 0.97+ entries the taker fee is most of the gross edge, so the engine can
-//! post a limit order inside the spread and wait for the market to come to it.
-//! This module owns the *decision* half of that: where to post, and what a
+//! The win is mostly *price improvement*, not fee avoidance: fees follow the
+//! bell curve `rate × p × (1−p)` (docs.polymarket.com/trading/fees, 2026-09),
+//! so at a 0.97 entry the weather taker fee (rate 0.05) is ≈$0.0015/share —
+//! small next to the $0.01/share a one-tick-better fill earns on the same
+//! trade. On top of that, makers are never charged fees at all, and the Maker
+//! Rebates Program redistributes a share of collected taker fees to them. So
+//! the engine posts a limit order inside the spread and waits for the market
+//! to come to it. This module owns the *decision* half of that: where to post, and what a
 //! resting order should do on each engine tick. Placement, cancellation and the
 //! ledger stay in [`crate::engine`].
 //!
@@ -20,7 +25,13 @@
 //!
 //! Posting never crosses: the post price is capped one tick inside the opposite
 //! side of the book, so a one-tick spread degrades to joining the bid rather
-//! than silently paying the taker fee the mode exists to avoid.
+//! than silently taking and giving back both the price improvement and the
+//! maker treatment this mode exists to capture.
+//!
+//! Known limitation: [`infer_tick`] recognises the 0.01 and 0.001 grids only.
+//! Markets decimalized to 0.0025 (some World Cup markets, per the 2026-07-02
+//! changelog) would be inferred as 0.001 and could post off-grid; weather
+//! markets are unaffected.
 
 use chrono::{DateTime, Utc};
 

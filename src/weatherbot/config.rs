@@ -46,7 +46,8 @@ pub struct EntryExecutionConfig {
     #[serde(default = "default_min_net_edge")]
     pub min_net_edge: f64,
     /// Taker fee rate assumed when the live per-token rate can't be fetched.
-    /// 1000 bps × p × (1−p) matches the CLOB V2 schedule observed 2026-07.
+    /// 500 bps × p × (1−p) matches the published weather-category taker rate
+    /// (0.05, docs.polymarket.com/trading/fees as of 2026-09).
     #[serde(default = "default_assumed_fee_rate_bps")]
     pub assumed_fee_rate_bps: u64,
     /// Kill switch: refuse real orders when the mean fee-adjusted PnL of the
@@ -125,7 +126,7 @@ fn default_min_net_edge() -> f64 {
     0.005
 }
 fn default_assumed_fee_rate_bps() -> u64 {
-    1000
+    500
 }
 fn default_kill_switch_trailing_n() -> usize {
     40
@@ -242,7 +243,7 @@ mod tests {
         // Flip-curve entry window: T−7h .. T−4h.
         assert!((cfg.execution.min_hours_to_resolution - 4.0).abs() < 1e-9);
         assert!((cfg.execution.max_hours_to_resolution - 7.0).abs() < 1e-9);
-        assert_eq!(cfg.execution.assumed_fee_rate_bps, 1000);
+        assert_eq!(cfg.execution.assumed_fee_rate_bps, 500);
         assert_eq!(cfg.execution.kill_switch_trailing_n, 40);
         cfg.validate().unwrap();
     }
