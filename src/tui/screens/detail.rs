@@ -137,8 +137,10 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
                 if let Some(loc) = crate::weather::weather_location(m) {
                     if !loc.icao.is_empty() {
                         stats.push(Span::styled(loc.icao.clone(), text));
-                        stats.push(Span::styled(" · ", very_dim));
-                        stats.push(Span::styled(loc.country.clone(), text));
+                        if !loc.country.is_empty() {
+                            stats.push(Span::styled(" · ", very_dim));
+                            stats.push(Span::styled(loc.country.clone(), text));
+                        }
                         if let Some(t) = crate::weather::lookup_airport(&loc.icao)
                             .and_then(crate::weather::local_time_now)
                         {

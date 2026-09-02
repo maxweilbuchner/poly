@@ -191,7 +191,11 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
                         .and_then(crate::weather::local_time_now)
                         .map(|t| format!(" · {}", t))
                         .unwrap_or_default();
-                    format!("{}·{}{}", loc.icao, loc.country, local)
+                    if loc.country.is_empty() {
+                        format!("{}{}", loc.icao, local)
+                    } else {
+                        format!("{}·{}{}", loc.icao, loc.country, local)
+                    }
                 })
                 .unwrap_or_default();
             let lead = lead_cell(m);
