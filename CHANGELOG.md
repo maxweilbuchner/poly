@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-09-02
+
 ### Added
 - **Entry-window timeline strip** — the WeatherBot tab now shows, above the table, each watched ladder's next actionable transition sorted soonest-first (`Guangzhou highest closes 0h48m · Tokyo highest opens 2h00m`), counting down to the live entry window the executor gates on (`min_hours_to_resolution`…`max_hours_to_resolution`, default T−7h…T−4h). Ladders past their window or without a parseable end date drop out, and when nothing is upcoming the strip says so instead of rendering blank.
 - **Alerting on live-eligible signals and kill-switch trips** — when a signal clears every live gate (a real order is about to be placed) or the trailing-EV kill switch goes armed → tripped, the bot rings the terminal bell and raises a status-bar flash, and POSTs `{"event": "live_signal"|"kill_switch_tripped", "market": ..., "detail": ...}` to `POLY_ALERT_WEBHOOK` when that is set. Alerts fire on the *transition* into the state, not on every poll, so a bracket that re-triggers each cycle rings once. The webhook is fire-and-forget with a 5s timeout — a failed or missing endpoint is a debug note and never touches trading or the UI.
@@ -297,7 +299,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...HEAD
+[0.8.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...v0.8.0
 [0.7.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...v0.7.0
 [0.6.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...v0.6.0
 [0.5.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.5...v0.5.0
