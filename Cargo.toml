@@ -3,10 +3,12 @@ name = "poly-cli"
 version = "0.8.0"
 edition = "2021"
 # MSRV, plus the MSRV-aware resolver (not the default on edition 2021).
-# Together they keep a plain `cargo install --path .` working on this
-# toolchain: fresh, lockfile-ignoring resolution otherwise picks dependency
-# versions (e.g. alloy ≥2.4.1, which wants rustc 1.94) that refuse to build.
-rust-version = "1.93"
+# Together they keep a plain `cargo install --path .` working: fresh,
+# lockfile-ignoring resolution otherwise picks dependency versions (e.g.
+# alloy ≥2.4.1, which wants rustc 1.94) that refuse to build. Keep in sync
+# with the rust:1.91 image pin in .gitlab-ci.yml — declaring newer than the
+# CI toolchain fails every CI job outright.
+rust-version = "1.91"
 resolver = "3"
 description = "Universal Polymarket CLI trading tool"
 license = "MIT"
