@@ -39,7 +39,9 @@ pub fn weather_location(market: &Market) -> Option<WeatherLocation> {
 }
 
 fn country_icao_from_desc(desc: &str) -> Option<(String, String)> {
-    country_icao_from_url(desc).or_else(|| country_icao_from_prose(desc))
+    country_icao_from_url(desc)
+        .or_else(|| country_icao_from_noaa_url(desc))
+        .or_else(|| country_icao_from_prose(desc))
 }
 
 fn country_icao_from_url(desc: &str) -> Option<(String, String)> {
@@ -69,6 +71,68 @@ fn country_icao_from_url(desc: &str) -> Option<(String, String)> {
         return None;
     }
     Some((country.to_string(), icao.to_string()))
+}
+
+/// Since ~Aug 2026 descriptions cite the NOAA timeseries page instead of
+/// Wunderground: `https://www.weather.gov/wrh/timeseries?site=kbkf`. The site
+/// parameter is the ICAO station code, usually lowercased. NOAA URLs carry no
+/// country segment, so it's derived from the ICAO prefix.
+fn country_icao_from_noaa_url(desc: &str) -> Option<(String, String)> {
+    const NEEDLE: &str = "weather.gov/wrh/timeseries?site=";
+    let start = desc.find(NEEDLE)? + NEEDLE.len();
+    let tail = &desc[start..];
+    let end = tail
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(tail.len());
+    let icao = tail[..end].to_ascii_uppercase();
+    if !(3..=4).contains(&icao.len()) {
+        return None;
+    }
+    Some((country_from_icao(&icao).to_string(), icao))
+}
+
+/// ISO country code from the standardized ICAO prefix. Covers the prefixes of
+/// every station in `airports.rs`; unknown prefixes render as an empty country,
+/// which the display sites tolerate.
+fn country_from_icao(icao: &str) -> &'static str {
+    let two = icao.get(..2).unwrap_or("");
+    match two {
+        "DN" => "ng",
+        "ED" => "de",
+        "EF" => "fi",
+        "EG" => "gb",
+        "EH" => "nl",
+        "EP" => "pl",
+        "FA" => "za",
+        "LE" => "es",
+        "LF" => "fr",
+        "LI" => "it",
+        "LL" => "il",
+        "LT" => "tr",
+        "MM" => "mx",
+        "MP" => "pa",
+        "NZ" => "nz",
+        "OE" => "sa",
+        "OP" => "pk",
+        "RC" => "tw",
+        "RJ" => "jp",
+        "RK" => "kr",
+        "RP" => "ph",
+        "SA" => "ar",
+        "SB" => "br",
+        "VH" => "hk",
+        "VI" | "VA" | "VE" | "VO" => "in",
+        "WI" => "id",
+        "WM" => "my",
+        "WS" => "sg",
+        _ => match icao.get(..1).unwrap_or("") {
+            "K" => "us",
+            "C" => "ca",
+            "U" => "ru",
+            "Z" => "cn",
+            _ => "",
+        },
+    }
 }
 
 /// Some weather markets resolve via NOAA / Hong Kong Observatory rather than
@@ -325,6 +389,55 @@ mod tests {
                 icao: "KMIA".into(),
             })
         );
+    }
+
+    #[test]
+    fn extracts_sao_paulo_via_noaa_timeseries_url() {
+        // Post-Aug-2026 description format: NOAA timeseries URL, no Wunderground.
+        let m = mk(
+            "Will the lowest temperature in Sao Paulo be 14°C on September 2?",
+            Some(
+                "...the lowest reading under the \"Temp\" column for all times on this day, \
+                 available here: https://www.weather.gov/wrh/timeseries?site=sbgr\n\nIf NOAA \
+                 data for the observation date is unavailable, the Weather Underground Daily \
+                 Observations table will be used as the resolution source.",
+            ),
+        );
+        assert_eq!(
+            weather_location(&m),
+            Some(WeatherLocation {
+                display: "Sao Paulo".into(),
+                country: "br".into(),
+                icao: "SBGR".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn extracts_denver_buckley_via_noaa_timeseries_url() {
+        let m = mk(
+            "Will the lowest temperature in Denver be between 68-69°F on September 3?",
+            Some("...available here: https://www.weather.gov/wrh/timeseries?site=kbkf\n\nMore."),
+        );
+        assert_eq!(
+            weather_location(&m),
+            Some(WeatherLocation {
+                display: "Denver".into(),
+                country: "us".into(),
+                icao: "KBKF".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn weather_end_date_override_works_with_noaa_url() {
+        // São Paulo is UTC-3: local end-of-day Sep 2 = Sep 3 00:00 -03 = 03:00Z.
+        let got = weather_end_date_override(
+            "Will the lowest temperature in Sao Paulo be 14°C on September 2?",
+            "lowest-temperature-in-sao-paulo-on-september-2-2026-14c",
+            Some("available here: https://www.weather.gov/wrh/timeseries?site=sbgr"),
+        );
+        assert_eq!(got.as_deref(), Some("2026-09-03T03:00:00Z"));
     }
 
     #[test]

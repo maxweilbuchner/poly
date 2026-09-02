@@ -316,6 +316,7 @@ fn render_ladder(f: &mut Frame, area: Rect, row: &WatchedEntryMarket) {
 // drop as the window narrows so the high-value columns never get squeezed out.
 
 const DOT_W: usize = 2; // "● "
+const LOCAL_W: usize = 9; // "12:59 AM "
 const HL_W: usize = 3; // "H  "
 const LOCK_W: usize = 8; // "locked  "
 const BRACKET_W: usize = 9; // "≥29°C    "
@@ -341,8 +342,11 @@ impl Columns {
     /// Decide which optional columns fit and how wide City may grow.
     fn for_width(width: u16) -> Self {
         let total = width as usize;
-        // Always-present columns (plus 2-col left margin).
-        let core = 2 + DOT_W + HL_W + LOCK_W + BRACKET_W + PRICE_W + EDGE_W + STATE_W + CITY_MIN;
+        // Always-present columns (plus 2-col left margin). Local is always on:
+        // weather markets resolve on the station's local calendar day, so the
+        // airport clock is the operative time, not the UTC close.
+        let core =
+            2 + DOT_W + LOCAL_W + HL_W + LOCK_W + BRACKET_W + PRICE_W + EDGE_W + STATE_W + CITY_MIN;
 
         // Add optional columns highest-priority-first while they fit.
         let mut used = core;
@@ -508,6 +512,7 @@ fn render_column_titles(f: &mut Frame, area: Rect, cols: &Columns) {
         Span::raw("  "),
         title("", DOT_W),
         title("City", cols.city_w),
+        title("Local", LOCAL_W),
         title("H/L", HL_W),
         title("Lock", LOCK_W),
         title("Bracket", BRACKET_W),
@@ -620,6 +625,17 @@ fn row_line(
         Style::default().fg(city_color),
     );
 
+    let local = Span::styled(
+        format!(
+            "{:<w$}",
+            crate::weather::lookup_airport(&m.icao)
+                .and_then(crate::weather::local_time_now)
+                .unwrap_or_else(|| "—".to_string()),
+            w = LOCAL_W
+        ),
+        Style::default().fg(theme::TEXT),
+    );
+
     let hl = Span::styled(
         format!("{:<w$}", m.metric.short(), w = HL_W),
         Style::default().fg(theme::BLUE),
@@ -682,6 +698,7 @@ fn row_line(
         Span::raw("  "),
         dot,
         city,
+        local,
         hl,
         lock,
         bracket,
