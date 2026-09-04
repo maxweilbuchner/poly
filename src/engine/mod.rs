@@ -65,6 +65,12 @@ pub enum ExecutionStyle {
     Taker,
     /// Rest inside the spread and wait to be lifted, paying the maker fee.
     Maker,
+    /// Choose per intent from the live book ([`maker::choose_style`]): rest
+    /// when posting inside the spread is possible (or crossing is not), cross
+    /// when the spread is one tick and the far side is within the limit — the
+    /// price improvement without maker mode's risk of missing fills a taker
+    /// would have taken.
+    Auto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,7 +166,7 @@ impl EngineConfig {
 
     /// Reject a config that cannot be executed as written, naming the field.
     pub fn validate(&self) -> Result<(), String> {
-        if self.execution == ExecutionStyle::Maker {
+        if self.execution != ExecutionStyle::Taker {
             if self.maker_timeout_secs == 0 {
                 return Err("maker_timeout_secs must be positive".into());
             }
@@ -234,6 +240,10 @@ pub async fn run<S: Strategy>(
                 "maker (repost {}s, timeout {}s, fee {}bps assumed)",
                 cfg.maker_reprice_secs, cfg.maker_timeout_secs, cfg.assumed_maker_fee_rate_bps
             ),
+            ExecutionStyle::Auto => format!(
+                "auto (rest inside 2-tick+ spreads, cross 1-tick; repost {}s, timeout {}s)",
+                cfg.maker_reprice_secs, cfg.maker_timeout_secs
+            ),
         },
         cfg.tick_secs,
         cfg.risk.per_order_usd,
@@ -285,7 +295,7 @@ pub async fn run<S: Strategy>(
 
         // Resolve resting orders before evaluating: a fill this tick must be
         // visible to the risk manager and the per-token dedupe below.
-        if cfg.execution == ExecutionStyle::Maker && !pending.is_empty() {
+        if !pending.is_empty() {
             poll_pending_makers(
                 &client,
                 &audit,
@@ -538,7 +548,30 @@ async fn handle_intent(
         return;
     }
 
-    if cfg.execution == ExecutionStyle::Maker {
+    let style = match cfg.execution {
+        ExecutionStyle::Auto => match client.get_order_book(&intent.token_id).await {
+            Ok(book) => {
+                let top = BookTop::from_book(&book);
+                let chosen = maker::choose_style(intent.side, intent.limit_price, &top);
+                tracing::info!(
+                    token = %intent.token_id_short(),
+                    bid = ?top.best_bid,
+                    ask = ?top.best_ask,
+                    "auto execution chose {:?}",
+                    chosen
+                );
+                chosen
+            }
+            // No book, no basis to rest on — attempt the cross, which
+            // re-validates against the live book at submit time.
+            Err(e) => {
+                tracing::warn!(token = %intent.token_id_short(), "auto style book fetch failed: {} — crossing", e);
+                ExecutionStyle::Taker
+            }
+        },
+        s => s,
+    };
+    if style == ExecutionStyle::Maker {
         post_maker_order(client, audit, cfg, pending, name, intent, live).await;
         return;
     }
@@ -1350,6 +1383,17 @@ floor_price = 0.98
 
         let cfg: EngineConfig = toml::from_str("execution = \"maker\"\n").unwrap();
         assert_eq!(cfg.execution, ExecutionStyle::Maker);
+    }
+
+    #[test]
+    fn auto_execution_parses_and_shares_the_maker_validation() {
+        let cfg: EngineConfig = toml::from_str("execution = \"auto\"\n").unwrap();
+        assert_eq!(cfg.execution, ExecutionStyle::Auto);
+        assert!(cfg.validate().is_ok());
+        // Auto rests orders too, so the maker timing rules apply to it.
+        let cfg: EngineConfig =
+            toml::from_str("execution = \"auto\"\nmaker_timeout_secs = 0\n").unwrap();
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

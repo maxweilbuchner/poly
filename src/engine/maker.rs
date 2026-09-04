@@ -129,6 +129,42 @@ pub fn post_price(side: Side, limit_price: f64, top: &BookTop) -> Option<f64> {
     (0.01 - EPS..=0.99 + EPS).contains(&p).then_some(p)
 }
 
+/// Per-intent maker/taker choice for `execution = "auto"`.
+///
+/// Maker when posting *inside* the spread is possible — the post becomes the
+/// new best bid (ask for sells), front of the queue, earning at least one tick
+/// over crossing — or when crossing is not even available within the limit, so
+/// resting is the only route to a fill. Taker when the spread is one tick and
+/// the far side is within the limit: joining a one-tick book means waiting at
+/// the back of the existing queue to save a single tick, and the fill that
+/// does arrive there is adversely selected (the market coming down through the
+/// bid), so paying the tick to fill *now* is the better trade.
+///
+/// There is no explicit taker fallback on expiry: strategies re-emit an
+/// unfilled intent on a later tick, and the choice re-runs against the book as
+/// it stands then — if the spread has collapsed, that re-proposal crosses.
+pub fn choose_style(side: Side, limit_price: f64, top: &BookTop) -> crate::engine::ExecutionStyle {
+    use crate::engine::ExecutionStyle;
+    let Some(posted) = post_price(side, limit_price, top) else {
+        // Nowhere legal to rest — attempt the cross (the taker path
+        // re-validates against the live book anyway).
+        return ExecutionStyle::Taker;
+    };
+    let can_cross = match side {
+        Side::Buy => top.best_ask.is_some_and(|a| a <= limit_price + EPS),
+        Side::Sell => top.best_bid.is_some_and(|b| b >= limit_price - EPS),
+    };
+    let improves = match side {
+        Side::Buy => top.best_bid.is_none_or(|b| posted > b + EPS),
+        Side::Sell => top.best_ask.is_none_or(|a| posted < a - EPS),
+    };
+    if can_cross && !improves {
+        ExecutionStyle::Taker
+    } else {
+        ExecutionStyle::Maker
+    }
+}
+
 /// A risk-approved intent resting on (or, in paper mode, modelled as resting
 /// on) the book. Never persisted: an attempt that never fills leaves only audit
 /// records, so the ledger — and therefore every metric and the risk manager's
@@ -295,6 +331,41 @@ mod tests {
         };
         // …but one tick inside a 0.01 ask is not.
         assert_eq!(post_price(Side::Buy, 0.5, &top), None);
+    }
+
+    #[test]
+    fn auto_rests_inside_wide_spreads_and_crosses_one_tick_books() {
+        use crate::engine::ExecutionStyle;
+        // Two-tick spread: posting 0.96 beats the 0.95 bid — rest.
+        let top = BookTop::from_book(&book(&[(0.95, 10.0)], &[(0.97, 10.0)]));
+        assert_eq!(choose_style(Side::Buy, 0.98, &top), ExecutionStyle::Maker);
+        // One-tick spread with the ask within the limit: joining the bid queue
+        // to save one tick is the adversely-selected trade — cross.
+        let top = BookTop::from_book(&book(&[(0.97, 10.0)], &[(0.98, 10.0)]));
+        assert_eq!(choose_style(Side::Buy, 0.98, &top), ExecutionStyle::Taker);
+        // One-tick spread but the ask is above the limit: crossing is not
+        // available, so resting is the only route to a fill.
+        let top = BookTop::from_book(&book(&[(0.97, 10.0)], &[(0.99, 10.0)]));
+        assert_eq!(choose_style(Side::Buy, 0.98, &top), ExecutionStyle::Maker);
+        // Empty bid side: any post is an improvement — rest.
+        let top = BookTop {
+            best_bid: None,
+            best_ask: Some(0.98),
+            tick: DEFAULT_TICK,
+        };
+        assert_eq!(choose_style(Side::Buy, 0.98, &top), ExecutionStyle::Maker);
+        // Nowhere legal to rest (ask at the floor): attempt the cross.
+        let top = BookTop {
+            best_bid: None,
+            best_ask: Some(0.01),
+            tick: DEFAULT_TICK,
+        };
+        assert_eq!(choose_style(Side::Buy, 0.5, &top), ExecutionStyle::Taker);
+        // Sell side mirrors: two-tick spread rests, one-tick crosses.
+        let top = BookTop::from_book(&book(&[(0.95, 10.0)], &[(0.97, 10.0)]));
+        assert_eq!(choose_style(Side::Sell, 0.95, &top), ExecutionStyle::Maker);
+        let top = BookTop::from_book(&book(&[(0.96, 10.0)], &[(0.97, 10.0)]));
+        assert_eq!(choose_style(Side::Sell, 0.96, &top), ExecutionStyle::Taker);
     }
 
     #[test]
