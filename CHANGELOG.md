@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-09-04
+
 ### Added
 - **Engine `execution = "auto"`** — chooses maker or taker per intent from the live book instead of committing to one mode in config: rest one tick inside the spread when the spread is 2+ ticks (front of the queue, ≥1 tick of price improvement plus maker treatment) or when the far side sits beyond the limit (resting is the only route to a fill); cross immediately when the spread is 1 tick and the far side is within the limit, where joining the queue saves one adversely-selected tick at the cost of possibly missing the fill. An expired resting attempt needs no special fallback: the strategy re-emits the intent and the choice re-runs against the book as it stands then. Maker timing settings (`maker_timeout_secs`, `maker_reprice_secs`) apply and are validated; `taker` remains the default.
 - **`poly engine report` — edge attribution** — slices the engine ledger *and* the WeatherBot paper ledger by city, entry-price band, and source, reporting each slice's realized win rate against the win rate its entry prices implied. The spread between the two — not green PnL, which 0.98 favorites produce even at fair prices — is what says a slice was mispriced, and it is the evidence the `cities` allowlist should be pointed at. First run over the 390 resolved historical trades already separates strong positive-edge stations (Seoul +5.3%, Hong Kong +7.0%, Moscow, Tokyo) from systematically negative ones (Miami −13.2%, Wuhan −6.4%, Wellington, Helsinki, Amsterdam).
@@ -305,7 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...HEAD
+[0.9.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...v0.9.0
 [0.8.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...v0.8.0
 [0.7.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...v0.7.0
 [0.6.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...v0.6.0
