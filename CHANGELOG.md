@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`lock-harvest` physical-lock shadow gate** — pre-window shadow entries are now admitted by *physics* instead of the clock: the observed extreme must already beat every remaining forecast hour (Open-Meteo best_match hourly, compared in whole-degree METAR terms), however early the local hour is. This un-blocks the shadow window, which was structurally dead: for a market closing at local midnight, "T > 7h to resolution" and "before 17:00 local" are the same condition, so the clock gates refused nearly every hour the shadow window covered. Comes with a paper-only `shadow_floor_price` (default off) so shadow entries can record the pre-convergence 0.70–0.95 asks the earlier-entry thesis is actually about — the live floor, band, window and gates are untouched, and every shadow intent's audit context now records `physical_lock`, `forecast_remaining_c` and `local_hour` so flip rates can be scored per gate.
+
 ## [0.8.0] - 2026-09-02
 
 ### Added

@@ -265,6 +265,87 @@ pub async fn fetch_forecast(
     })
 }
 
+/// Deterministic hourly temperature forecast for one airport-local day.
+/// Times are airport-local `YYYY-MM-DDTHH:MM` strings (`timezone=auto`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HourlyForecast {
+    pub times: Vec<String>,
+    pub temps_c: Vec<Option<f64>>,
+}
+
+#[derive(Deserialize)]
+struct HourlyResponse {
+    hourly: HourlyBlock,
+}
+
+#[derive(Deserialize)]
+struct HourlyBlock {
+    time: Vec<String>,
+    temperature_2m: Vec<Option<f64>>,
+}
+
+/// Fetch the best_match hourly temperature series for `date` at `airport`.
+/// One row per local hour — the input for [`remaining_extremes`].
+pub async fn fetch_hourly_forecast(
+    client: &reqwest::Client,
+    airport: &Airport,
+    date: NaiveDate,
+) -> Result<HourlyForecast, crate::error::AppError> {
+    let date_str = date.format("%Y-%m-%d").to_string();
+    let url = format!(
+        "{}?latitude={:.4}&longitude={:.4}&elevation={}&timezone=auto\
+         &models=best_match&hourly=temperature_2m\
+         &start_date={}&end_date={}",
+        FORECAST_URL, airport.lat, airport.lon, airport.elev_m, date_str, date_str
+    );
+    let res: HourlyResponse = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| crate::error::AppError::Network(e.to_string()))?
+        .error_for_status()
+        .map_err(|e| crate::error::AppError::Network(e.to_string()))?
+        .json()
+        .await
+        .map_err(|e| crate::error::AppError::Network(e.to_string()))?;
+    Ok(HourlyForecast {
+        times: res.hourly.time,
+        temps_c: res.hourly.temperature_2m,
+    })
+}
+
+/// Forecast (max, min) in °C over the hours of `date` at or after `from_hour`
+/// local. `(None, None)` when no such hours carry values — the caller must
+/// treat that as "no forecast", never as "nothing left to come".
+///
+/// This is the physical-lock question: with the day's extreme observed so far,
+/// does the model expect any *future* hour to beat it?
+pub fn remaining_extremes(
+    hf: &HourlyForecast,
+    date: NaiveDate,
+    from_hour: u32,
+) -> (Option<f64>, Option<f64>) {
+    let prefix = date.format("%Y-%m-%dT").to_string();
+    let mut max: Option<f64> = None;
+    let mut min: Option<f64> = None;
+    for (t, v) in hf.times.iter().zip(hf.temps_c.iter().copied()) {
+        let Some(hh) = t.strip_prefix(&prefix).and_then(|rest| rest.get(..2)) else {
+            continue;
+        };
+        let Ok(hour) = hh.parse::<u32>() else {
+            continue;
+        };
+        if hour < from_hour {
+            continue;
+        }
+        if let Some(v) = v.filter(|v| v.is_finite()) {
+            max = Some(max.map_or(v, |m: f64| m.max(v)));
+            min = Some(min.map_or(v, |m: f64| m.min(v)));
+        }
+    }
+    (max, min)
+}
+
 /// For each ensemble member, find the indices in `time` that fall on
 /// `target_date` (in the response's local timezone — `timezone=auto` returns
 /// `YYYY-MM-DDTHH:MM` strings) and reduce that member's hourly values to
@@ -387,6 +468,40 @@ pub fn lead_days_in_window(resolution_date: NaiveDate, today: NaiveDate) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remaining_extremes_scans_only_future_hours_of_the_date() {
+        let hf = HourlyForecast {
+            times: vec![
+                "2026-09-04T13:00".into(),
+                "2026-09-04T14:00".into(),
+                "2026-09-04T15:00".into(),
+                "2026-09-04T23:00".into(),
+                "2026-09-05T00:00".into(), // next day — never counted
+            ],
+            temps_c: vec![Some(30.0), Some(31.2), Some(29.5), Some(24.0), Some(35.0)],
+        };
+        let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
+        // From 15:00: the 14:00 peak is already past.
+        let (max, min) = remaining_extremes(&hf, date, 15);
+        assert_eq!(max, Some(29.5));
+        assert_eq!(min, Some(24.0));
+        // From 14:00: the peak still lies ahead.
+        let (max, _) = remaining_extremes(&hf, date, 14);
+        assert_eq!(max, Some(31.2));
+        // Past every forecast hour: no data, not "zero".
+        assert_eq!(remaining_extremes(&hf, date, 24), (None, None));
+    }
+
+    #[test]
+    fn remaining_extremes_skips_missing_values() {
+        let hf = HourlyForecast {
+            times: vec!["2026-09-04T20:00".into(), "2026-09-04T21:00".into()],
+            temps_c: vec![None, Some(18.0)],
+        };
+        let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
+        assert_eq!(remaining_extremes(&hf, date, 20), (Some(18.0), Some(18.0)));
+    }
 
     #[test]
     fn percentile_basic() {

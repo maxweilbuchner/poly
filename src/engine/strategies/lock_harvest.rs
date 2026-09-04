@@ -126,6 +126,16 @@ pub struct LockHarvestConfig {
     /// one would record nothing new.
     #[serde(default)]
     pub shadow_max_hours_to_resolution: Option<f64>,
+    /// **Paper-only** lower ask floor for shadow-window entries.
+    ///
+    /// The earlier-entry thesis lives in the 0.70–0.95 asks the benchmark
+    /// trader buys before convergence; with the live 0.97 floor a shadow entry
+    /// could only ever record already-converged prices and measure nothing.
+    /// `None` (default) keeps the live floor. Ignored entirely outside the
+    /// shadow window, so live behaviour cannot change. Must not exceed
+    /// `floor_price`.
+    #[serde(default)]
+    pub shadow_floor_price: Option<f64>,
 }
 
 impl LockHarvestConfig {
@@ -142,6 +152,19 @@ impl LockHarvestConfig {
                     "shadow_max_hours_to_resolution ({}) must exceed max_hours_to_resolution ({}) — a shadow window inside the live one records nothing new",
                     shadow, self.max_hours_to_resolution
                 ));
+            }
+        }
+        if let Some(floor) = self.shadow_floor_price {
+            if !(0.0..=1.0).contains(&floor) || floor > self.floor_price {
+                return Err(format!(
+                    "shadow_floor_price ({}) must be a price at or below floor_price ({})",
+                    floor, self.floor_price
+                ));
+            }
+            if self.shadow_max_hours_to_resolution.is_none() {
+                return Err(
+                    "shadow_floor_price without shadow_max_hours_to_resolution has no window to apply to".into(),
+                );
             }
         }
         Ok(())
@@ -166,6 +189,7 @@ impl Default for LockHarvestConfig {
             adjacent_no: false,
             adjacent_no_max_legs: default_adjacent_no_max_legs(),
             shadow_max_hours_to_resolution: None,
+            shadow_floor_price: None,
         }
     }
 }
@@ -262,7 +286,13 @@ pub fn entry_size_for(
     cfg: &LockHarvestConfig,
 ) -> Option<(f64, Window)> {
     let window = classify_window(hours_to_resolution?, live, cfg)?;
-    if !(cfg.floor_price..=cfg.ceiling_price).contains(&ask) {
+    // The shadow window may carry its own (paper-only) floor; the live window's
+    // band is the June-study separator and never moves.
+    let floor = match window {
+        Window::Live => cfg.floor_price,
+        Window::Shadow => cfg.shadow_floor_price.unwrap_or(cfg.floor_price),
+    };
+    if !(floor..=cfg.ceiling_price).contains(&ask) {
         return None;
     }
     let age = metar_age_secs?;
@@ -281,6 +311,33 @@ pub fn entry_size(
     cfg: &LockHarvestConfig,
 ) -> Option<f64> {
     entry_size_for(ask, hours_to_resolution, metar_age_secs, true, cfg).map(|(size, _)| size)
+}
+
+// ── Physical lock (forecast-informed shadow gate) ────────────────────────────
+
+/// Does the model say the day's extreme is already in?
+///
+/// The live clock heuristic ("past 17:00 local the high is in") and the T−7h
+/// window edge are the *same* constraint for markets that close at local
+/// midnight, which is why the shadow window on its own collects almost
+/// nothing: every earlier hour fails the clock gate. This is the physical
+/// replacement — for a *Highest* ladder the extreme is in once no **future**
+/// forecast hour beats the observed maximum, however early the clock says it
+/// is; a *Lowest* ladder mirrors it.
+///
+/// Comparison is in whole-degree METAR terms: NOAA resolves to integer
+/// degrees, so a remaining forecast that rounds to the observed value cannot
+/// flip a bracket. `None` forecast means "don't know", never "safe".
+pub fn physical_lock(
+    metric: TempMetric,
+    observed_extreme_c: i32,
+    forecast_remaining_c: Option<f64>,
+) -> bool {
+    match (metric, forecast_remaining_c) {
+        (TempMetric::Highest, Some(fc)) => fc < observed_extreme_c as f64 + 0.5,
+        (TempMetric::Lowest, Some(fc)) => fc > observed_extreme_c as f64 - 0.5,
+        (_, None) => false,
+    }
 }
 
 // ── Adjacent NO legs ─────────────────────────────────────────────────────────
@@ -430,7 +487,15 @@ pub struct LockHarvest {
     /// date, so this is the per-ladder-per-day budget behind
     /// `adjacent_no_max_legs`.
     no_legs: HashMap<String, HashSet<String>>,
+    /// Hourly forecasts for the physical-lock shadow gate, keyed
+    /// `"{icao}-{date}"` and refetched after [`FORECAST_TTL`]. Only populated
+    /// in paper mode with a shadow window configured.
+    forecasts: HashMap<String, (crate::forecast::HourlyForecast, chrono::DateTime<Utc>)>,
 }
+
+/// Open-Meteo's best_match refreshes roughly hourly; half that keeps the gate
+/// honest without hammering the API from a 10s-tick engine.
+const FORECAST_TTL_SECS: i64 = 30 * 60;
 
 #[derive(Debug, Default, Clone)]
 struct IcaoExtremes {
@@ -446,13 +511,27 @@ impl LockHarvest {
             discovered: Vec::new(),
             extremes: HashMap::new(),
             no_legs: HashMap::new(),
+            forecasts: HashMap::new(),
         }
     }
 
     /// Groups whose entry window could open this tick — resolution day, past
     /// the local extreme window, and inside (a slightly padded) T-window. Only
     /// these get METAR + book traffic.
-    fn eligible_groups(&self, now: chrono::DateTime<Utc>) -> Vec<&WeatherBotMarket> {
+    ///
+    /// In paper mode with a shadow window configured, the clock gate and the
+    /// T-window cap both stretch to the shadow bound: shadow entries exist
+    /// precisely in the pre-peak hours the live gates refuse, so filtering
+    /// them out here would leave the shadow ledger empty (for a market closing
+    /// at local midnight, `hours > max` and `local hour < peak end` are the
+    /// same statement). The forecast guard, not the clock, decides admission
+    /// there.
+    fn eligible_groups(&self, now: chrono::DateTime<Utc>, live: bool) -> Vec<&WeatherBotMarket> {
+        let shadow = if live {
+            None
+        } else {
+            self.cfg.shadow_max_hours_to_resolution
+        };
         self.discovered
             .iter()
             .filter(|wm| {
@@ -467,14 +546,16 @@ impl LockHarvest {
                     TempMetric::Highest => self.cfg.peak_heat_end_hour,
                     TempMetric::Lowest => self.cfg.dawn_end_hour,
                 };
-                if local.hour() < window_end {
+                if local.hour() < window_end && shadow.is_none() {
                     return false;
                 }
                 match wm.end_date {
                     Some(end) => {
                         let hours = (end - now).num_seconds() as f64 / 3600.0;
-                        hours >= self.cfg.min_hours_to_resolution - 0.5
-                            && hours <= self.cfg.max_hours_to_resolution + 1.0
+                        let cap = shadow
+                            .unwrap_or(0.0)
+                            .max(self.cfg.max_hours_to_resolution + 1.0);
+                        hours >= self.cfg.min_hours_to_resolution - 0.5 && hours <= cap
                     }
                     None => false,
                 }
@@ -526,10 +607,43 @@ impl Strategy for LockHarvest {
             }
         }
 
-        let eligible: Vec<WeatherBotMarket> =
-            self.eligible_groups(ctx.now).into_iter().cloned().collect();
+        let eligible: Vec<WeatherBotMarket> = self
+            .eligible_groups(ctx.now, ctx.live)
+            .into_iter()
+            .cloned()
+            .collect();
         if eligible.is_empty() {
             return Vec::new();
+        }
+
+        // ── Hourly forecasts for the physical-lock shadow gate ───────────
+        // Paper mode with a shadow window only; live never consults them.
+        let shadow_active = !ctx.live && self.cfg.shadow_max_hours_to_resolution.is_some();
+        if shadow_active {
+            for wm in &eligible {
+                let key = format!("{}-{}", wm.icao, wm.date);
+                let fresh = self
+                    .forecasts
+                    .get(&key)
+                    .is_some_and(|(_, at)| (ctx.now - *at).num_seconds() < FORECAST_TTL_SECS);
+                if fresh {
+                    continue;
+                }
+                let Some(airport) = crate::weather::lookup_airport(&wm.icao) else {
+                    continue;
+                };
+                match crate::forecast::fetch_hourly_forecast(&ctx.http, airport, wm.date).await {
+                    Ok(hf) => {
+                        self.forecasts.insert(key, (hf, ctx.now));
+                    }
+                    Err(e) => {
+                        tracing::warn!(icao = %wm.icao, "hourly forecast fetch failed: {}", e)
+                    }
+                }
+            }
+            // Bound the cache over a long-running engine.
+            self.forecasts
+                .retain(|_, (_, at)| (ctx.now - *at).num_seconds() < 2 * FORECAST_TTL_SECS);
         }
 
         // ── METAR per distinct airport among eligible groups ─────────────
@@ -579,8 +693,50 @@ impl Strategy for LockHarvest {
             let local_hour = ctx.now.with_timezone(&wm.tz).hour();
             let buckets: Vec<Bucket> = wm.brackets.iter().map(|b| b.bucket.clone()).collect();
 
+            let hours_early = wm
+                .end_date
+                .map(|end| (end - ctx.now).num_seconds() as f64 / 3600.0)
+                .is_some_and(|h| h > self.cfg.max_hours_to_resolution);
+
+            // Physical-lock guard: pre-window (shadow-only territory), the
+            // forecast — not the clock — decides whether the extreme is in.
+            // Compared in °C, the METAR's unit, regardless of ladder unit.
+            let forecast_remaining_c = if shadow_active && hours_early {
+                self.forecasts
+                    .get(&format!("{}-{}", wm.icao, wm.date))
+                    .and_then(|(hf, _)| {
+                        let (fmax, fmin) =
+                            crate::forecast::remaining_extremes(hf, wm.date, local_hour + 1);
+                        match wm.metric {
+                            TempMetric::Highest => fmax,
+                            TempMetric::Lowest => fmin,
+                        }
+                    })
+            } else {
+                None
+            };
+            let physically_locked =
+                observed_c.is_some_and(|obs| physical_lock(wm.metric, obs, forecast_remaining_c));
+
+            // Pre-window the clock gate is vacuous (it would refuse every
+            // shadow hour); the forecast guard replaces it. Entries that land
+            // here can only ever classify as Shadow — `classify_window` puts
+            // `hours > max` outside the live window — so live behaviour is
+            // untouched.
+            let effective_window_end = if physically_locked && hours_early {
+                0
+            } else {
+                window_end
+            };
+
             let lock = detect_lock(
-                wm.metric, observed, &buckets, local_hour, window_end, margin, None,
+                wm.metric,
+                observed,
+                &buckets,
+                local_hour,
+                effective_window_end,
+                margin,
+                None,
             );
             let LockState::Locked {
                 winning_index,
@@ -616,26 +772,34 @@ impl Strategy for LockHarvest {
                 if let Some((size, window)) =
                     entry_size_for(ask, hours, metar_age, ctx.live, &self.cfg)
                 {
-                    intents.push(Intent {
-                        token_id: token.clone(),
-                        condition_id: wb.condition_id.clone(),
-                        side: Side::Buy,
-                        outcome: Outcome::Yes,
-                        limit_price: ask,
-                        size,
-                        order_type: OrderType::Fok,
-                        neg_risk: wb.neg_risk,
-                        label: format!("{} {} {}", wm.city, wm.metric.short(), winner_label),
-                        context: serde_json::json!({
-                            "window": window.tag(),
-                            "icao": wm.icao,
-                            "observed_extreme": observed_extreme_c,
-                            "headroom_deg": headroom_deg,
-                            "hours_to_resolution": hours,
-                            "metar_age_secs": metar_age,
-                            "ask": ask,
-                        }),
-                    });
+                    // Every shadow entry must carry the physical lock — that
+                    // is the thesis under measurement, not an optional extra.
+                    let admitted = window != Window::Shadow || physically_locked;
+                    if admitted {
+                        intents.push(Intent {
+                            token_id: token.clone(),
+                            condition_id: wb.condition_id.clone(),
+                            side: Side::Buy,
+                            outcome: Outcome::Yes,
+                            limit_price: ask,
+                            size,
+                            order_type: OrderType::Fok,
+                            neg_risk: wb.neg_risk,
+                            label: format!("{} {} {}", wm.city, wm.metric.short(), winner_label),
+                            context: serde_json::json!({
+                                "window": window.tag(),
+                                "icao": wm.icao,
+                                "observed_extreme": observed_extreme_c,
+                                "headroom_deg": headroom_deg,
+                                "hours_to_resolution": hours,
+                                "metar_age_secs": metar_age,
+                                "ask": ask,
+                                "local_hour": local_hour,
+                                "physical_lock": physically_locked,
+                                "forecast_remaining_c": forecast_remaining_c,
+                            }),
+                        });
+                    }
                 }
             }
 
@@ -679,6 +843,11 @@ impl Strategy for LockHarvest {
                 metar_age_secs: metar_age,
             };
             for leg in &plan {
+                // Same rule as the YES leg: no shadow admission without the
+                // physical lock.
+                if leg.window == Window::Shadow && !physically_locked {
+                    continue;
+                }
                 let Some(no_token) = wm.brackets[leg.index].bucket.no_token_id.as_deref() else {
                     continue;
                 };
@@ -1189,6 +1358,50 @@ floor_price = 0.97
         assert!(shadow_cfg(Some(5.0)).validate().is_err());
         assert!(shadow_cfg(Some(f64::NAN)).validate().is_err());
         assert!(shadow_cfg(Some(f64::INFINITY)).validate().is_err());
+    }
+
+    #[test]
+    fn physical_lock_requires_the_forecast_to_concede_the_extreme() {
+        use TempMetric::{Highest, Lowest};
+        // Highest: no future hour beats the observed max (in whole-degree
+        // METAR terms — 31.4 rounds to the observed 31 and cannot flip).
+        assert!(physical_lock(Highest, 31, Some(29.8)));
+        assert!(physical_lock(Highest, 31, Some(31.4)));
+        assert!(!physical_lock(Highest, 31, Some(31.5)));
+        // Lowest mirrors it.
+        assert!(physical_lock(Lowest, 12, Some(13.0)));
+        assert!(physical_lock(Lowest, 12, Some(11.6)));
+        assert!(!physical_lock(Lowest, 12, Some(11.4)));
+        // A missing forecast is "don't know", never "safe".
+        assert!(!physical_lock(Highest, 31, None));
+    }
+
+    #[test]
+    fn shadow_floor_admits_preconvergence_asks_in_paper_only() {
+        let mut c = shadow_cfg(Some(12.0));
+        c.shadow_floor_price = Some(0.85);
+        c.validate().unwrap();
+        // 0.88 at T−9h: inside the shadow window, above its own floor — the
+        // pre-convergence ask the earlier-entry thesis is actually about.
+        let (size, w) = entry_size_for(0.88, Some(9.0), Some(300), false, &c).unwrap();
+        assert_eq!(w, Window::Shadow);
+        assert!((size - 5.68).abs() < 1e-9); // $5 / 0.88 floored to 2dp
+                                             // The same ask inside the live window still fails the live floor.
+        assert_eq!(entry_size_for(0.88, Some(6.0), Some(300), false, &c), None);
+        // Live mode: the shadow window and its floor do not exist.
+        assert_eq!(entry_size_for(0.88, Some(9.0), Some(300), true, &c), None);
+    }
+
+    #[test]
+    fn shadow_floor_config_is_validated() {
+        // Above the live floor makes the shadow band nonsense.
+        let mut c = shadow_cfg(Some(12.0));
+        c.shadow_floor_price = Some(0.98);
+        assert!(c.validate().is_err());
+        // A shadow floor with no shadow window has nothing to apply to.
+        let mut c = cfg();
+        c.shadow_floor_price = Some(0.85);
+        assert!(c.validate().is_err());
     }
 
     #[test]
