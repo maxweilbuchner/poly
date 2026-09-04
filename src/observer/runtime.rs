@@ -26,7 +26,6 @@ use crate::observer::state::{
     bucket_index_of, ObserverSnapshot, WatchedMarketSnapshot, WatchedPosition,
 };
 
-const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Per-market mutable state held inside the runtime. Wrapped in an `Arc<Mutex>`
@@ -140,12 +139,14 @@ pub fn spawn_observer_runtime(
                     return;
                 }
             };
-            let mut ticker = tokio::time::interval(POLL_INTERVAL);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Adaptive cadence: fast around the station's learned report
+            // minutes (a flip is detected from a fresh METAR, so this is
+            // exit latency), slow in the dead stretch of the hour.
+            let mut delay = std::time::Duration::ZERO;
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => break,
-                    _ = ticker.tick() => {}
+                    _ = tokio::time::sleep(delay) => {}
                 }
 
                 let now = Utc::now();
@@ -156,9 +157,14 @@ pub fn spawn_observer_runtime(
                         let mut s = state.lock().await;
                         s.feed_fresh = false;
                         s.last_polled_at = Some(now);
+                        delay = super::metar::METAR_POLL_BASE;
                         continue;
                     }
                 };
+                delay = super::metar::metar_poll_delay(
+                    chrono::Timelike::minute(&Utc::now()),
+                    &super::metar::report_minutes(&observations),
+                );
 
                 // Rebuild observed_max from the 24 h window. Re-computing
                 // every minute is cheap (≤ 48 readings) and recovers

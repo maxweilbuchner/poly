@@ -26,6 +26,60 @@ pub struct MetarObservation {
     pub raw: String,
 }
 
+// ── Adaptive poll scheduling ──────────────────────────────────────────────────
+//
+// Stations file their routine METAR at a characteristic minute each hour
+// (:50-ish for most US ASOS, :00/:30 for many international, half-hourly for
+// Chinese stations). Latency converts to edge exactly once an hour — in the
+// minutes a fresh report lands at the distribution point — so the pollers
+// concentrate their request budget there instead of spreading it evenly.
+
+/// Poll again this soon when the next expected report is near.
+pub const METAR_POLL_FAST: std::time::Duration = std::time::Duration::from_secs(15);
+/// Poll cadence in the dead part of the hour (SPECIs are still caught, just
+/// with the pre-existing worst-case latency).
+pub const METAR_POLL_SLOW: std::time::Duration = std::time::Duration::from_secs(120);
+/// Cadence when the station's report schedule is unknown or too noisy to read.
+pub const METAR_POLL_BASE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Distinct report minutes-of-hour among the most recent observations,
+/// newest-first input. Reads at most the newest 12 reports (a routine-cadence
+/// day, so a stale schedule ages out) and gives up past 6 distinct minutes —
+/// a station that chatty has no schedule worth chasing.
+pub fn report_minutes(observations: &[MetarObservation]) -> Vec<u32> {
+    use chrono::Timelike;
+    let mut minutes: Vec<u32> = Vec::new();
+    for obs in observations.iter().take(12) {
+        let m = obs.observed_at.minute();
+        if !minutes.contains(&m) {
+            minutes.push(m);
+        }
+        if minutes.len() > 6 {
+            return Vec::new();
+        }
+    }
+    minutes
+}
+
+/// The delay before the next poll, given the current minute-of-hour and the
+/// station's learned report minutes. Fast from 2 minutes before an expected
+/// report until 9 minutes after it (reports routinely reach the distribution
+/// point a few minutes late); slow elsewhere; flat when nothing is learned.
+pub fn metar_poll_delay(now_minute: u32, report_minutes: &[u32]) -> std::time::Duration {
+    if report_minutes.is_empty() {
+        return METAR_POLL_BASE;
+    }
+    let hot = report_minutes.iter().any(|m| {
+        let past = (now_minute + 60 - m) % 60; // minutes past the expected report
+        past <= 9 || past >= 58
+    });
+    if hot {
+        METAR_POLL_FAST
+    } else {
+        METAR_POLL_SLOW
+    }
+}
+
 /// Parse one raw METAR/SPECI line. `reference_now` is needed because METAR
 /// timestamps are `DDHHMMZ` (no month or year) — we pick the most recent
 /// matching DDHHMM not in the future.
@@ -315,6 +369,55 @@ mod tests {
         let o = parse_metar(raw, ref_now()).unwrap();
         assert_eq!(o.temp_c, Some(27)); // not 28
         assert!((o.temp_c_precise.unwrap() - 27.5).abs() < 0.001);
+    }
+
+    fn obs_at_minute(minute: u32) -> MetarObservation {
+        MetarObservation {
+            station: "KSEA".into(),
+            observed_at: Utc.with_ymd_and_hms(2026, 9, 4, 12, minute, 0).unwrap(),
+            temp_c: Some(20),
+            temp_c_precise: None,
+            raw: String::new(),
+        }
+    }
+
+    #[test]
+    fn report_minutes_collects_distinct_recent_minutes() {
+        // A routine :53 station with one off-schedule SPECI.
+        let obs: Vec<_> = [53, 12, 53, 53, 53]
+            .into_iter()
+            .map(obs_at_minute)
+            .collect();
+        assert_eq!(report_minutes(&obs), vec![53, 12]);
+        // No observations — no schedule.
+        assert!(report_minutes(&[]).is_empty());
+        // A chatty station (7+ distinct minutes) has no schedule worth chasing.
+        let noisy: Vec<_> = [1, 9, 17, 25, 33, 41, 49]
+            .into_iter()
+            .map(obs_at_minute)
+            .collect();
+        assert!(report_minutes(&noisy).is_empty());
+    }
+
+    #[test]
+    fn poll_delay_is_fast_around_expected_reports_and_slow_between() {
+        let minutes = vec![53u32];
+        // 2 minutes before through 9 minutes after :53 is the hot window,
+        // wrapping across the top of the hour.
+        assert_eq!(metar_poll_delay(51, &minutes), METAR_POLL_FAST);
+        assert_eq!(metar_poll_delay(53, &minutes), METAR_POLL_FAST);
+        assert_eq!(metar_poll_delay(59, &minutes), METAR_POLL_FAST);
+        assert_eq!(metar_poll_delay(2, &minutes), METAR_POLL_FAST); // :53 + 9
+        assert_eq!(metar_poll_delay(3, &minutes), METAR_POLL_SLOW);
+        assert_eq!(metar_poll_delay(30, &minutes), METAR_POLL_SLOW);
+        assert_eq!(metar_poll_delay(50, &minutes), METAR_POLL_SLOW);
+        // Half-hourly stations get two hot windows.
+        let half_hourly = vec![0u32, 30];
+        assert_eq!(metar_poll_delay(31, &half_hourly), METAR_POLL_FAST);
+        assert_eq!(metar_poll_delay(5, &half_hourly), METAR_POLL_FAST);
+        assert_eq!(metar_poll_delay(15, &half_hourly), METAR_POLL_SLOW);
+        // Unknown schedule falls back to the flat baseline.
+        assert_eq!(metar_poll_delay(10, &[]), METAR_POLL_BASE);
     }
 
     #[test]

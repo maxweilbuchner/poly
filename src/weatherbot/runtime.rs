@@ -45,12 +45,11 @@ use crate::weatherbot::state::{
     WeatherBotSnapshot,
 };
 
-const METAR_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(60);
 const CLASSIFIER_INTERVAL: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-/// Refresh the forecast every N METAR ticks (~15 min at a 60 s cadence).
-const FORECAST_EVERY_N_TICKS: u32 = 15;
+/// Refresh the forecast at most this often (Open-Meteo updates ~hourly).
+const FORECAST_REFRESH_SECS: i64 = 15 * 60;
 /// Local hour after which a resolution day's extreme is treated as final, so a
 /// shadow paper trade can be settled against the day's realized winner.
 const PAPER_RESOLVE_HOUR: u32 = 23;
@@ -239,22 +238,27 @@ fn spawn_poller(
 ) {
     tokio::spawn(async move {
         let airport = crate::weather::lookup_airport(&icao);
-        let mut ticker = tokio::time::interval(METAR_POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut tick: u32 = 0;
+        let mut last_forecast_at: Option<DateTime<Utc>> = None;
+        // Adaptive cadence: fast around the station's learned report minutes
+        // (where a fresh METAR converts latency into edge), slow in the dead
+        // stretch of the hour. First fetch is immediate.
+        let mut delay = Duration::ZERO;
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = ticker.tick() => {}
+                _ = tokio::time::sleep(delay) => {}
             }
             let now = Utc::now();
             let today_local = now.with_timezone(&tz).date_naive();
 
-            // Forecast refresh on the first tick and every ~15 min thereafter.
-            if tick.is_multiple_of(FORECAST_EVERY_N_TICKS) {
+            // Forecast refresh on the first pass and every ~15 min thereafter.
+            let forecast_due =
+                last_forecast_at.is_none_or(|at| (now - at).num_seconds() >= FORECAST_REFRESH_SECS);
+            if forecast_due {
                 if let Some(ap) = airport {
                     match crate::forecast::fetch_forecast(&http, ap, today_local).await {
                         Ok(f) => {
+                            last_forecast_at = Some(now);
                             let mut s = state.lock().await;
                             s.forecast_high_c = Some(f.high_anchor);
                             s.forecast_low_c = Some(f.low_anchor);
@@ -265,7 +269,6 @@ fn spawn_poller(
                     }
                 }
             }
-            tick = tick.wrapping_add(1);
 
             let observations = match fetch_observations(&http, &icao, now).await {
                 Ok(obs) => obs,
@@ -274,9 +277,14 @@ fn spawn_poller(
                     let mut s = state.lock().await;
                     s.feed_fresh = false;
                     s.last_polled_at = Some(now);
+                    delay = crate::observer::metar::METAR_POLL_BASE;
                     continue;
                 }
             };
+            delay = crate::observer::metar::metar_poll_delay(
+                Utc::now().minute(),
+                &crate::observer::metar::report_minutes(&observations),
+            );
 
             let (fh, fl) = {
                 let s = state.lock().await;
