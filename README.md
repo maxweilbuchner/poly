@@ -159,6 +159,7 @@ poly engine list                           # available strategies
 poly engine run lock-harvest               # paper-trade a strategy (default)
 poly engine run lock-harvest --live        # real orders (interactive confirm)
 poly engine status                         # ledger report: PnL, win rate, drawdown
+poly engine report                         # edge attribution by city and entry price
 
 # Utilities
 poly setup                                 # interactive credential wizard

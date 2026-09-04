@@ -53,7 +53,8 @@ src/
 ├── engine/       Strategy engine (`poly engine`): Strategy trait + registry (strategies/),
 │                 central RiskManager chokepoint (risk.rs), paper/live execution + settlement
 │                 (mod.rs), passive maker posting/reprice/expiry rules (maker.rs),
-│                 performance ledger + audit JSONL (ledger.rs). Paper-first: live
+│                 performance ledger + audit JSONL (ledger.rs), edge attribution across
+│                 both ledgers (report.rs, `poly engine report`). Paper-first: live
 │                 requires --live plus interactive confirmation, never a config default.
 ├── tui/
 │   ├── mod.rs        Event loop entry point, tests

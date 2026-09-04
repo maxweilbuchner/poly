@@ -385,6 +385,10 @@ enum EngineCommand {
     },
     /// Show the engine ledger performance report
     Status,
+    /// Edge attribution by city and entry price, across the engine ledger and
+    /// the WeatherBot paper ledger — where the realized win rate beats the
+    /// rate the entry prices implied
+    Report,
     /// List available strategies
     List,
 }
@@ -1694,6 +1698,12 @@ async fn cmd_engine(client: PolyClient, ec: EngineCommand) -> client::Result<()>
                 return Ok(());
             }
             engine::print_status(&trades);
+            Ok(())
+        }
+        EngineCommand::Report => {
+            let engine_trades = engine::ledger::load_ledger_from(&engine::ledger::ledger_path());
+            let paper_trades = weatherbot::persist::load_paper_ledger();
+            engine::report::print_report(&engine_trades, &paper_trades);
             Ok(())
         }
         EngineCommand::Run {

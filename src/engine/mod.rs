@@ -29,6 +29,7 @@
 
 pub mod ledger;
 pub mod maker;
+pub mod report;
 pub mod risk;
 pub mod strategies;
 pub mod strategy;
