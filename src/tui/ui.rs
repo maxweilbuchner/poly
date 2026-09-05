@@ -345,6 +345,8 @@ fn render_help(f: &mut Frame, area: Rect) {
         ("t", "Sparkline: 1d ↔ 1w"),
         ("b / s", "Buy / sell"),
         ("c", "Copy condition ID"),
+        ("e", "Expand description"),
+        ("v", "Select mode (native text selection)"),
         ("r", "Refresh"),
     ] {
         left.push(Line::from(vec![

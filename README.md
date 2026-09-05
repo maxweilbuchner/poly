@@ -81,6 +81,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 **Market Detail**
 - `←→` / `Tab` cycle outcomes, `t` sparkline interval (1d/1w)
 - `b` buy, `s` sell, `c` copy condition ID
+- `e` expand description, `v` select mode — releases the mouse to the terminal so text (e.g. the description) can be selected and copied natively; press `v` again or navigate away to restore
 
 **Order Entry**
 - `Tab` next field, `Space` cycle order type (GTC → FOK → IOC → Market)

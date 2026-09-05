@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Select mode on the market detail screen** (`v`) — releases terminal mouse reporting so the terminal's own text selection and copy work over the description (and the whole screen); mouse reporting is what made text unselectable in the TUI. A yellow indicator line under the description shows while it is active, and any navigation away — back, a tab switch, a modal — ends the mode and re-arms the mouse automatically.
+
 ## [0.9.0] - 2026-09-04
 
 ### Added

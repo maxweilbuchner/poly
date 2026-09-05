@@ -215,6 +215,12 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
                         ]));
                     }
                 }
+                if app.mouse_select_mode {
+                    lines.push(Line::from(Span::styled(
+                        "  select mode — drag to select, copy with your terminal · v to exit",
+                        Style::default().fg(theme::YELLOW),
+                    )));
+                }
             }
             lines
         }

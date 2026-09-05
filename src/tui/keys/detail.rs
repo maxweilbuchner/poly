@@ -21,6 +21,17 @@ pub(super) fn handle_detail_key(
         KeyCode::Char('e') => {
             app.description_expanded = !app.description_expanded;
         }
+        KeyCode::Char('v') => {
+            // Select mode: the run loop releases terminal mouse reporting so
+            // native text selection works over the description (and the rest
+            // of the screen). Cleared automatically on any navigation away.
+            app.mouse_select_mode = !app.mouse_select_mode;
+            if app.mouse_select_mode {
+                app.set_flash("Select mode — drag to select, copy with the terminal; v to exit");
+            } else {
+                app.set_flash("Select mode off — mouse restored");
+            }
+        }
         KeyCode::Tab | KeyCode::Left | KeyCode::Right => {
             if let Some(market) = &app.selected_market {
                 let n = market.outcomes.len();

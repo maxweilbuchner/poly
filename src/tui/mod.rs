@@ -42,6 +42,21 @@ use crate::error::AppError;
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
+// Minimal mouse reporting: button-tracking (1000) + SGR extended coords
+// (1006). We deliberately do NOT use crossterm's EnableMouseCapture, which
+// also turns on any-motion (1003) and drag (1002). Poly only needs clicks
+// and the wheel; the narrower mode keeps Terminal.app from routing the wheel
+// to its own scrollback (scrolling away from the alt-screen) and avoids the
+// motion-event flood that can starve the tick loop.
+//
+// While any mouse reporting is on, the terminal's own text selection is
+// disabled — that is why select mode (`v` on the market detail screen)
+// temporarily writes MOUSE_OFF: it hands the mouse back to the terminal so
+// native select/copy works, and the run loop re-arms MOUSE_ON the moment the
+// mode ends.
+const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1000l\x1b[?1006l";
+
 pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     use crossterm::{
         execute,
@@ -52,15 +67,6 @@ pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     };
     use ratatui::{backend::CrosstermBackend, Terminal};
     use std::io;
-
-    // Minimal mouse reporting: button-tracking (1000) + SGR extended coords
-    // (1006). We deliberately do NOT use crossterm's EnableMouseCapture, which
-    // also turns on any-motion (1003) and drag (1002). Poly only needs clicks
-    // and the wheel; the narrower mode keeps Terminal.app from routing the wheel
-    // to its own scrollback (scrolling away from the alt-screen) and avoids the
-    // motion-event flood that can starve the tick loop.
-    const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
-    const MOUSE_OFF: &str = "\x1b[?1000l\x1b[?1006l";
 
     // Install panic hook to restore terminal and write a crash log.
     let original_hook = std::panic::take_hook();
@@ -266,7 +272,21 @@ async fn run_app(
     // column existed. Powers the "Most Accurate Recurring Series" panel.
     tasks::spawn_backfill_group_slugs(Arc::clone(&client), tx.clone(), app.db_path.clone());
 
+    // Tracks whether mouse reporting is currently armed in the terminal, so
+    // select mode can hand the mouse back for native text selection and get
+    // it re-armed afterwards without redundant escape writes.
+    let mut mouse_reporting = true;
+
     loop {
+        let want_reporting = app.mouse_reporting_wanted();
+        if want_reporting != mouse_reporting {
+            use crossterm::{execute, style::Print};
+            let seq = if want_reporting { MOUSE_ON } else { MOUSE_OFF };
+            if execute!(terminal.backend_mut(), Print(seq)).is_ok() {
+                mouse_reporting = want_reporting;
+            }
+        }
+
         if let Err(e) = terminal.draw(|f| ui::render(f, &mut app)) {
             return (Err(AppError::other(e)), app.setup_complete);
         }
@@ -284,6 +304,8 @@ async fn run_app(
         }
     }
 
+    // Leave with the mouse armed so the teardown MOUSE_OFF in `run` always
+    // undoes a known state (writing it twice is harmless).
     (Ok(()), app.setup_complete)
 }
 
@@ -605,6 +627,7 @@ pub fn test_app() -> App {
         redeem_confirm_pos_idx: None,
         detail_outcome_index: 0,
         description_expanded: false,
+        mouse_select_mode: false,
         tick: 0,
         positions_refreshed_at: None,
         balance_refreshed_at: None,
@@ -750,6 +773,31 @@ mod tests {
 
         app.screen_stack.pop();
         assert!(matches!(app.current_screen(), Some(Screen::MarketList)));
+    }
+
+    #[test]
+    fn select_mode_releases_the_mouse_only_while_detail_is_topmost() {
+        let mut app = test_app();
+        // Default: reporting armed.
+        assert!(app.mouse_reporting_wanted());
+
+        // Select mode on the detail screen releases the mouse.
+        app.screen_stack.push(Screen::MarketDetail);
+        app.mouse_select_mode = true;
+        assert!(!app.mouse_reporting_wanted());
+        assert!(
+            app.mouse_select_mode,
+            "mode persists while detail is topmost"
+        );
+
+        // A modal on top ends select mode and re-arms reporting.
+        app.screen_stack.push(Screen::Help);
+        assert!(app.mouse_reporting_wanted());
+        assert!(!app.mouse_select_mode, "any navigation away drops the mode");
+
+        // Back on detail, the mode does not resurrect itself.
+        app.screen_stack.pop();
+        assert!(app.mouse_reporting_wanted());
     }
 
     #[test]

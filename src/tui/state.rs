@@ -366,6 +366,11 @@ pub struct App {
     pub detail_outcome_index: usize,
     /// Whether the description panel in market detail is expanded
     pub description_expanded: bool,
+    /// Select mode on the market detail screen: while true, the run loop
+    /// releases terminal mouse reporting so the terminal's own text selection
+    /// and copy work (e.g. over the description). Any navigation away from the
+    /// detail screen drops it, and the run loop re-arms the mouse.
+    pub mouse_select_mode: bool,
 
     // Spinner frame counter (incremented on each Tick)
     pub tick: u64,
@@ -575,6 +580,7 @@ impl App {
             redeem_confirm_pos_idx: None,
             detail_outcome_index: 0,
             description_expanded: false,
+            mouse_select_mode: false,
             tick: 0,
             positions_refreshed_at: None,
             balance_refreshed_at: None,
@@ -666,6 +672,17 @@ impl App {
 
     pub fn current_screen(&self) -> Option<&Screen> {
         self.screen_stack.last()
+    }
+
+    /// Whether terminal mouse reporting should currently be armed, dropping
+    /// select mode as a side effect when the detail screen is no longer
+    /// topmost (select mode is transient: any navigation away — back, a tab
+    /// switch, a modal on top — ends it). Called by the run loop every frame.
+    pub fn mouse_reporting_wanted(&mut self) -> bool {
+        if self.mouse_select_mode && !matches!(self.current_screen(), Some(Screen::MarketDetail)) {
+            self.mouse_select_mode = false;
+        }
+        !self.mouse_select_mode
     }
 
     /// Rebuild `filtered_indices` from the current markets + filter state.
