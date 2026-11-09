@@ -168,6 +168,46 @@ async fn get_market_by_id_returns_none_when_not_found() {
     assert!(result.is_none());
 }
 
+// ── token-id lookups ────────────────────────────────────────────────────────
+
+// Gamma ignores `clobTokenIds=` and returns its default listing; only
+// `clob_token_ids=` filters by token.
+#[tokio::test]
+async fn get_market_by_token_id_filters_with_clob_token_ids() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("clob_token_ids", "500001"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("[{}]", fixture("single_market.json"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server);
+    let m = c.get_market_by_token_id("500001").await.unwrap().unwrap();
+    assert_eq!(m.condition_id, "0xaaa111");
+}
+
+#[tokio::test]
+async fn get_neg_risk_filters_with_clob_token_ids() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("clob_token_ids", "700001"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"[{"negRisk":true}]"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server);
+    assert!(c.get_neg_risk("700001").await);
+}
+
 // ── get_market_by_slug ──────────────────────────────────────────────────────
 
 #[tokio::test]

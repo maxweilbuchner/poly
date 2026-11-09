@@ -729,7 +729,7 @@ impl PolyClient {
     /// whose condition ID may not be directly queryable via `/markets/{id}`).
     pub async fn get_market_by_token_id(&self, token_id: &str) -> Result<Option<Market>> {
         let url = format!(
-            "{}/markets?clobTokenIds={}&limit=1",
+            "{}/markets?clob_token_ids={}&limit=1",
             self.gamma_url, token_id
         );
         let markets: Vec<GammaMarket> = self.api_get(&url).await?;
@@ -1621,7 +1621,7 @@ impl PolyClient {
     /// if the lookup fails, but at least non-neg-risk markets work correctly).
     pub async fn get_neg_risk(&self, token_id: &str) -> bool {
         let url = format!(
-            "{}/markets?clobTokenIds={}&limit=1",
+            "{}/markets?clob_token_ids={}&limit=1",
             self.gamma_url, token_id
         );
         let resp = match self.throttled_send(|| self.http.get(&url)).await {
