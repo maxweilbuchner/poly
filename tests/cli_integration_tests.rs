@@ -205,7 +205,25 @@ async fn get_neg_risk_filters_with_clob_token_ids() {
         .await;
 
     let c = client(&server);
-    assert!(c.get_neg_risk("700001").await);
+    assert!(c.get_neg_risk("700001").await.unwrap());
+}
+
+#[tokio::test]
+async fn get_neg_risk_refuses_protocol_v2_tokens() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("clob_token_ids", "700002"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"[{"negRisk":true,"version":"v2"}]"#),
+        )
+        .mount(&server)
+        .await;
+
+    let c = client(&server);
+    let err = c.get_neg_risk("700002").await.unwrap_err();
+    assert!(err.to_string().contains("Protocol V2"), "{err}");
 }
 
 // ── get_market_by_slug ──────────────────────────────────────────────────────

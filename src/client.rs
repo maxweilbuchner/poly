@@ -248,7 +248,21 @@ struct GammaMarket {
     tags: Option<Vec<TagEntry>>,
     #[serde(rename = "negRisk", default)]
     neg_risk: bool,
+    /// Polymarket protocol: `"v1"` (CTF Exchange V2, what we sign for) or
+    /// `"v2"` (ExchangeV3 — different EIP-712 domain, approvals, redemption).
+    #[serde(default)]
+    version: Option<String>,
 }
+
+/// Whether a Gamma market `version` is one we can trade. Absent means v1.
+/// Protocol V2 markets settle on ExchangeV3, which orders here are not signed
+/// for, so they are kept out of every market list and refused at order time.
+fn is_supported_protocol(version: Option<&str>) -> bool {
+    version.is_none_or(|v| v == "v1")
+}
+
+const PROTOCOL_V2_UNSUPPORTED: &str =
+    "this market runs on Polymarket Protocol V2 (ExchangeV3), which poly can't trade yet";
 
 #[derive(Deserialize)]
 struct TagEntry {
@@ -1617,26 +1631,29 @@ impl PolyClient {
     }
 
     /// Look up whether a token belongs to a neg-risk (binary) market.
-    /// Returns false on any error (safe default — will just produce an invalid sig for neg-risk markets
+    /// A failed lookup yields `Ok(false)` (safe default — will just produce an invalid sig for neg-risk markets
     /// if the lookup fails, but at least non-neg-risk markets work correctly).
-    pub async fn get_neg_risk(&self, token_id: &str) -> bool {
+    /// Errors when the token's market is on Protocol V2, which we can't sign for.
+    pub async fn get_neg_risk(&self, token_id: &str) -> Result<bool> {
         let url = format!(
             "{}/markets?clob_token_ids={}&limit=1",
             self.gamma_url, token_id
         );
         let resp = match self.throttled_send(|| self.http.get(&url)).await {
             Ok(r) if r.status().is_success() => r,
-            _ => return false,
+            _ => return Ok(false),
         };
         let markets: Vec<serde_json::Value> = match resp.json().await {
             Ok(v) => v,
-            _ => return false,
+            _ => return Ok(false),
         };
-        markets
-            .first()
-            .and_then(|m| m.get("negRisk"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+        let Some(m) = markets.first() else {
+            return Ok(false);
+        };
+        if !is_supported_protocol(m.get("version").and_then(|v| v.as_str())) {
+            return Err(AppError::Other(PROTOCOL_V2_UNSUPPORTED.into()));
+        }
+        Ok(m.get("negRisk").and_then(|v| v.as_bool()).unwrap_or(false))
     }
 
     /// Fetch price history for one outcome token from Data API v2.
@@ -1705,6 +1722,10 @@ impl PolyClient {
     /// If `fetch_books` is true, supplement prices from the CLOB order book.
     async fn gamma_to_market(&self, gm: GammaMarket, fetch_books: bool) -> Option<Market> {
         if gm.condition_id.is_empty() && gm.question.is_empty() {
+            return None;
+        }
+        if !is_supported_protocol(gm.version.as_deref()) {
+            tracing::debug!(condition_id = %gm.condition_id, version = ?gm.version, "skipping unsupported protocol market");
             return None;
         }
 

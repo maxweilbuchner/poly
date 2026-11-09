@@ -774,7 +774,7 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
         return Ok(());
     }
 
-    let neg_risk = client.get_neg_risk(&token_id).await;
+    let neg_risk = client.get_neg_risk(&token_id).await?;
     let params = PlaceOrderParams {
         token_id,
         price,

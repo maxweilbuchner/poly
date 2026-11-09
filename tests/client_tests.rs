@@ -37,6 +37,30 @@ async fn test_get_markets_page_parses_response() {
 }
 
 #[tokio::test]
+async fn test_get_markets_page_skips_protocol_v2_markets() {
+    let server = MockServer::start().await;
+
+    // A v2 market trades on ExchangeV3, which orders here aren't signed for.
+    let body = r#"[
+        {"conditionId":"0xv1","question":"Old protocol?","version":"v1","active":true,
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"1\",\"2\"]"},
+        {"conditionId":"0xv2","question":"New protocol?","version":"v2","active":true,
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"3\",\"4\"]"}
+    ]"#;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let markets = c.get_markets_page(0, 100).await.unwrap();
+
+    let ids: Vec<&str> = markets.iter().map(|m| m.condition_id.as_str()).collect();
+    assert_eq!(ids, vec!["0xv1"]);
+}
+
+#[tokio::test]
 async fn test_get_markets_page_skips_empty_condition_id() {
     let server = MockServer::start().await;
 
