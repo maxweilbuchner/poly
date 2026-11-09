@@ -462,25 +462,6 @@ impl PolyClient {
         Ok(resp.json().await?)
     }
 
-    /// Like [`Self::api_get`], but a 404 yields `Ok(None)` — for single-resource
-    /// lookups where "not found" is an expected outcome rather than an error.
-    async fn api_get_optional<T: serde::de::DeserializeOwned>(
-        &self,
-        url: &str,
-    ) -> Result<Option<T>> {
-        let resp = self
-            .throttled_send(|| self.http.get(url))
-            .await
-            .map_err(net_err)?;
-        if resp.status().as_u16() == 404 {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(api_err(resp).await);
-        }
-        Ok(Some(resp.json().await?))
-    }
-
     // ── Market search / discovery ─────────────────────────────────────────────
 
     /// Search Polymarket markets by keyword.
@@ -680,8 +661,9 @@ impl PolyClient {
         &self,
         condition_id: &str,
     ) -> Result<Option<MarketResolution>> {
-        let url = format!("{}/markets/{}", self.gamma_url, condition_id);
-        let m: GammaClosedMarket = match self.api_get_optional(&url).await? {
+        // Only closed markets carry a resolution, and Gamma hides closed
+        // markets unless `closed=true` is passed.
+        let m: GammaClosedMarket = match self.gamma_market_by_condition(condition_id, true).await? {
             Some(m) => m,
             None => return Ok(None),
         };
@@ -711,14 +693,36 @@ impl PolyClient {
         }))
     }
 
-    /// Fetch a single market by its condition ID (hex string).
+    /// Fetch a single market by its condition ID (hex string), open or closed.
     pub async fn get_market_by_id(&self, condition_id: &str) -> Result<Option<Market>> {
-        let url = format!("{}/markets/{}", self.gamma_url, condition_id);
-        let gm: GammaMarket = match self.api_get_optional(&url).await? {
+        let gm: GammaMarket = match self.gamma_market_by_condition(condition_id, false).await? {
             Some(gm) => gm,
-            None => return Ok(None),
+            None => match self.gamma_market_by_condition(condition_id, true).await? {
+                Some(gm) => gm,
+                None => return Ok(None),
+            },
         };
         Ok(self.gamma_to_market(gm, true).await)
+    }
+
+    /// Look up one Gamma market by condition ID. `GET /markets/{id}` only
+    /// accepts Gamma's numeric id (a condition ID is rejected with "id is
+    /// invalid"), so this filters the list endpoint instead. Gamma's `closed`
+    /// filter defaults to `false`, so a closed market is only found with
+    /// `closed = true`.
+    async fn gamma_market_by_condition<T: serde::de::DeserializeOwned>(
+        &self,
+        condition_id: &str,
+        closed: bool,
+    ) -> Result<Option<T>> {
+        let url = format!(
+            "{}/markets?condition_ids={}&closed={}&limit=1",
+            self.gamma_url,
+            urlencoded(condition_id),
+            closed
+        );
+        let markets: Vec<T> = self.api_get(&url).await?;
+        Ok(markets.into_iter().next())
     }
 
     /// Look up a market by one of its CLOB token IDs (useful for neg-risk markets

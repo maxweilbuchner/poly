@@ -73,7 +73,7 @@ src/
 
 **Gamma API** (`https://gamma-api.polymarket.com`) — public, no auth:
 - `GET /markets?search=<q>&active=true&limit=N` — keyword search
-- `GET /markets/<condition_id>` — market by condition ID
+- `GET /markets?condition_ids=<cid>&closed=<bool>` — market by condition ID (`/markets/<id>` only takes Gamma's numeric id; `closed` defaults to `false`, so closed markets need `closed=true`)
 - `GET /events?slug=<slug>` — event by slug (contains nested markets)
 - `GET /markets?market_slug=<slug>` — market by slug directly
 

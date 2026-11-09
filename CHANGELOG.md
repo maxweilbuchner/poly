@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Positions load again** after Polymarket retired Data API v1 on 2026-11-02, which made every positions view fail with `HTTP 410: Data API v1 has been retired`. This covers the Positions and Balance tabs, `poly positions`, the observer's position sync and the wallet viewer. Positions now come from Data API v2. Up to 5,000 positions are listed, largest first, instead of v1's 500, and positions in archived markets are still listed.
 - **Won/lost, Redeem and neg-risk handling on positions work again.** They now come from on-chain settlement (`/v2/tokens`) instead of a per-market Gamma lookup that had been failing silently because Gamma stopped accepting condition IDs. Before this fix, resolved winners never showed as won or redeemable, and neg-risk positions were sold from the Positions tab as if they were standard markets.
+- **Looking up a market by condition ID works again.** `poly market 0x<condition-id>` finds open and closed markets, and resolved markets get their resolutions recorded for calibration and engine settlement again. Gamma had started rejecting condition IDs on `/markets/{id}`, so these lookups were silently coming back empty.
 
 ## [0.9.0] - 2026-09-04
 

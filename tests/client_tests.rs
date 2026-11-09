@@ -189,6 +189,51 @@ async fn test_get_price_history_empty() {
     assert!(points.is_empty());
 }
 
+// ── get_market_resolution ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_market_resolution_queries_closed_markets_by_condition_id() {
+    let server = MockServer::start().await;
+
+    // `/markets/{condition_id}` is rejected by Gamma ("id is invalid"); the
+    // lookup must filter the list endpoint, and only `closed=true` returns
+    // resolved markets.
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xres1"))
+        .and(query_param("closed", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"[{"conditionId":"0xres1","question":"Resolved?","slug":"resolved",
+                "closed":true,"outcomes":"[\"Yes\",\"No\"]",
+                "outcomePrices":"[\"0\",\"1\"]","clobTokenIds":"[\"111\",\"222\"]"}]"#,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let res = c.get_market_resolution("0xres1").await.unwrap().unwrap();
+
+    assert_eq!(res.condition_id, "0xres1");
+    assert_eq!(res.resolution, "No");
+    assert_eq!(res.clob_token_id.as_deref(), Some("111"));
+}
+
+#[tokio::test]
+async fn test_get_market_resolution_none_when_not_closed() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xopen"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    assert!(c.get_market_resolution("0xopen").await.unwrap().is_none());
+}
+
 // ── fee calculation ───────────────────────────────────────────────────────────
 
 #[test]

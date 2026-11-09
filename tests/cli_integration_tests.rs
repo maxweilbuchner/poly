@@ -99,8 +99,13 @@ async fn get_market_by_id_returns_market() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/markets/0xaaa111"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("single_market.json")))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xaaa111"))
+        .and(query_param("closed", "false"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("[{}]", fixture("single_market.json"))),
+        )
         .mount(&server)
         .await;
 
@@ -116,12 +121,44 @@ async fn get_market_by_id_returns_market() {
 }
 
 #[tokio::test]
-async fn get_market_by_id_returns_none_on_404() {
+async fn get_market_by_id_falls_back_to_closed_markets() {
+    let server = MockServer::start().await;
+
+    // Gamma hides closed markets unless `closed=true` is passed.
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xaaa111"))
+        .and(query_param("closed", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xaaa111"))
+        .and(query_param("closed", "true"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("[{}]", fixture("single_market.json"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server);
+    let m = c.get_market_by_id("0xaaa111").await.unwrap().unwrap();
+    assert_eq!(m.condition_id, "0xaaa111");
+}
+
+#[tokio::test]
+async fn get_market_by_id_returns_none_when_not_found() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/markets/0xnotfound"))
-        .respond_with(ResponseTemplate::new(404))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xnotfound"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(2)
         .mount(&server)
         .await;
 
@@ -346,8 +383,9 @@ async fn market_with_missing_outcomes_still_parses() {
     }"#;
 
     Mock::given(method("GET"))
-        .and(path("/markets/0xminimal"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "0xminimal"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("[{}]", body)))
         .mount(&server)
         .await;
 
