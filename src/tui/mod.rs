@@ -304,6 +304,7 @@ async fn run_app(
                 if events::handle_event(&mut app, event, Arc::clone(&client), &tx) {
                     break;
                 }
+                app.end_select_mode_off_detail();
                 if app.setup_complete {
                     break;
                 }
@@ -312,8 +313,9 @@ async fn run_app(
         }
     }
 
-    // Leave with the mouse armed so the teardown MOUSE_OFF in `run` always
-    // undoes a known state (writing it twice is harmless).
+    // Reporting may still be off here (quitting from select mode); the
+    // teardown MOUSE_OFF in `run` is written unconditionally, and writing it
+    // when reporting is already off is harmless.
     (Ok(()), app.setup_complete)
 }
 
@@ -803,6 +805,7 @@ mod tests {
         // Select mode on the detail screen releases the mouse.
         app.screen_stack.push(Screen::MarketDetail);
         app.mouse_select_mode = true;
+        app.end_select_mode_off_detail();
         assert!(!app.mouse_reporting_wanted());
         assert!(
             app.mouse_select_mode,
@@ -811,6 +814,7 @@ mod tests {
 
         // A modal on top ends select mode and re-arms reporting.
         app.screen_stack.push(Screen::Help);
+        app.end_select_mode_off_detail();
         assert!(app.mouse_reporting_wanted());
         assert!(!app.mouse_select_mode, "any navigation away drops the mode");
 

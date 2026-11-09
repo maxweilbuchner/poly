@@ -674,15 +674,20 @@ impl App {
         self.screen_stack.last()
     }
 
-    /// Whether terminal mouse reporting should currently be armed, dropping
-    /// select mode as a side effect when the detail screen is no longer
-    /// topmost (select mode is transient: any navigation away — back, a tab
-    /// switch, a modal on top — ends it). Called by the run loop every frame.
-    pub fn mouse_reporting_wanted(&mut self) -> bool {
+    /// Whether terminal mouse reporting should currently be armed.
+    pub fn mouse_reporting_wanted(&self) -> bool {
+        !self.mouse_select_mode
+    }
+
+    /// End select mode once market detail is no longer topmost. Select mode is
+    /// transient: any navigation away (back, a tab switch, a modal on top)
+    /// ends it, and it does not come back on return. Navigation mutates
+    /// `screen_stack` from many handlers, so the run loop calls this after
+    /// every event instead of each handler clearing the flag.
+    pub fn end_select_mode_off_detail(&mut self) {
         if self.mouse_select_mode && !matches!(self.current_screen(), Some(Screen::MarketDetail)) {
             self.mouse_select_mode = false;
         }
-        !self.mouse_select_mode
     }
 
     /// Rebuild `filtered_indices` from the current markets + filter state.
