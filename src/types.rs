@@ -144,6 +144,9 @@ pub struct Position {
     /// True when the market is resolved and this position holds the winning outcome.
     /// Eligible for on-chain redemption via ConditionalTokens.redeemPositions().
     pub redeemable: bool,
+    /// Held on Polymarket Protocol V2 (ExchangeV3), which poly can't sign
+    /// orders for — trading it from the Positions tab is refused.
+    pub protocol_v2: bool,
 }
 
 /// Terminal-ish fill state of a single order, fetched from `/data/order/<id>`.

@@ -60,6 +60,26 @@ async fn test_get_markets_page_skips_protocol_v2_markets() {
     assert_eq!(ids, vec!["0xv1"]);
 }
 
+const V2_MARKET: &str = r#"[{"conditionId":"0xv2","question":"New protocol?","version":"v2",
+    "active":true,"outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]",
+    "clobTokenIds":"[\"3\",\"4\"]"}]"#;
+
+#[tokio::test]
+async fn test_single_market_lookups_name_protocol_v2() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(V2_MARKET))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let by_id = c.get_market_by_id("0xv2").await.unwrap_err();
+    assert!(poly::client::is_protocol_v2_error(&by_id), "{by_id}");
+    let by_token = c.get_market_by_token_id("3").await.unwrap_err();
+    assert!(poly::client::is_protocol_v2_error(&by_token), "{by_token}");
+}
+
 #[tokio::test]
 async fn test_get_markets_page_skips_empty_condition_id() {
     let server = MockServer::start().await;
@@ -745,6 +765,11 @@ async fn test_get_positions_v2_paginates_and_maps_resolution() {
         "Protocol V2 positions can't go through CTF redeem"
     );
     assert_eq!(v2.end_date, None, "1970-01-01 is the no-date sentinel");
+    assert!(v2.protocol_v2, "a non-v1_ctf module marks a V2 holding");
+    assert!(
+        ps[..4].iter().all(|p| !p.protocol_v2),
+        "v1_ctf tokens stay V1"
+    );
 }
 
 #[tokio::test]
@@ -762,7 +787,7 @@ async fn test_get_positions_v2_tokens_failure_keeps_positions() {
     assert_eq!(ps.len(), 5);
     assert!(ps
         .iter()
-        .all(|p| !p.market_closed && p.won.is_none() && !p.redeemable));
+        .all(|p| !p.market_closed && p.won.is_none() && !p.redeemable && !p.protocol_v2));
 }
 
 #[tokio::test]

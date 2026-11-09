@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Polymarket Protocol V2 markets are skipped.** These markets (Gamma `version: "v2"`, settled on ExchangeV3; some NYC temperature markets already run on it) need a different order signature, approvals and redemption. They no longer appear in market lists or search, and the engine and WeatherBot don't trade them. `poly buy`/`poly sell` on one of their tokens stops with an explanation instead of sending an order the exchange would reject.
+- **Protocol V2 holdings are marked `[V2]` on the Positions tab**, and buy, sell and close on them stop with a message pointing to polymarket.com. `poly market` on a V2 condition or token ID now says the market runs on Protocol V2, where it used to say not found.
 
 ### Fixed
 - **Positions load again** after Polymarket retired Data API v1 on 2026-11-02, which made every positions view fail with `HTTP 410: Data API v1 has been retired`. This covers the Positions and Balance tabs, `poly positions`, the observer's position sync and the wallet viewer. Positions now come from Data API v2. Up to 5,000 positions are listed, largest first, instead of v1's 500, and positions in archived markets are still listed.

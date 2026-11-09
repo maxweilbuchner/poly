@@ -512,6 +512,7 @@ mod tests {
             market_closed: false,
             won: None,
             redeemable: false,
+            protocol_v2: false,
         }
     }
 

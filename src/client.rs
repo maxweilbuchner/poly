@@ -261,8 +261,23 @@ fn is_supported_protocol(version: Option<&str>) -> bool {
     version.is_none_or(|v| v == "v1")
 }
 
-const PROTOCOL_V2_UNSUPPORTED: &str =
+pub const PROTOCOL_V2_UNSUPPORTED: &str =
     "this market runs on Polymarket Protocol V2 (ExchangeV3), which poly can't trade yet";
+
+/// Errs for a Protocol V2 market, so a lookup of one specific market names why
+/// it can't be shown instead of reporting it as not found.
+fn require_supported_protocol(gm: &GammaMarket) -> Result<()> {
+    if is_supported_protocol(gm.version.as_deref()) {
+        Ok(())
+    } else {
+        Err(AppError::Other(PROTOCOL_V2_UNSUPPORTED.into()))
+    }
+}
+
+/// Whether `e` is the Protocol V2 refusal from a single-market lookup.
+pub fn is_protocol_v2_error(e: &AppError) -> bool {
+    matches!(e, AppError::Other(inner) if inner.to_string() == PROTOCOL_V2_UNSUPPORTED)
+}
 
 #[derive(Deserialize)]
 struct TagEntry {
@@ -716,6 +731,7 @@ impl PolyClient {
                 None => return Ok(None),
             },
         };
+        require_supported_protocol(&gm)?;
         Ok(self.gamma_to_market(gm, true).await)
     }
 
@@ -748,7 +764,10 @@ impl PolyClient {
         );
         let markets: Vec<GammaMarket> = self.api_get(&url).await?;
         match markets.into_iter().next() {
-            Some(gm) => Ok(self.gamma_to_market(gm, true).await),
+            Some(gm) => {
+                require_supported_protocol(&gm)?;
+                Ok(self.gamma_to_market(gm, true).await)
+            }
             None => Ok(None),
         }
     }
@@ -1222,6 +1241,7 @@ impl PolyClient {
                     // Provisional: only kept below if the token resolved as a
                     // CTF winner.
                     redeemable,
+                    protocol_v2: false,
                 }
             })
             .collect();
@@ -1258,6 +1278,9 @@ impl PolyClient {
                 continue;
             };
             p.market_closed = t.closed.unwrap_or(false);
+            // Protocol V2 tokens report their module (`binary`, `neg_risk`, …)
+            // instead of `v1_ctf`; an unknown module stays V1.
+            p.protocol_v2 = !t.module.is_empty() && t.module != "v1_ctf";
             // Win/loss is the on-chain settlement payout of this outcome, not a
             // last-trade-price guess.
             p.won = if t.resolved.unwrap_or(false) {

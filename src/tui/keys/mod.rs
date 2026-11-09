@@ -387,6 +387,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn protocol_v2_position_refuses_trade_keys() {
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.positions = vec![crate::types::Position {
+            market_id: "0xv2".into(),
+            market_question: "q".into(),
+            outcome: "Yes".into(),
+            token_id: "3".into(),
+            size: 10.0,
+            avg_price: 0.5,
+            current_price: 0.5,
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: true,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+            protocol_v2: true,
+        }];
+        app.positions_list_state.select(Some(0));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for c in ['x', 's', 'b'] {
+            app.flash = None;
+            handle_key(&mut app, key(KeyCode::Char(c)), test_client(), &tx);
+            assert_eq!(app.current_screen(), Some(&Screen::MarketList), "'{c}'");
+            let (msg, _, is_err) = app.flash.as_ref().expect("flash");
+            assert!(*is_err && msg.contains("Protocol V2"), "'{c}': {msg}");
+        }
+    }
+
+    #[tokio::test]
     async fn global_slash_jumps_to_markets_search_from_other_tab() {
         let mut app = test_app();
         app.active_tab = Tab::Positions;

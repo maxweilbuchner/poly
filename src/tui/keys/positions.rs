@@ -79,6 +79,10 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('x') if !app.positions_focus_orders => {
             if let Some(idx) = app.positions_list_state.selected() {
                 if let Some(pos) = app.positions.get(idx) {
+                    if pos.protocol_v2 {
+                        app.set_error_flash(V2_POSITION_REFUSED);
+                        return;
+                    }
                     let token_id = pos.token_id.clone();
                     app.close_confirm_pos_idx = Some(idx);
                     app.order_form = OrderForm {
@@ -258,6 +262,10 @@ pub(super) fn handle_close_confirm_key(
     }
 }
 
+/// Flash shown when b/s/x is pressed on a Protocol V2 holding.
+const V2_POSITION_REFUSED: &str =
+    "Protocol V2 position — poly can't trade it yet; use polymarket.com";
+
 fn open_order_from_position(
     app: &mut App,
     client: &Arc<PolyClient>,
@@ -270,6 +278,10 @@ fn open_order_from_position(
         Some(p) => p,
         None => return,
     };
+    if pos.protocol_v2 {
+        app.set_error_flash(V2_POSITION_REFUSED);
+        return;
+    }
     let token_id = pos.token_id.clone();
     let outcome_name = pos.outcome.clone();
     let size = pos.size;

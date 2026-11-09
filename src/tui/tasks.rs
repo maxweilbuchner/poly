@@ -198,6 +198,12 @@ pub fn spawn_load_detail_by_id(
                     }
                 }
             }
+            // Protocol V2: a stub market built from position data below
+            // would be tradable, so surface the refusal instead.
+            Err(e) if crate::client::is_protocol_v2_error(&e) => {
+                let _ = tx.send(AppEvent::Error(e));
+                return;
+            }
             Err(_) => {
                 // Likely neg-risk (422) — search by question text
                 let found = if !market_question.is_empty() {
