@@ -35,6 +35,7 @@ pub use state::*;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crossterm::event::KeyCode;
 use tokio::sync::mpsc;
 
 use crate::client::{self, PolyClient};
@@ -276,6 +277,10 @@ async fn run_app(
     // select mode can hand the mouse back for native text selection and get
     // it re-armed afterwards without redundant escape writes.
     let mut mouse_reporting = true;
+    // In select mode the frame is frozen: background events are still handled
+    // but only a keypress redraws. Live cells (countdown, order book) changing
+    // under a native selection make the terminal drop it.
+    let mut redraw = true;
 
     loop {
         let want_reporting = app.mouse_reporting_wanted();
@@ -287,12 +292,15 @@ async fn run_app(
             }
         }
 
-        if let Err(e) = terminal.draw(|f| ui::render(f, &mut app)) {
-            return (Err(AppError::other(e)), app.setup_complete);
+        if redraw || !app.mouse_select_mode {
+            if let Err(e) = terminal.draw(|f| ui::render(f, &mut app)) {
+                return (Err(AppError::other(e)), app.setup_complete);
+            }
         }
 
         match rx.recv().await {
             Some(event) => {
+                redraw = select_mode_redraws_on(&event);
                 if events::handle_event(&mut app, event, Arc::clone(&client), &tx) {
                     break;
                 }
@@ -307,6 +315,16 @@ async fn run_app(
     // Leave with the mouse armed so the teardown MOUSE_OFF in `run` always
     // undoes a known state (writing it twice is harmless).
     (Ok(()), app.setup_complete)
+}
+
+/// Whether `event` should redraw a frame frozen by select mode: any keypress
+/// except arrows, which terminals send for wheel/trackpad scrolling while
+/// mouse reporting is off (alternate scroll).
+fn select_mode_redraws_on(event: &AppEvent) -> bool {
+    matches!(event, AppEvent::Key(k) if !matches!(
+        k.code,
+        KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+    ))
 }
 
 // ── Observer bootstrap ───────────────────────────────────────────────────────
@@ -731,6 +749,7 @@ fn test_market(id: &str, question: &str, volume: f64) -> Market {
 mod tests {
     use super::*;
     use crate::types::{Order, OrderStatus, Side};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use std::time::{Duration, Instant};
 
     // ── Tab switching ────────────────────────────────────────────────────────
@@ -798,6 +817,17 @@ mod tests {
         // Back on detail, the mode does not resurrect itself.
         app.screen_stack.pop();
         assert!(app.mouse_reporting_wanted());
+    }
+
+    #[test]
+    fn select_mode_frame_redraws_only_on_non_arrow_keys() {
+        let key = |code| AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert!(select_mode_redraws_on(&key(KeyCode::Char('v'))));
+        assert!(select_mode_redraws_on(&key(KeyCode::Esc)));
+        for code in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+            assert!(!select_mode_redraws_on(&key(code)), "{code:?} is scroll");
+        }
+        assert!(!select_mode_redraws_on(&AppEvent::Tick));
     }
 
     #[test]

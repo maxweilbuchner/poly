@@ -32,6 +32,9 @@ pub(super) fn handle_detail_key(
                 app.set_flash("Select mode off — mouse restored");
             }
         }
+        // In select mode terminals turn wheel/trackpad scrolling into arrow
+        // keys (alternate scroll); a sideways swipe must not cycle outcomes.
+        KeyCode::Left | KeyCode::Right if app.mouse_select_mode => {}
         KeyCode::Tab | KeyCode::Left | KeyCode::Right => {
             if let Some(market) = &app.selected_market {
                 let n = market.outcomes.len();

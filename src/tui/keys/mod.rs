@@ -343,6 +343,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arrows_do_not_cycle_outcomes_in_select_mode() {
+        let mut app = test_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.screen_stack.push(Screen::MarketDetail);
+        app.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
+
+        app.mouse_select_mode = true;
+        for code in [KeyCode::Left, KeyCode::Right] {
+            handle_key(&mut app, key(code), test_client(), &tx);
+            assert_eq!(app.detail_outcome_index, 0, "{code:?} is scroll here");
+        }
+
+        app.mouse_select_mode = false;
+        handle_key(&mut app, key(KeyCode::Right), test_client(), &tx);
+        assert_eq!(app.detail_outcome_index, 1);
+    }
+
+    #[tokio::test]
     async fn q_on_markets_opens_quit_confirm() {
         let mut app = test_app();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
