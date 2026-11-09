@@ -23,14 +23,14 @@ poly search "Trump" --limit 10
 poly market will-trump-win-the-2024-us-presidential-election
 poly market 0x<condition-id> --book
 poly book <token-id> --label Yes
-poly buy <token-id> 0.65 10
-poly sell <token-id> 0.90 10 --order-type FOK
+poly buy <token-id> 10 0.65
+poly sell <token-id> 10 0.90 --order-type FOK
 poly orders
 poly positions
 poly cancel <order-id>
 poly cancel-all
 poly balance
-poly buy <token-id> 0.65 10 --dry-run
+poly buy <token-id> 10 0.65 --dry-run
 ```
 
 ## Architecture
@@ -111,8 +111,8 @@ Two independent auth mechanisms:
 ## Key Constraints
 
 - Minimum order: 5 shares, $1.00 pUSD total cost
-- Price range: 0.01 – 0.99 (inclusive)
-- Size precision: 2 decimal places; cost precision: 4 decimal places
+- Price range: above 0, below 1, on the market's tick (0.01, 0.001 or 0.0025 — most markets are 0.001); the engine/bots keep a 0.01–0.99 policy band
+- Size precision: 2 decimal places; cost precision: size × price exactly (4dp on the cent grid, up to 6dp on finer ticks; FOK buys 2dp)
 - Token IDs are large decimal integers (from `clobTokenIds` in Gamma API response)
 - pUSD on Polygon has 6 decimals (1:1 USDC-backed via the Collateral Onramp)
 

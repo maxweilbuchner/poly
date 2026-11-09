@@ -112,8 +112,8 @@ fn submit_order(app: &mut App, client: Arc<PolyClient>, tx: &UnboundedSender<App
                 return;
             }
         };
-        if p <= 0.0 || p >= 1.0 {
-            app.set_flash("Price must be between 0.01 and 0.99");
+        if !crate::types::is_valid_order_price(p) {
+            app.set_flash(crate::types::ORDER_PRICE_RULE);
             return;
         }
         (p, app.order_form.order_type)
@@ -215,7 +215,7 @@ fn fill_max_size(app: &mut App) {
                 }
             } else {
                 match app.order_form.price_input.parse::<f64>() {
-                    Ok(p) if (0.01..=0.99).contains(&p) => p,
+                    Ok(p) if crate::types::is_valid_order_price(p) => p,
                     _ => {
                         app.set_flash("Enter a valid price first");
                         return;

@@ -1310,7 +1310,7 @@ impl PolyClient {
     /// Place a limit order on the CLOB.
     ///
     /// `token_id` is the CLOB token ID for the specific outcome.
-    /// `params.price` is in [0.01, 0.99].
+    /// `params.price` is in (0, 1), at most 4 decimals.
     /// `params.size` is the number of shares (min 5, min $1 USDC).
     /// Returns the CLOB `orderID` on success.
     ///
@@ -1337,10 +1337,8 @@ impl PolyClient {
         if !price.is_finite() || !size.is_finite() {
             return Err(AppError::Other("price and size must be finite".into()));
         }
-        if price <= 0.0 || price >= 1.0 {
-            return Err(AppError::Other(
-                "price must be between 0.01 and 0.99".into(),
-            ));
+        if !crate::types::is_valid_order_price(price) {
+            return Err(AppError::Other(crate::types::ORDER_PRICE_RULE.into()));
         }
         if size <= 0.0 {
             return Err(AppError::Other("size must be positive".into()));
@@ -1368,12 +1366,15 @@ impl PolyClient {
 
         // Round to CLOB-acceptable precision.
         // Market buy (FOK+Buy): maker=USDC cost (max 2dp), taker=shares (max 5dp).
-        // Limit orders (GTC/IOC) and sells: cost up to 4dp is accepted.
+        // Limit orders (GTC/IOC) and sells: cost carries size (2dp) × price
+        // decimals exactly — 4dp on the cent grid, 5 on 0.001, 6 on 0.0025 —
+        // so the implied price stays on the tick.
         let rounded_size = (size * 100.0).round() / 100.0;
         let cost_dp = if order_type == OrderType::Fok && side == Side::Buy {
             100.0
         } else {
-            10_000.0
+            let price_dp = crate::types::price_decimals(price).unwrap_or(4);
+            10f64.powi(2 + price_dp as i32)
         };
         let rounded_cost = (rounded_size * price * cost_dp).round() / cost_dp;
 

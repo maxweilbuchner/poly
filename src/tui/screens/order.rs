@@ -163,7 +163,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
     let price_error = !app.order_form.market_order
         && !app.order_form.price_input.is_empty()
         && !app.order_form.price_input.ends_with('.')
-        && price_parsed.is_some_and(|v| v > 0.0 && !(0.01..=0.99).contains(&v));
+        && price_parsed.is_some_and(|v| v > 0.0 && !crate::types::is_valid_order_price(v));
 
     // Size
     let size_focused = app.order_form.focused_field == 0;
@@ -214,7 +214,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         render_text_field(
             f,
             rows[4],
-            "Price (0.01–0.99)",
+            "Price (0–1)",
             &app.order_form.price_input,
             price_focused,
             price_error,

@@ -126,7 +126,7 @@ enum Command {
         /// Number of shares (min 5, min $1 total)
         size: f64,
 
-        /// Limit price in USD (0.01 – 0.99); omit when using --market
+        /// Limit price in USD (above 0, below 1, e.g. 0.65 or 0.9975); omit when using --market
         price: Option<f64>,
 
         /// Order type: GTC (default), FOK, IOC; ignored when --market is used
@@ -158,7 +158,7 @@ enum Command {
         /// Number of shares to sell
         size: f64,
 
-        /// Limit price in USD (0.01 – 0.99); omit when using --market
+        /// Limit price in USD (above 0, below 1, e.g. 0.65 or 0.9975); omit when using --market
         price: Option<f64>,
 
         /// Order type: GTC (default), FOK, IOC; ignored when --market is used
@@ -730,8 +730,8 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
     if !price.is_finite() || !size.is_finite() {
         return Err("Price and size must be finite numbers".into());
     }
-    if price <= 0.0 || price >= 1.0 {
-        return Err("Price must be between 0.01 and 0.99".into());
+    if !types::is_valid_order_price(price) {
+        return Err(types::ORDER_PRICE_RULE.into());
     }
     if size < 5.0 {
         return Err("Minimum order size is 5 shares".into());

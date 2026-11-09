@@ -180,6 +180,24 @@ impl std::fmt::Display for OrderType {
     }
 }
 
+/// Decimal places of `price` on the finest CLOB grid (0.0001, which also
+/// holds the 0.01, 0.001 and 0.0025 ticks), or `None` when it has more.
+pub fn price_decimals(price: f64) -> Option<u32> {
+    (2..=4).find(|&d| {
+        let scaled = price * 10f64.powi(d as i32);
+        (scaled - scaled.round()).abs() < 1e-6
+    })
+}
+
+/// Whether `price` can be sent as an order price: strictly between 0 and 1
+/// and on the 0.0001 grid. Whether it sits on the market's own tick is left
+/// to the CLOB, which rejects off-tick prices.
+pub fn is_valid_order_price(price: f64) -> bool {
+    price.is_finite() && price > 0.0 && price < 1.0 && price_decimals(price).is_some()
+}
+
+pub const ORDER_PRICE_RULE: &str = "Price must be above 0 and below 1, at most 4 decimals";
+
 /// A single (timestamp_ms, price) data point from the price-history API.
 pub type PricePoint = (u64, f64);
 
@@ -197,4 +215,22 @@ pub struct PlaceOrderParams {
     pub order_type: OrderType,
     pub expiry: Option<u64>,
     pub neg_risk: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_price_accepts_every_clob_tick_grid() {
+        for p in [0.01, 0.65, 0.99, 0.995, 0.001, 0.9975, 0.0025] {
+            assert!(is_valid_order_price(p), "{p}");
+        }
+        for p in [0.0, 1.0, -0.5, 0.12345, f64::NAN] {
+            assert!(!is_valid_order_price(p), "{p}");
+        }
+        assert_eq!(price_decimals(0.98), Some(2));
+        assert_eq!(price_decimals(0.995), Some(3));
+        assert_eq!(price_decimals(0.9975), Some(4));
+    }
 }

@@ -500,6 +500,42 @@ async fn test_place_order_gtc_buy_keeps_cost_at_4dp() {
 }
 
 #[tokio::test]
+async fn test_place_order_sub_cent_price_keeps_exact_cost() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "orderID": "0xtick"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    // 0.0025 tick: 10.37 × 0.9975 = 10.344075. Rounding the cost to 4dp
+    // (10.3441) would imply a price off the tick.
+    c.place_order(&order_params(0.9975, 10.37, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap();
+
+    let body = sent_order_body(&server).await;
+    assert_eq!(body["order"]["makerAmount"], "10344075");
+    assert_eq!(body["order"]["takerAmount"], "10370000");
+}
+
+#[tokio::test]
+async fn test_place_order_rejects_price_beyond_4_decimals() {
+    let server = MockServer::start().await;
+    let c = authed_client(&server);
+    let err = c
+        .place_order(&order_params(0.12345, 10.0, Side::Buy, OrderType::Gtc))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("4 decimals"), "{err}");
+}
+
+#[tokio::test]
 async fn test_place_order_success_false_is_api_error() {
     let server = MockServer::start().await;
 
