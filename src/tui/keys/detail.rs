@@ -27,7 +27,7 @@ pub(super) fn handle_detail_key(
             // of the screen). Cleared automatically on any navigation away.
             app.mouse_select_mode = !app.mouse_select_mode;
             if app.mouse_select_mode {
-                app.set_flash("Select mode — drag to select, copy with the terminal; v to exit");
+                app.set_flash("Select mode on");
             } else {
                 app.set_flash("Select mode off — mouse restored");
             }
