@@ -238,7 +238,7 @@ enum Command {
     #[command(
         display_order = 6,
         long_about = "Show price history for a market outcome\n\n\
-            Accepts a CLOB token ID (or a condition ID).\n  \
+            Accepts a CLOB token ID, or a condition ID (charts its first outcome).\n  \
             e.g.  poly price-history <token-id> --interval 1w --fidelity 60"
     )]
     PriceHistory {
@@ -1010,7 +1010,21 @@ async fn cmd_price_history(
             id, interval, fidelity
         ));
     }
-    let points = client.get_price_history(id, interval, fidelity).await?;
+    // prices-history takes token ids only; resolve a condition id to its
+    // first (Yes) outcome token.
+    let token_id = if id.starts_with("0x") {
+        match client.get_market_by_id(id).await? {
+            Some(m) if m.outcomes.first().is_some_and(|o| !o.token_id.is_empty()) => {
+                m.outcomes[0].token_id.clone()
+            }
+            _ => return Err(format!("No market with condition ID {}", id).into()),
+        }
+    } else {
+        id.to_string()
+    };
+    let points = client
+        .get_price_history(&token_id, interval, fidelity)
+        .await?;
     if json {
         println!(
             "{}",

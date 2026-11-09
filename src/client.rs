@@ -1639,35 +1639,57 @@ impl PolyClient {
             .unwrap_or(false)
     }
 
-    /// Fetch price history for a market from the Polymarket Data API.
+    /// Fetch price history for one outcome token from Data API v2.
     /// Returns a list of `(unix_timestamp, price)` pairs sorted oldest→newest.
     /// `interval` is e.g. `"1d"` or `"1w"`, `fidelity` is minutes per point (e.g. `60`).
+    /// The endpoint takes token ids only; a condition id is rejected.
     pub async fn get_price_history(
         &self,
-        condition_id: &str,
+        token_id: &str,
         interval: &str,
         fidelity: u32,
     ) -> Result<Vec<PricePoint>> {
-        // The prices-history endpoint lives on the CLOB host and accepts either a
-        // CLOB token ID or a condition ID in `market=`. (`data_url` 404s here.)
-        let url = format!(
-            "{}/prices-history?market={}&interval={}&fidelity={}",
-            self.clob_url, condition_id, interval, fidelity
-        );
-        let body: serde_json::Value = self.api_get(&url).await?;
-        let points = body
-            .get("history")
-            .and_then(|h| h.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|pt| {
-                        let t = pt.get("t")?.as_u64()?;
-                        let p = pt.get("p")?.as_f64()?;
-                        Some((t, p))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Vec<RawPoint>,
+            #[serde(default)]
+            pagination: Option<Pagination>,
+        }
+        #[derive(Deserialize)]
+        struct Pagination {
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct RawPoint {
+            timestamp: u64,
+            price: f64,
+        }
+
+        let mut points = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut params = vec![
+                ("token_id", token_id.to_string()),
+                ("interval", interval.to_string()),
+                ("bucket_seconds", (u64::from(fidelity) * 60).to_string()),
+            ];
+            if let Some(c) = cursor.take() {
+                params.push(("cursor", c));
+            }
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/v2/prices-history", self.data_url),
+                &params,
+            )
+            .map_err(AppError::other)?;
+            let page: Page = self.api_get(url.as_str()).await?;
+            points.extend(page.data.into_iter().map(|pt| (pt.timestamp, pt.price)));
+            cursor = page.pagination.and_then(|p| p.next_cursor);
+            if cursor.is_none() {
+                break;
+            }
+        }
         Ok(points)
     }
 
@@ -1964,11 +1986,11 @@ impl PolyClient {
         Ok((creds.api_key, creds.secret, creds.passphrase))
     }
 
-    /// Fetch the YES-token price from the CLOB `prices-history` API at
+    /// Fetch the YES-token price from Data API v2 `prices-history` as of
     /// `hours_before` hours before `end_date_unix` (Unix seconds).
     ///
-    /// Returns the closing price of the latest hourly candle whose timestamp
-    /// is ≤ `end_date_unix − hours_before × 3600`.  Returns `Ok(None)` when
+    /// `as_of` returns the last recorded price at or before
+    /// `end_date_unix − hours_before × 3600`.  Returns `Ok(None)` when
     /// no data is available for the requested window.
     pub async fn get_calibration_price(
         &self,
@@ -1977,18 +1999,19 @@ impl PolyClient {
         hours_before: u64,
     ) -> Result<Option<f64>> {
         #[derive(Deserialize)]
-        struct PricesHistory {
-            history: Vec<PricePoint>,
+        struct Page {
+            #[serde(default)]
+            data: Vec<RawPoint>,
         }
         #[derive(Deserialize)]
-        struct PricePoint {
-            t: i64,
-            p: f64,
+        struct RawPoint {
+            price: f64,
         }
 
+        let target_ts = end_date_unix - (hours_before * 3600) as i64;
         let url = format!(
-            "{}/prices-history?market={}&interval=all&fidelity=60",
-            self.clob_url, token_id,
+            "{}/v2/prices-history?token_id={}&as_of={}",
+            self.data_url, token_id, target_ts,
         );
         let resp = self
             .throttled_send(|| self.http.get(&url))
@@ -1997,15 +2020,8 @@ impl PolyClient {
         if !resp.status().is_success() {
             return Ok(None);
         }
-        let body: PricesHistory = resp.json().await?;
-        let target_ts = end_date_unix - (hours_before * 3600) as i64;
-        let price = body
-            .history
-            .iter()
-            .rev()
-            .find(|pt| pt.t <= target_ts)
-            .map(|pt| pt.p);
-        Ok(price)
+        let body: Page = resp.json().await?;
+        Ok(body.data.last().map(|pt| pt.price))
     }
 }
 

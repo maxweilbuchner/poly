@@ -206,15 +206,12 @@ pub(super) fn handle_event(
                         cancel_rx,
                     );
                 }
-                let outcome_names: Vec<String> =
-                    market.outcomes.iter().map(|o| o.name.clone()).collect();
                 let history_key = format!("{}:{}", market.condition_id, app.sparkline_interval);
                 if !app.price_history.contains_key(&history_key) {
                     tasks::spawn_load_price_history(
                         Arc::clone(&client),
                         tx.clone(),
-                        market.condition_id.clone(),
-                        outcome_names,
+                        &market,
                         app.sparkline_interval,
                     );
                 }

@@ -105,19 +105,11 @@ pub(super) fn handle_detail_key(
             if let Some(market) = app.selected_market.clone() {
                 app.order_books.clear();
                 app.loading = true;
-                let outcome_names: Vec<String> =
-                    market.outcomes.iter().map(|o| o.name.clone()).collect();
                 let interval = app.sparkline_interval;
                 // Invalidate cached price history so it re-fetches
                 let key = format!("{}:{}", market.condition_id, interval);
                 app.price_history.remove(&key);
-                tasks::spawn_load_price_history(
-                    Arc::clone(&client),
-                    tx.clone(),
-                    market.condition_id.clone(),
-                    outcome_names,
-                    interval,
-                );
+                tasks::spawn_load_price_history(Arc::clone(&client), tx.clone(), &market, interval);
                 tasks::spawn_load_detail(client, tx.clone(), market);
             }
         }
@@ -132,13 +124,10 @@ pub(super) fn handle_detail_key(
                 let interval = app.sparkline_interval;
                 let key = format!("{}:{}", market.condition_id, interval);
                 if !app.price_history.contains_key(&key) {
-                    let outcome_names: Vec<String> =
-                        market.outcomes.iter().map(|o| o.name.clone()).collect();
                     tasks::spawn_load_price_history(
                         Arc::clone(&client),
                         tx.clone(),
-                        market.condition_id.clone(),
-                        outcome_names,
+                        &market,
                         interval,
                     );
                 }

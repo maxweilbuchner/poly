@@ -156,16 +156,22 @@ async fn test_api_403_returns_api_error() {
 async fn test_get_price_history_parses_points() {
     let server = MockServer::start().await;
 
-    let body = r#"{"history":[{"t":1700000000,"p":0.60},{"t":1700003600,"p":0.65},{"t":1700007200,"p":0.70}]}"#;
+    let body = r#"{"data":[{"timestamp":1700000000,"price":0.60,"resolution_seconds":3600},
+        {"timestamp":1700003600,"price":0.65,"resolution_seconds":3600},
+        {"timestamp":1700007200,"price":0.70,"resolution_seconds":0}],
+        "pagination":{"limit":10000,"has_more":false,"next_cursor":null}}"#;
 
     Mock::given(method("GET"))
-        .and(path("/prices-history"))
+        .and(path("/v2/prices-history"))
+        .and(query_param("token_id", "123"))
+        .and(query_param("interval", "1d"))
+        .and(query_param("bucket_seconds", "3600"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let points = c.get_price_history("0xabc123", "1d", 60).await.unwrap();
+    let points = c.get_price_history("123", "1d", 60).await.unwrap();
 
     assert_eq!(points.len(), 3);
     assert_eq!(points[0].0, 1700000000);
@@ -174,19 +180,76 @@ async fn test_get_price_history_parses_points() {
 }
 
 #[tokio::test]
-async fn test_get_price_history_empty() {
+async fn test_get_price_history_follows_cursor() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/prices-history"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"history":[]}"#))
+        .and(path("/v2/prices-history"))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"data":[{"timestamp":1,"price":0.1}],"pagination":{"next_cursor":"abc"}}"#,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/prices-history"))
+        .and(query_param("cursor", "abc"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"data":[{"timestamp":2,"price":0.2}],"pagination":{"next_cursor":null}}"#,
+        ))
+        .expect(1)
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let points = c.get_price_history("0xabc123", "1d", 60).await.unwrap();
+    let points = c.get_price_history("123", "1w", 60).await.unwrap();
+
+    assert_eq!(points, vec![(1, 0.1), (2, 0.2)]);
+}
+
+#[tokio::test]
+async fn test_get_price_history_empty() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v2/prices-history"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"data":[],"pagination":{"next_cursor":null}}"#),
+        )
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let points = c.get_price_history("123", "1d", 60).await.unwrap();
 
     assert!(points.is_empty());
+}
+
+#[tokio::test]
+async fn test_get_calibration_price_queries_as_of_target() {
+    let server = MockServer::start().await;
+
+    // end 1_700_100_000, 24h before → as_of 1_700_013_600.
+    Mock::given(method("GET"))
+        .and(path("/v2/prices-history"))
+        .and(query_param("token_id", "123"))
+        .and(query_param("as_of", "1700013600"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"data":[{"timestamp":1700013000,"price":0.42}],"pagination":{"next_cursor":null}}"#,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let price = c
+        .get_calibration_price("123", 1_700_100_000, 24)
+        .await
+        .unwrap();
+
+    assert_eq!(price, Some(0.42));
 }
 
 // ── get_market_resolution ─────────────────────────────────────────────────────

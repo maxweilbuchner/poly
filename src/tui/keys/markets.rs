@@ -171,14 +171,11 @@ pub(super) fn handle_markets_key(
                     app.detail_outcome_index = 0;
                     app.description_expanded = false;
                     app.screen_stack.push(Screen::MarketDetail);
-                    let outcome_names: Vec<String> =
-                        market.outcomes.iter().map(|o| o.name.clone()).collect();
                     let interval = app.sparkline_interval;
                     tasks::spawn_load_price_history(
                         Arc::clone(&client),
                         tx.clone(),
-                        market.condition_id.clone(),
-                        outcome_names,
+                        &market,
                         interval,
                     );
                     tasks::spawn_load_detail(Arc::clone(&client), tx.clone(), market.clone());

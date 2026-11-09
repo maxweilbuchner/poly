@@ -262,19 +262,28 @@ pub fn spawn_load_detail_by_id(
 pub fn spawn_load_price_history(
     client: Arc<PolyClient>,
     tx: UnboundedSender<AppEvent>,
-    condition_id: String,
-    outcome_names: Vec<String>,
+    market: &Market,
     interval: &'static str,
 ) {
+    let condition_id = market.condition_id.clone();
+    let outcome_names: Vec<String> = market.outcomes.iter().map(|o| o.name.clone()).collect();
+    // prices-history takes token ids only: chart the first (Yes) outcome.
+    let Some(token_id) = market
+        .outcomes
+        .first()
+        .map(|o| o.token_id.clone())
+        .filter(|t| !t.is_empty())
+    else {
+        return;
+    };
     let fidelity = if interval == "1d" { 60 } else { 480 };
     tokio::spawn(async move {
         if let Ok(points) = client
-            .get_price_history(&condition_id, interval, fidelity)
+            .get_price_history(&token_id, interval, fidelity)
             .await
         {
-            // The prices-history endpoint returns aggregate market prices.
-            // We expose one series per market (labeled "Market") since the
-            // data API doesn't break out per-outcome prices in this endpoint.
+            // One token's history: binary markets derive the No series as
+            // 1 − p; anything else gets a single "Price" series.
             let data = if outcome_names.len() == 2 {
                 // Binary: Yes price = p, No price = 1 - p
                 let yes: Vec<PricePoint> = points.clone();
