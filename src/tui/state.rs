@@ -27,9 +27,6 @@ pub enum Tab {
     Positions,
     Balance,
     Analytics,
-    Observer,
-    WeatherBot,
-    Engine,
     Viewer,
 }
 
@@ -55,7 +52,6 @@ pub enum SortMode {
     Volume,
     EndDate,
     Probability,
-    LocalTime,
 }
 
 impl SortMode {
@@ -63,8 +59,7 @@ impl SortMode {
         match self {
             SortMode::Volume => SortMode::EndDate,
             SortMode::EndDate => SortMode::Probability,
-            SortMode::Probability => SortMode::LocalTime,
-            SortMode::LocalTime => SortMode::Volume,
+            SortMode::Probability => SortMode::Volume,
         }
     }
     pub fn label(&self) -> &'static str {
@@ -72,7 +67,6 @@ impl SortMode {
             SortMode::Volume => "vol",
             SortMode::EndDate => "end date",
             SortMode::Probability => "prob",
-            SortMode::LocalTime => "local time",
         }
     }
 }
@@ -340,11 +334,6 @@ pub struct App {
     /// Current interval for sparkline display: "1d" | "1w"
     pub sparkline_interval: &'static str,
 
-    /// Open-Meteo forecast state per condition_id (weather markets only).
-    pub forecasts: HashMap<String, ForecastState>,
-    /// Process-wide forecast cache; persisted to disk on shutdown.
-    pub forecast_cache: crate::forecast::Cache,
-
     // WebSocket order book feed — cancel signal for the active WS task
     pub ws_cancel: Option<tokio::sync::watch::Sender<bool>>,
     /// Timestamp of the last received order book update (WS or HTTP fallback).
@@ -438,74 +427,6 @@ pub struct App {
     /// Selection index into `viewer_recent` while the input bar is open. `None`
     /// means the user is typing freely; `Some(i)` means an MRU entry is highlighted.
     pub viewer_recent_selected: Option<usize>,
-
-    // Observer tab — METAR-driven stop-loss read-only view.
-    // None when no observer.toml is loaded; Some when the runtime is up.
-    pub observer_snapshot: Option<crate::observer::ObserverSnapshot>,
-    pub observer_disarmed: bool,
-    /// Shared with the observer runtime — flipped by the `o` keypress so the
-    /// executor sees the kill switch without going through the TUI event loop.
-    pub observer_disarmed_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    pub observer_selected: usize,
-    /// Line offset of the observer table viewport, so the wheel/arrows scroll
-    /// the list instead of moving an off-screen selection.
-    pub observer_scroll: usize,
-    /// True once the deferred observer bootstrap has spawned the runtime.
-    /// Prevents the Tick handler from re-bootstrapping on every Tick.
-    pub observer_runtime_started: bool,
-    /// Cancellation token for the currently-running observer runtime. We
-    /// keep a handle so re-discovery can tear it down before spawning a
-    /// fresh runtime against an expanded market set.
-    pub observer_runtime_cancel: Option<tokio_util::sync::CancellationToken>,
-    /// `condition_id` of each market the current runtime is watching, so
-    /// re-discovery can short-circuit when nothing has changed.
-    pub observer_market_keys: std::collections::HashSet<String>,
-    /// Tick counter at the last discovery run, used to throttle re-discovery
-    /// to ~5 s cadence rather than every Tick.
-    pub observer_last_discovery_tick: u64,
-
-    // WeatherBot tab — METAR-driven *entry* bot (buy locked-favorite brackets).
-    // Mirrors the observer fields; starts disarmed + dry-run every launch.
-    pub weatherbot_snapshot: Option<crate::weatherbot::WeatherBotSnapshot>,
-    /// Kill switch — **initialised `true`** so the bot never spends until armed.
-    pub weatherbot_disarmed: bool,
-    /// Shared with the entry executor; flipped by the `o` keypress.
-    pub weatherbot_disarmed_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    pub weatherbot_selected: usize,
-    pub weatherbot_runtime_started: bool,
-    pub weatherbot_runtime_cancel: Option<tokio_util::sync::CancellationToken>,
-    /// Live markets handle shared with the runtime; refreshed from `app.markets`
-    /// on the throttled discovery tick so discovery + YES asks stay current.
-    pub weatherbot_markets: Option<std::sync::Arc<tokio::sync::Mutex<Vec<Market>>>>,
-    pub weatherbot_last_discovery_tick: u64,
-    /// `group_key`s with a METAR poll that landed while the tab was not focused.
-    /// Drives the "new poll" dot; cleared when the tab is viewed.
-    pub weatherbot_unseen: HashSet<String>,
-    /// Scroll offset of the WeatherBot table's visible window.
-    pub weatherbot_scroll: usize,
-
-    // Engine tab — read-only window on the strategy engine's on-disk state.
-    /// Last loaded ledger + audit tail + risk config. `None` until the first load.
-    pub engine_snapshot: Option<Box<EngineSnapshot>>,
-    /// Selection + scroll offset of the decisions table.
-    pub engine_table_state: ratatui::widgets::TableState,
-    /// True while a load is in flight, so Tick doesn't stack duplicate reads.
-    pub engine_loading: bool,
-    /// When the last load completed, driving the periodic refresh.
-    pub engine_loaded_at: Option<Instant>,
-}
-
-/// Point-in-time read of the engine's on-disk state. Built entirely off the
-/// render thread (see `tasks::spawn_engine_status`) — the TUI never writes it.
-#[derive(Debug, Clone)]
-pub struct EngineSnapshot {
-    pub trades: Vec<crate::engine::ledger::EngineTrade>,
-    /// Most recent audit records, oldest-first.
-    pub audit: Vec<crate::engine::ledger::EngineAuditRecord>,
-    pub risk: crate::engine::risk::RiskConfig,
-    /// Set when `engine.toml` exists but failed to parse/validate; the risk
-    /// figures shown then come from defaults, not from what the engine runs.
-    pub config_error: Option<String>,
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -562,8 +483,6 @@ impl App {
             watchlist_only: false,
 
             price_history: HashMap::new(),
-            forecasts: HashMap::new(),
-            forecast_cache: crate::forecast::Cache::load_from_disk(),
             sparkline_interval: "1d",
 
             ws_cancel: None,
@@ -620,35 +539,6 @@ impl App {
             viewer_list_state: ratatui::widgets::ListState::default(),
             viewer_recent: crate::persist::load_viewer_recent(),
             viewer_recent_selected: None,
-
-            observer_snapshot: None,
-            // Arm/disarm is the single live/paper gate: armed places real exit
-            // sells, disarmed only paper-logs them. Start disarmed so going live
-            // is always an explicit opt-in (matches weatherbot).
-            observer_disarmed: true,
-            observer_disarmed_flag: None,
-            observer_selected: 0,
-            observer_scroll: 0,
-            observer_runtime_started: false,
-            observer_runtime_cancel: None,
-            observer_market_keys: std::collections::HashSet::new(),
-            observer_last_discovery_tick: 0,
-
-            weatherbot_snapshot: None,
-            weatherbot_disarmed: true,
-            weatherbot_disarmed_flag: None,
-            weatherbot_selected: 0,
-            weatherbot_runtime_started: false,
-            weatherbot_runtime_cancel: None,
-            weatherbot_markets: None,
-            weatherbot_last_discovery_tick: 0,
-            weatherbot_unseen: HashSet::new(),
-            weatherbot_scroll: 0,
-
-            engine_snapshot: None,
-            engine_table_state: ratatui::widgets::TableState::default(),
-            engine_loading: false,
-            engine_loaded_at: None,
         }
     }
 
@@ -828,21 +718,6 @@ impl App {
                     pb.total_cmp(&pa)
                 });
             }
-            SortMode::LocalTime => {
-                // Weather markets first, ordered by minutes-of-day at their
-                // resolution station; everything else falls to the bottom
-                // sorted by volume desc.
-                indices.sort_by(|&a, &b| {
-                    let ka = sort_key_local_time(&self.markets[a]);
-                    let kb = sort_key_local_time(&self.markets[b]);
-                    match (ka, kb) {
-                        (Some(ma), Some(mb)) => ma.cmp(&mb),
-                        (Some(_), None) => std::cmp::Ordering::Less,
-                        (None, Some(_)) => std::cmp::Ordering::Greater,
-                        (None, None) => self.markets[b].volume.total_cmp(&self.markets[a].volume),
-                    }
-                });
-            }
         }
 
         self.filtered_indices = indices;
@@ -870,23 +745,6 @@ impl App {
 
 /// Infers a display category for a market from its question + slug.
 /// The Gamma API no longer populates `category`/`tags` on market list endpoints.
-/// Minutes-since-airport-local-midnight for a weather market's resolution
-/// station, or `None` if not a weather market with a known ICAO/tz.
-fn sort_key_local_time(m: &crate::types::Market) -> Option<u32> {
-    use chrono::Timelike;
-    if market_category(m) != Some("Weather") {
-        return None;
-    }
-    let icao = crate::weather::weather_location(m)?.icao;
-    if icao.is_empty() {
-        return None;
-    }
-    let airport = crate::weather::lookup_airport(&icao)?;
-    let tz: chrono_tz::Tz = airport.tz.parse().ok()?;
-    let now = chrono::Utc::now().with_timezone(&tz);
-    Some(now.hour() * 60 + now.minute())
-}
-
 /// Format a signed PnL amount with 4 decimals. Values that round to zero
 /// render as `±0.0000` so a tiny-negative number doesn't display as the
 /// confusing `+-0.0000` (which happens when sign is computed on the raw
@@ -1132,14 +990,6 @@ pub(crate) fn market_category_from_parts(question: &str, slug: &str) -> Option<&
 
 // ── TUI event enum ───────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
-pub enum ForecastState {
-    Loading,
-    OutOfWindow,
-    Ready(crate::forecast::Forecast),
-    Failed(String),
-}
-
 pub enum AppEvent {
     Key(KeyEvent),
     Mouse(MouseEvent),
@@ -1201,28 +1051,6 @@ pub enum AppEvent {
     /// Startup-only: net worth history loaded from DB (no new data point written).
     NetWorthHistoryLoaded(Vec<(f64, f64)>),
 
-    /// Observer runtime published a new snapshot.
-    ObserverSnapshot(crate::observer::ObserverSnapshot),
-
-    /// Weather-bot runtime published a new snapshot.
-    WeatherBotSnapshot(crate::weatherbot::WeatherBotSnapshot),
-
-    /// Weather-bot alert: a live-eligible signal, or the kill switch tripping.
-    WeatherBotAlert(crate::weatherbot::Alert),
-
-    /// Engine tab: ledger, audit tail and risk config read from disk.
-    EngineStatusLoaded(Box<EngineSnapshot>),
-
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),
-
-    /// Open-Meteo ensemble forecast loaded for a weather market.
-    ForecastLoaded {
-        condition_id: String,
-        forecast: Box<crate::forecast::Forecast>,
-    },
-    ForecastFailed {
-        condition_id: String,
-        error: String,
-    },
 }

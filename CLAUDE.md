@@ -49,13 +49,9 @@ src/
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
 ├── error.rs      Typed error handling with actionable messages
-├── execution.rs  Plumbing shared by the bot executors (fill confirmation, retry safety, CLOB minimums)
-├── engine/       Strategy engine (`poly engine`): Strategy trait + registry (strategies/),
-│                 central RiskManager chokepoint (risk.rs), paper/live execution + settlement
-│                 (mod.rs), passive maker posting/reprice/expiry rules (maker.rs),
-│                 performance ledger + audit JSONL (ledger.rs), edge attribution across
-│                 both ledgers (report.rs, `poly engine report`). Paper-first: live
-│                 requires --live plus interactive confirmation, never a config default.
+├── weather.rs    Weather-market metadata: resolving airport (weather/location.rs,
+│                 weather/airports.rs) and the true local end-of-day that replaces
+│                 Gamma's noon-UTC endDate placeholder
 ├── tui/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent
@@ -111,7 +107,7 @@ Two independent auth mechanisms:
 ## Key Constraints
 
 - Minimum order: 5 shares, $1.00 pUSD total cost
-- Price range: above 0, below 1, on the market's tick (0.01, 0.001 or 0.0025 — most markets are 0.001); the engine/bots keep a 0.01–0.99 policy band
+- Price range: above 0, below 1, on the market's tick (0.01, 0.001 or 0.0025 — most markets are 0.001)
 - Size precision: 2 decimal places; cost precision: size × price exactly (4dp on the cent grid, up to 6dp on finer ticks; FOK buys 2dp)
 - Token IDs are large decimal integers (from `clobTokenIds` in Gamma API response)
 - pUSD on Polygon has 6 decimals (1:1 USDC-backed via the Collateral Onramp)
@@ -123,7 +119,6 @@ Copy `.env.example` to `.env`. Required for trading:
 - `POLY_API_KEY`, `POLY_API_SECRET`, `POLY_API_PASSPHRASE` — CLOB credentials
 - `POLYGON_RPC_URL` — Alchemy/Infura endpoint for on-chain balance checks
 - `POLY_FUNDER_ADDRESS` — optional proxy/funder wallet address
-- `POLY_ALERT_WEBHOOK` — optional URL that weather-bot alerts (live signal, kill-switch trip) are POSTed to
 
 Search and order book commands work without credentials.
 
@@ -173,7 +168,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 
 **Key types in `state.rs`:**
 - `App` — all TUI state (markets, positions, balance, filters, UI state)
-- `Tab` — `Markets | Positions | Balance | Analytics | Observer | WeatherBot | Engine | Viewer`
+- `Tab` — `Markets | Positions | Balance | Analytics | Viewer`
 - `Screen` — `MarketList | MarketDetail | OrderEntry | Help | QuitConfirm | Setup | ...`
 - `AppEvent` — all events (data loads, user actions, errors, WebSocket updates)
 

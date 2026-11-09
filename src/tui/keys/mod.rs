@@ -15,31 +15,25 @@ use super::theme;
 mod analytics;
 mod balance;
 mod detail;
-mod engine;
 mod markets;
 mod modals;
-mod observer;
 mod order;
 mod positions;
 mod viewer;
-mod weatherbot;
 
 pub use modals::root_menu_items;
 
 use analytics::handle_analytics_key;
 use balance::handle_balance_key;
 use detail::handle_detail_key;
-use engine::handle_engine_key;
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
-use observer::handle_observer_key;
 use order::handle_order_key;
 use positions::{
     handle_cancel_all_confirm_key, handle_close_confirm_key, handle_positions_key,
     handle_redeem_all_confirm_key, handle_redeem_confirm_key,
 };
 use viewer::handle_viewer_key;
-use weatherbot::handle_weatherbot_key;
 
 pub(super) fn handle_key(
     app: &mut App,
@@ -132,18 +126,6 @@ pub(super) fn handle_key(
             handle_viewer_key(app, key, client, tx);
             false
         }
-        Tab::Observer => {
-            handle_observer_key(app, key, client, tx);
-            false
-        }
-        Tab::WeatherBot => {
-            handle_weatherbot_key(app, key, client, tx);
-            false
-        }
-        Tab::Engine => {
-            handle_engine_key(app, key, client, tx);
-            false
-        }
     }
 }
 
@@ -173,9 +155,6 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Balance => vec![Screen::MarketList],
         Tab::Analytics => vec![Screen::MarketList],
         Tab::Viewer => vec![Screen::MarketList],
-        Tab::Observer => vec![Screen::MarketList],
-        Tab::WeatherBot => vec![Screen::MarketList],
-        Tab::Engine => vec![Screen::MarketList],
     };
 
     match tab {
@@ -219,23 +198,6 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
                 app.viewer_address_editing = true;
             }
         }
-        Tab::Observer => {
-            // Observer runtime is owned outside the TUI event loop; we only
-            // read the snapshot it publishes. Nothing to spawn on tab entry.
-        }
-        Tab::WeatherBot => {
-            // Viewing the tab marks every pending poll as seen, clearing the
-            // "new METAR" dots.
-            app.weatherbot_unseen.clear();
-        }
-        Tab::Engine => {
-            // Read-only: load the ledger + audit tail once on entry, then let
-            // the Tick handler keep it fresh while the tab stays visible.
-            if !app.engine_loading {
-                app.engine_loading = true;
-                tasks::spawn_engine_status(tx.clone());
-            }
-        }
     }
 }
 
@@ -275,9 +237,9 @@ pub(super) fn handle_mouse(
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                 // Tab bar clicked. Layout (each labelled span includes its
                 // own leading + trailing space, separators take 1 col):
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Observer │ 6 Viewer │ 7 WeatherBot │ 8 Engine "
-                //  0         1         2         3         4         5         6         7         8         9
-                //  0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer "
+                //  0         1         2         3         4         5         6
+                //  0123456789012345678901234567890123456789012345678901234567890123
                 let c = mouse.column;
                 let new_tab = if (1..=11).contains(&c) {
                     Some(Tab::Markets)
@@ -287,14 +249,8 @@ pub(super) fn handle_mouse(
                     Some(Tab::Balance)
                 } else if (39..=51).contains(&c) {
                     Some(Tab::Analytics)
-                } else if (53..=64).contains(&c) {
-                    Some(Tab::Observer)
-                } else if (66..=75).contains(&c) {
+                } else if (53..=62).contains(&c) {
                     Some(Tab::Viewer)
-                } else if (77..=90).contains(&c) {
-                    Some(Tab::WeatherBot)
-                } else if (92..=101).contains(&c) {
-                    Some(Tab::Engine)
                 } else {
                     None
                 };
@@ -382,7 +338,7 @@ mod tests {
         let mut app = test_app();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         handle_key(&mut app, key(KeyCode::Char('5')), test_client(), &tx);
-        assert_eq!(app.active_tab, Tab::Observer);
+        assert_eq!(app.active_tab, Tab::Viewer);
         assert_eq!(app.screen_stack, vec![Screen::MarketList]);
     }
 

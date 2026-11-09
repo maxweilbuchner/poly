@@ -1076,7 +1076,7 @@ impl PolyClient {
     ///
     /// Returns `Ok(None)` when the order is not found (a fully-matched FOK can
     /// drop out of the live `/data/order` store); callers should then fall back
-    /// to matched-order history. Used by the executor to confirm a sell filled.
+    /// to matched-order history. Backs `poly order`.
     pub async fn get_order_status(&self, order_id: &str) -> Result<Option<OrderFillStatus>> {
         let (auth, wallet) = self.require_auth()?;
         let path = format!("/data/order/{}", order_id);
@@ -1353,7 +1353,7 @@ impl PolyClient {
         let neg_risk = params.neg_risk;
 
         // Defensive backstop: this is the single chokepoint every order source
-        // (CLI, TUI, autonomous executor) funnels through, so validate here
+        // (CLI, TUI) funnels through, so validate here
         // rather than trust each caller. NaN/inf slip past range checks (all
         // comparisons with NaN are false) and `as u64` saturates them to a junk
         // amount, so reject non-finite values before anything is signed.
@@ -1504,9 +1504,9 @@ impl PolyClient {
         }
 
         // A 200 without an orderID means the order most likely landed but we
-        // can't track it. Surface as `Other` (fate unknown), NOT `Api`:
-        // executors treat `Api` as "definitely failed → safe to retry", and a
-        // retry here could double-submit.
+        // can't track it. Surface as `Other` (fate unknown), NOT `Api`: `Api`
+        // reads as "definitely failed → safe to retry", and a retry here could
+        // double-submit.
         let order_id = json
             .get("orderID")
             .and_then(|v| v.as_str())

@@ -104,31 +104,6 @@ pub(super) fn handle_event(
                 }
             }
 
-            // Observer bootstrap — runs once, when markets + positions are both loaded.
-            // Idempotent: subsequent Ticks no-op until `observer_runtime_started` flips.
-            super::bootstrap_observer_runtime(app, Arc::clone(&client), tx);
-
-            // WeatherBot entry runtime — spawned once markets load, then fed
-            // fresh markets on the throttled discovery cadence.
-            super::bootstrap_weatherbot_runtime(app, Arc::clone(&client), tx);
-
-            // Engine tab: re-read the ledger + audit tail every 5 s while
-            // visible. Disk-only, and the tab is read-only, so there is
-            // nothing to start or cancel — just a periodic refresh.
-            if app.active_tab == Tab::Engine
-                && !app.engine_loading
-                && !matches!(
-                    app.current_screen(),
-                    Some(Screen::QuitConfirm) | Some(Screen::Help)
-                )
-                && app
-                    .engine_loaded_at
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
-            {
-                app.engine_loading = true;
-                tasks::spawn_engine_status(tx.clone());
-            }
-
             // 10-minute net worth logging.
             // First run: ~30 s after startup.
             // Subsequent runs: 5 min after the last completed log (wall-clock).
@@ -221,12 +196,6 @@ pub(super) fn handle_event(
             app.order_book_updated_at = Some(Instant::now());
             app.loading = false;
             app.last_error = None;
-
-            if let Some(m) = app.selected_market.clone() {
-                if crate::tui::market_category(&m) == Some("Weather") {
-                    handle_weather_market_open(app, tx, &m);
-                }
-            }
         }
 
         AppEvent::OrderBookUpdated(books) => {
@@ -490,57 +459,6 @@ pub(super) fn handle_event(
             app.net_worth_history = history;
         }
 
-        AppEvent::ObserverSnapshot(snapshot) => {
-            app.observer_snapshot = Some(snapshot);
-        }
-
-        AppEvent::WeatherBotSnapshot(snapshot) => {
-            // Accumulate "new METAR" dots only for polls that arrived while the
-            // user was on another tab. When the WeatherBot tab is focused the
-            // poll counts as already-seen, so its dot never appears.
-            let viewing = app.active_tab == Tab::WeatherBot;
-            if !viewing {
-                for row in &snapshot.rows {
-                    if row.has_unseen_poll {
-                        app.weatherbot_unseen.insert(row.group_key.clone());
-                    }
-                }
-            }
-            // Keep selection + scroll in range as the row set changes.
-            let n = snapshot.rows.len();
-            if n == 0 {
-                app.weatherbot_selected = 0;
-            } else if app.weatherbot_selected >= n {
-                app.weatherbot_selected = n - 1;
-            }
-            app.weatherbot_snapshot = Some(snapshot);
-        }
-
-        AppEvent::WeatherBotAlert(alert) => {
-            // The runtime already rang the bell and posted the webhook; the TUI
-            // only owns the status-bar half of the alert.
-            let msg = alert.message();
-            if alert.kind.is_error() {
-                app.set_error_flash(msg);
-            } else {
-                app.set_flash(msg);
-            }
-        }
-
-        AppEvent::EngineStatusLoaded(snapshot) => {
-            // Keep the decisions selection in range as records accumulate.
-            let n = snapshot.audit.len();
-            match app.engine_table_state.selected() {
-                Some(_) if n == 0 => app.engine_table_state.select(None),
-                Some(i) if i >= n => app.engine_table_state.select(Some(n - 1)),
-                None if n > 0 => app.engine_table_state.select(Some(n - 1)),
-                _ => {}
-            }
-            app.engine_snapshot = Some(snapshot);
-            app.engine_loading = false;
-            app.engine_loaded_at = Some(Instant::now());
-        }
-
         AppEvent::ViewerPositionsLoaded(mut positions) => {
             positions.sort_by(|a, b| {
                 let va = b.size * b.current_price;
@@ -555,94 +473,6 @@ pub(super) fn handle_event(
                 app.viewer_list_state.select(Some(0));
             }
         }
-
-        AppEvent::ForecastLoaded {
-            condition_id,
-            forecast,
-        } => {
-            // Look up the ICAO + date so we can populate the cache as well.
-            if let Some(m) = app
-                .selected_market
-                .as_ref()
-                .filter(|m| m.condition_id == condition_id)
-                .cloned()
-            {
-                if let (Some(loc), Some(date)) = (
-                    crate::weather::weather_location(&m),
-                    crate::weather::resolution_date(&m),
-                ) {
-                    if !loc.icao.is_empty() {
-                        app.forecast_cache.insert(loc.icao, date, *forecast.clone());
-                        app.forecast_cache.save_to_disk();
-                    }
-                }
-            }
-            app.forecasts
-                .insert(condition_id, super::state::ForecastState::Ready(*forecast));
-        }
-
-        AppEvent::ForecastFailed {
-            condition_id,
-            error,
-        } => {
-            app.forecasts
-                .insert(condition_id, super::state::ForecastState::Failed(error));
-        }
     }
     false
-}
-
-/// Decide whether to fetch (or restore from cache) a forecast for a freshly
-/// opened weather market, and flash + log when the station/ICAO is unmappable.
-fn handle_weather_market_open(
-    app: &mut App,
-    tx: &UnboundedSender<AppEvent>,
-    market: &crate::types::Market,
-) {
-    use super::state::ForecastState;
-
-    let loc = match crate::weather::weather_location(market) {
-        Some(l) => l,
-        None => return,
-    };
-    if loc.icao.is_empty() {
-        tracing::warn!(question = %market.question, "weather market without ICAO — extractor needs prose pattern");
-        app.flash = Some((
-            "weather market without ICAO — extractor needs prose pattern".to_string(),
-            Instant::now(),
-            false,
-        ));
-        return;
-    }
-    let airport = match crate::weather::lookup_airport(&loc.icao) {
-        Some(a) => *a,
-        None => {
-            tracing::warn!(icao = %loc.icao, "unknown ICAO — run scripts/gen_airports.py");
-            app.flash = Some((
-                format!("unknown ICAO {} — run scripts/gen_airports.py", loc.icao),
-                Instant::now(),
-                false,
-            ));
-            return;
-        }
-    };
-    let date = match crate::weather::resolution_date(market) {
-        Some(d) => d,
-        None => return,
-    };
-    if crate::forecast::lead_days_in_window(date, chrono::Utc::now().date_naive()).is_none() {
-        app.forecasts
-            .insert(market.condition_id.clone(), ForecastState::OutOfWindow);
-        return;
-    }
-    if let Some(cached) = app.forecast_cache.get(&loc.icao, date) {
-        app.forecasts.insert(
-            market.condition_id.clone(),
-            ForecastState::Ready(cached.clone()),
-        );
-        return;
-    }
-    app.forecasts
-        .insert(market.condition_id.clone(), ForecastState::Loading);
-    super::tasks::spawn_load_forecast(tx.clone(), market.condition_id.clone(), airport, date);
 }

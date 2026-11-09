@@ -61,15 +61,12 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Positions | `2` | View open positions and orders, close/cancel/redeem |
 | Balance | `3` | Cash, allowance, positions, net worth summary + chart |
 | Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
-| Observer | `5` | METAR-driven stop-loss monitor for held weather markets (read-only) |
-| Viewer | `6` | Browse any wallet's portfolio by address |
-| WeatherBot | `7` | METAR-driven entry bot: auto-discovers open °C/°F temperature markets and flags/buys the locked favorite |
-| Engine | `8` | Strategy engine audit view: ledger performance, kill-switch state, trailing-EV sparkline, recent decisions (read-only) |
+| Viewer | `5` | Browse any wallet's portfolio by address |
 
 ### Key Bindings
 
 **Navigation**
-- `1`–`8` switch tabs, `Tab` cycles tabs/panels
+- `1`–`5` switch tabs, `Tab` cycles tabs/panels
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
@@ -108,20 +105,6 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `↑↓` / `jk` navigate positions, `Enter` open market detail
 - `r` refresh
 
-**Observer**
-- `↑↓` navigate the monitored-market list
-- `o` arm/disarm — the single live/paper switch. Armed places real exit sells; disarmed paper-logs would-be exits. Starts DISARMED every launch
-
-**WeatherBot**
-- `↑↓` navigate the watched-market list, `Enter` buy the flagged bracket
-- `o` arm/disarm — the single live/paper switch. Armed places real auto-buys; disarmed paper-trades only. Starts DISARMED every launch
-- A leading `●` marks markets with a new METAR reading since you last viewed the tab
-
-**Engine**
-- `↑↓` / `jk` navigate the decisions table (newest first), `Home`/`End` jump to newest/oldest
-- `r` reload the ledger + audit trail (also auto-refreshes every 5s while the tab is visible)
-- Read-only: the tab never starts, stops, or arms the engine — run it with `poly engine run <strategy>`
-
 ## CLI Commands
 
 ```bash
@@ -154,13 +137,6 @@ poly history --limit 20
 # Export
 poly export positions --output positions.csv
 poly export orders
-
-# Strategy engine (headless systematic trading)
-poly engine list                           # available strategies
-poly engine run lock-harvest               # paper-trade a strategy (default)
-poly engine run lock-harvest --live        # real orders (interactive confirm)
-poly engine status                         # ledger report: PnL, win rate, drawdown
-poly engine report                         # edge attribution by city and entry price
 
 # Utilities
 poly setup                                 # interactive credential wizard
@@ -202,17 +178,6 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 
 Environment variables (`POLY_PRIVATE_KEY`, `POLY_API_KEY`, etc.) and `.env` files always take priority over the config file.
 
-### Alert webhook
-
-`POLY_ALERT_WEBHOOK` — optional URL the WeatherBot POSTs an alert to when a signal clears every live gate (a real order is about to be placed) or when the trailing-EV kill switch trips:
-
-```json
-{"event": "live_signal", "market": "Tokyo ≥29°C", "detail": "5.00 @ 0.980 (net edge 0.0102)"}
-{"event": "kill_switch_tripped", "market": "", "detail": "trailing 40-trade net EV $-0.0120 < $0.0000 — real orders refused"}
-```
-
-Alerts fire on the transition into the state, not on every poll. The terminal bell and the status-bar flash always fire; the webhook is fire-and-forget with a 5s timeout, so an unreachable endpoint never affects trading or the UI. Leave it unset to keep alerting local.
-
 ## Building
 
 ```bash
@@ -236,8 +201,7 @@ src/
 ├── types.rs      Shared data types (Market, Order, Position, etc.)
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
-├── engine/       Strategy engine: pluggable strategies, central risk manager,
-│                 paper/live execution, settlement, performance ledger
+├── weather.rs    Weather-market metadata: resolving airport, true local end-of-day
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── error.rs      Typed error handling with actionable messages
 ├── tui/

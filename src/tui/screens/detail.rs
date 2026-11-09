@@ -20,22 +20,16 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let history_key = format!("{}:{}", condition_id, app.sparkline_interval);
     let has_history = app.price_history.contains_key(&history_key);
 
-    // Compute header height: borders + stats row + (weather forecast block)
-    // + description rows. Description is capped at 20% of available height
+    // Compute header height: borders + stats row + description rows. Description is capped at 20% of available height
     // unless 'e' was pressed to expand.
     let desc_lines = description_line_count(app, area.width, area.height);
-    let is_weather = app
-        .selected_market
-        .as_ref()
-        .is_some_and(|m| crate::tui::market_category(m) == Some("Weather"));
-    let forecast_rows: u16 = if is_weather { 4 } else { 0 }; // blank + header + high + low
     let desc_rows: u16 = if desc_lines > 0 {
         1 + desc_lines as u16 // blank + lines
     } else {
         0
     };
     let select_rows: u16 = if app.mouse_select_mode { 1 } else { 0 };
-    let header_height = 2 /* borders */ + 1 /* stats */ + forecast_rows + desc_rows + select_rows;
+    let header_height = 2 /* borders */ + 1 /* stats */ + desc_rows + select_rows;
 
     let chunks = if has_history {
         Layout::vertical([
@@ -131,28 +125,9 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
             let very_dim = Style::default().fg(theme::VERY_DIM);
             let sep = || Span::styled("  ·  ", very_dim);
 
-            // Stats line: "<icao> · <country> · <h:mm am/pm> local    Ends <countdown>  ·  Vol <v>  ·  Liq <l>"
+            // Stats line: "<category>    Ends <countdown>  ·  Vol <v>  ·  Liq <l>"
             let mut stats: Vec<Span> = vec![Span::styled("  ", Style::default())];
-            let is_weather = crate::tui::market_category(m) == Some("Weather");
-            if is_weather {
-                if let Some(loc) = crate::weather::weather_location(m) {
-                    if !loc.icao.is_empty() {
-                        stats.push(Span::styled(loc.icao.clone(), text));
-                        if !loc.country.is_empty() {
-                            stats.push(Span::styled(" · ", very_dim));
-                            stats.push(Span::styled(loc.country.clone(), text));
-                        }
-                        if let Some(t) = crate::weather::lookup_airport(&loc.icao)
-                            .and_then(crate::weather::local_time_now)
-                        {
-                            stats.push(Span::styled(" · ", very_dim));
-                            stats.push(Span::styled(t, text));
-                            stats.push(Span::styled(" local", dim));
-                        }
-                        stats.push(sep());
-                    }
-                }
-            } else if let Some(cat) = m.category.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(cat) = m.category.as_deref().filter(|s| !s.is_empty()) {
                 stats.push(Span::styled(cat.to_string(), text));
                 stats.push(sep());
             }
@@ -176,14 +151,6 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
             stats.push(Span::styled("Liq ", dim));
             stats.push(Span::styled(format_volume(m.liquidity), yellow));
             lines.push(Line::from(stats));
-
-            // Forecast block (weather markets only).
-            if is_weather {
-                lines.push(Line::from(""));
-                for line in render_forecast_lines(m, app) {
-                    lines.push(line);
-                }
-            }
 
             // Description, capped unless expanded
             let desc = m.description.as_deref().unwrap_or("");
@@ -439,87 +406,6 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
         }
     }
     lines
-}
-
-fn render_forecast_lines<'a>(m: &'a crate::types::Market, app: &'a App) -> Vec<Line<'static>> {
-    use crate::tui::state::ForecastState;
-    let dim = Style::default().fg(theme::DIM);
-    let very_dim = Style::default().fg(theme::VERY_DIM);
-    let text = Style::default().fg(theme::TEXT);
-
-    let header = |suffix: String| -> Line<'static> {
-        Line::from(vec![
-            Span::styled("  Forecast  ", Style::default().fg(theme::CYAN)),
-            Span::styled(suffix, very_dim),
-        ])
-    };
-
-    match app.forecasts.get(&m.condition_id) {
-        None | Some(ForecastState::Loading) => {
-            vec![header("fetching ECMWF ensemble…".to_string())]
-        }
-        Some(ForecastState::OutOfWindow) => {
-            vec![header("available within 2 days of resolution".to_string())]
-        }
-        Some(ForecastState::Failed(e)) => {
-            let msg = format!("unavailable: {}", truncate_err(e, 60));
-            vec![Line::from(vec![
-                Span::styled("  Forecast  ", Style::default().fg(theme::CYAN)),
-                Span::styled(msg, Style::default().fg(theme::ERROR)),
-            ])]
-        }
-        Some(ForecastState::Ready(f)) => {
-            let lead = match f.lead_days {
-                0 => "D+0 (today)".to_string(),
-                n => format!("D+{}", n),
-            };
-            let head = header(format!(
-                "ECMWF ensemble · {} members · {}",
-                f.high.members.len(),
-                lead
-            ));
-            let high = render_band("High", &f.high, f.high_anchor, dim, text, very_dim);
-            let low = render_band("Low ", &f.low, f.low_anchor, dim, text, very_dim);
-            vec![head, high, low]
-        }
-    }
-}
-
-fn render_band(
-    label: &'static str,
-    d: &crate::forecast::Distribution,
-    anchor: f64,
-    dim: Style,
-    text: Style,
-    very_dim: Style,
-) -> Line<'static> {
-    let (counts, lo, hi) = crate::forecast::histogram(&d.members);
-    let bars = crate::forecast::histogram_bars(&counts);
-    Line::from(vec![
-        Span::styled(format!("    {}  ", label), dim),
-        Span::styled(format!("{:>5.1}°C   ", d.mean), text),
-        Span::styled(
-            format!("p10 {:>5.1}  p90 {:>5.1}   ", d.p10, d.p90),
-            very_dim,
-        ),
-        Span::styled(bars, text),
-        Span::styled(format!("  {}–{}°C   ", lo, hi), very_dim),
-        Span::styled("anchor ", very_dim),
-        Span::styled(
-            format!("{:>5.1}°C", anchor),
-            Style::default().fg(theme::CYAN),
-        ),
-    ])
-}
-
-fn truncate_err(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max - 1).collect();
-        t.push('…');
-        t
-    }
 }
 
 #[cfg(test)]

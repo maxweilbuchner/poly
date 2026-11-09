@@ -587,8 +587,8 @@ async fn test_place_order_missing_order_id_is_other_not_api() {
     let server = MockServer::start().await;
 
     // HTTP 200 without success:false — the order most likely landed, but we
-    // can't track it. Must be AppError::Other (fate unknown): executors treat
-    // Api errors as definitely-failed and would retry, risking a double order.
+    // can't track it. Must be AppError::Other (fate unknown): Api errors read
+    // as definitely-failed, and a retry on one risks a double order.
     Mock::given(method("POST"))
         .and(path("/order"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

@@ -30,7 +30,6 @@ path = "src/main.rs"
 [dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
-tokio-util = "0.7"
 
 # HTTP client
 reqwest = { version = "0.13", features = ["json", "rustls"] }

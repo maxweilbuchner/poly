@@ -2,19 +2,15 @@ pub mod screens {
     pub mod analytics;
     pub mod balance;
     pub mod detail;
-    pub mod engine;
     pub mod markets;
-    pub mod observer;
     pub mod order;
     pub mod positions;
     pub mod setup;
     pub mod util;
     pub mod viewer;
-    pub mod weatherbot;
 }
 
 pub mod widgets {
-    pub mod ladder;
     pub mod order_book;
     pub mod status_bar;
     pub mod tab_bar;
@@ -208,12 +204,6 @@ async fn run_app(
     app.loading = true;
     tasks::spawn_load_markets(Arc::clone(&client), tx.clone(), app.max_markets);
 
-    // Observer runtime bootstrap is deferred until both app.markets and
-    // app.positions are loaded — that's when auto-discovery has enough
-    // information to build the configured ladder per held weather event.
-    // The Tick handler in events.rs polls for that condition and calls
-    // `bootstrap_observer_runtime` once.
-
     // Preload all tabs in the background so data is ready when the user switches.
     tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
     tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
@@ -329,267 +319,6 @@ fn select_mode_redraws_on(event: &AppEvent) -> bool {
     ))
 }
 
-// ── Observer bootstrap ───────────────────────────────────────────────────────
-
-/// Throttle re-discovery to ~5 s cadence. At 50 ms per Tick that's 100
-/// Ticks. Cheap enough to not matter on the render thread, but rare
-/// enough to avoid thrashing the spawned task tree.
-const OBSERVER_DISCOVERY_INTERVAL_TICKS: u64 = 100;
-
-/// Spawn or re-spawn the observer runtime against the latest auto-
-/// discovered + manual-override set of markets. Called from the Tick
-/// handler.
-///
-/// Re-runs discovery every ~5 s (throttled by Tick counter). If the
-/// discovered set has changed from what the current runtime is watching
-/// (e.g. more weather markets just finished paginating into
-/// `app.markets`, or the user closed a position), we cancel the running
-/// runtime and spawn a fresh one against the full set. This is the
-/// load-bearing fix for the "observer only sees 1 of my 8 positions"
-/// bug: previously bootstrap ran once and locked in whatever was in the
-/// cache at that instant.
-pub(crate) fn bootstrap_observer_runtime(
-    app: &mut App,
-    client: Arc<PolyClient>,
-    tx: &mpsc::UnboundedSender<AppEvent>,
-) {
-    // Throttle: only re-discover every N Ticks.
-    if app.observer_runtime_started
-        && app.tick.saturating_sub(app.observer_last_discovery_tick)
-            < OBSERVER_DISCOVERY_INTERVAL_TICKS
-    {
-        return;
-    }
-    if app.markets.is_empty() || app.positions_refreshed_at.is_none() {
-        return;
-    }
-    app.observer_last_discovery_tick = app.tick;
-
-    // 1) Discover from live positions × all markets.
-    let mut discovered = crate::observer::auto_discover_markets(&app.positions, &app.markets);
-    // 2) Manual override from observer.toml: replaces discovered entries
-    //    with the same condition_id, then appends any new ones.
-    let manual_cfg_path = crate::observer::ObserverConfig::default_path();
-    let (execution, manual_label) = if manual_cfg_path.exists() {
-        match crate::observer::ObserverConfig::load_from(&manual_cfg_path) {
-            Ok(cfg) => {
-                for m in cfg.markets {
-                    if let Some(idx) = discovered
-                        .iter()
-                        .position(|d| d.condition_id == m.condition_id)
-                    {
-                        discovered[idx] = m;
-                    } else {
-                        discovered.push(m);
-                    }
-                }
-                (cfg.execution, "manual override active")
-            }
-            Err(e) => {
-                tracing::warn!("observer.toml invalid: {}", e);
-                app.set_flash(format!("observer.toml invalid: {}", e));
-                (crate::observer::ExecutionConfig::default(), "auto-discover")
-            }
-        }
-    } else {
-        (crate::observer::ExecutionConfig::default(), "auto-discover")
-    };
-
-    if discovered.is_empty() {
-        return;
-    }
-
-    // Did the watched-market set actually change? Skip the heavy spawn
-    // dance when nothing's new.
-    let new_keys: std::collections::HashSet<String> =
-        discovered.iter().map(|m| m.condition_id.clone()).collect();
-    if app.observer_runtime_started && new_keys == app.observer_market_keys {
-        return;
-    }
-
-    // Tear down any prior runtime so its per-market tasks unwind before
-    // we spawn duplicates.
-    if let Some(old_cancel) = app.observer_runtime_cancel.take() {
-        old_cancel.cancel();
-    }
-
-    let cfg = Arc::new(crate::observer::ObserverConfig {
-        markets: discovered,
-        execution,
-    });
-
-    let audit_path = crate::observer::AuditLog::default_path();
-    let audit = match crate::observer::AuditLog::open(audit_path) {
-        Ok(a) => Arc::new(a),
-        Err(e) => {
-            tracing::warn!("observer audit log open failed: {}", e);
-            Arc::new(
-                crate::observer::AuditLog::open(
-                    std::env::temp_dir().join("poly_observer_audit.jsonl"),
-                )
-                .expect("temp audit log"),
-            )
-        }
-    };
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let disarmed = Arc::new(std::sync::atomic::AtomicBool::new(app.observer_disarmed));
-    app.observer_disarmed_flag = Some(Arc::clone(&disarmed));
-
-    let mut rx = crate::observer::spawn_observer_runtime(
-        Arc::clone(&client),
-        Arc::clone(&cfg),
-        Arc::clone(&audit),
-        Arc::clone(&disarmed),
-        cancel.clone(),
-    );
-    app.observer_snapshot = Some(crate::observer::initial_snapshot(cfg.as_ref()));
-    let was_started = app.observer_runtime_started;
-    app.observer_runtime_started = true;
-    app.observer_runtime_cancel = Some(cancel.clone());
-    let added = new_keys.difference(&app.observer_market_keys).count();
-    let removed = app.observer_market_keys.difference(&new_keys).count();
-    app.observer_market_keys = new_keys;
-    if was_started {
-        app.set_flash(format!(
-            "observer updated: {} markets (+{} -{})",
-            cfg.markets.len(),
-            added,
-            removed,
-        ));
-    } else {
-        app.set_flash(format!(
-            "observer started: {} markets ({})",
-            cfg.markets.len(),
-            manual_label
-        ));
-    }
-
-    let tx_obs = tx.clone();
-    tokio::spawn(async move {
-        while rx.changed().await.is_ok() {
-            let snap = rx.borrow().clone();
-            if tx_obs.send(AppEvent::ObserverSnapshot(snap)).is_err() {
-                break;
-            }
-        }
-        cancel.cancel();
-    });
-}
-
-// ── WeatherBot bootstrap ─────────────────────────────────────────────────────
-
-/// Throttle re-discovery / markets-refresh to ~5 s cadence (matches observer).
-const WEATHERBOT_DISCOVERY_INTERVAL_TICKS: u64 = 100;
-
-/// Spawn the weather-bot entry runtime once `app.markets` is populated, then on
-/// each throttled Tick refresh the shared markets handle so the runtime's own
-/// dynamic discovery + YES asks stay current. Unlike the observer the watched
-/// set is managed *inside* the runtime (its supervisor spawns/cancels per-ICAO
-/// pollers), so we never re-spawn — we only feed it fresh markets.
-pub(crate) fn bootstrap_weatherbot_runtime(
-    app: &mut App,
-    client: Arc<PolyClient>,
-    tx: &mpsc::UnboundedSender<AppEvent>,
-) {
-    // Throttle: act at most every N Ticks.
-    if app.weatherbot_runtime_started
-        && app.tick.saturating_sub(app.weatherbot_last_discovery_tick)
-            < WEATHERBOT_DISCOVERY_INTERVAL_TICKS
-    {
-        return;
-    }
-    if app.markets.is_empty() {
-        return;
-    }
-    app.weatherbot_last_discovery_tick = app.tick;
-
-    // Already running: just push the latest markets into the shared handle so
-    // the runtime sees new asks / newly-discovered ladders.
-    if app.weatherbot_runtime_started {
-        if let Some(shared) = &app.weatherbot_markets {
-            let shared = Arc::clone(shared);
-            let snapshot = app.markets.clone();
-            tokio::spawn(async move {
-                *shared.lock().await = snapshot;
-            });
-        }
-        return;
-    }
-
-    // First start: build config, audit log, shared state, and spawn.
-    let config = match crate::weatherbot::WeatherBotConfig::load_or_default(
-        &crate::weatherbot::WeatherBotConfig::default_path(),
-    ) {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            tracing::warn!("weatherbot.toml invalid: {}", e);
-            app.set_flash(format!("weatherbot.toml invalid: {}", e));
-            Arc::new(crate::weatherbot::WeatherBotConfig::default())
-        }
-    };
-
-    let audit_path = crate::weatherbot::audit::AuditLog::default_path();
-    let audit = match crate::weatherbot::audit::AuditLog::open(audit_path) {
-        Ok(a) => Arc::new(a),
-        Err(e) => {
-            tracing::warn!("weatherbot audit log open failed: {}", e);
-            Arc::new(
-                crate::weatherbot::audit::AuditLog::open(
-                    std::env::temp_dir().join("poly_weatherbot_audit.jsonl"),
-                )
-                .expect("temp weatherbot audit log"),
-            )
-        }
-    };
-
-    let markets = Arc::new(tokio::sync::Mutex::new(app.markets.clone()));
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let disarmed = Arc::new(std::sync::atomic::AtomicBool::new(app.weatherbot_disarmed));
-    app.weatherbot_disarmed_flag = Some(Arc::clone(&disarmed));
-    app.weatherbot_markets = Some(Arc::clone(&markets));
-
-    // Alerts (live signal / kill-switch trip) come back over their own
-    // channel; the runtime rings the bell and posts the webhook itself, and the
-    // TUI turns each one into a status-bar flash.
-    let (alert_tx, mut alert_rx) = mpsc::unbounded_channel::<crate::weatherbot::Alert>();
-
-    let mut rx = crate::weatherbot::spawn_weatherbot_runtime(
-        Arc::clone(&client),
-        Arc::clone(&config),
-        Arc::clone(&audit),
-        markets,
-        Arc::clone(&disarmed),
-        Some(alert_tx),
-        cancel.clone(),
-    );
-    app.weatherbot_snapshot = Some(crate::weatherbot::initial_snapshot(
-        app.weatherbot_disarmed,
-        &config,
-    ));
-    app.weatherbot_runtime_started = true;
-    app.weatherbot_runtime_cancel = Some(cancel.clone());
-
-    let tx_alert = tx.clone();
-    tokio::spawn(async move {
-        while let Some(alert) = alert_rx.recv().await {
-            if tx_alert.send(AppEvent::WeatherBotAlert(alert)).is_err() {
-                break;
-            }
-        }
-    });
-
-    let tx_wb = tx.clone();
-    tokio::spawn(async move {
-        while rx.changed().await.is_ok() {
-            let snap = rx.borrow().clone();
-            if tx_wb.send(AppEvent::WeatherBotSnapshot(snap)).is_err() {
-                break;
-            }
-        }
-        cancel.cancel();
-    });
-}
-
 // ── Test helpers ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -632,8 +361,6 @@ pub fn test_app() -> App {
         watchlist: HashSet::new(),
         watchlist_only: false,
         price_history: std::collections::HashMap::new(),
-        forecasts: std::collections::HashMap::new(),
-        forecast_cache: crate::forecast::Cache::new(),
         sparkline_interval: "1d",
         ws_cancel: None,
         order_book_updated_at: None,
@@ -681,29 +408,6 @@ pub fn test_app() -> App {
         viewer_list_state: ratatui::widgets::ListState::default(),
         viewer_recent: Vec::new(),
         viewer_recent_selected: None,
-        observer_snapshot: None,
-        observer_disarmed: false,
-        observer_disarmed_flag: None,
-        observer_selected: 0,
-        observer_scroll: 0,
-        observer_runtime_started: false,
-        observer_runtime_cancel: None,
-        observer_market_keys: std::collections::HashSet::new(),
-        observer_last_discovery_tick: 0,
-        weatherbot_snapshot: None,
-        weatherbot_disarmed: true,
-        weatherbot_disarmed_flag: None,
-        weatherbot_selected: 0,
-        weatherbot_runtime_started: false,
-        weatherbot_runtime_cancel: None,
-        weatherbot_markets: None,
-        weatherbot_last_discovery_tick: 0,
-        weatherbot_unseen: std::collections::HashSet::new(),
-        weatherbot_scroll: 0,
-        engine_snapshot: None,
-        engine_table_state: ratatui::widgets::TableState::default(),
-        engine_loading: false,
-        engine_loaded_at: None,
     }
 }
 
@@ -860,8 +564,7 @@ mod tests {
         let s = SortMode::Volume;
         assert_eq!(s.next(), SortMode::EndDate);
         assert_eq!(s.next().next(), SortMode::Probability);
-        assert_eq!(s.next().next().next(), SortMode::LocalTime);
-        assert_eq!(s.next().next().next().next(), SortMode::Volume);
+        assert_eq!(s.next().next().next(), SortMode::Volume);
     }
 
     #[test]

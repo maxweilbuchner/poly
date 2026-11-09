@@ -9,7 +9,6 @@ use ratatui::{
 use super::util::{pad_left, pad_right, truncate};
 use crate::tui::{market_category, theme, App};
 use crate::types::Market;
-use crate::weather::weather_location;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let (list_area, search_area) = if app.search_mode || !app.search_query.is_empty() {
@@ -182,22 +181,6 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let mrows: Vec<MRow> = filtered
         .iter()
         .filter_map(|m| {
-            let loc_str: String = market_category(m)
-                .filter(|c| *c == "Weather")
-                .and_then(|_| weather_location(m))
-                .filter(|loc| !loc.icao.is_empty())
-                .map(|loc| {
-                    let local = crate::weather::lookup_airport(&loc.icao)
-                        .and_then(crate::weather::local_time_now)
-                        .map(|t| format!(" · {}", t))
-                        .unwrap_or_default();
-                    if loc.country.is_empty() {
-                        format!("{}{}", loc.icao, local)
-                    } else {
-                        format!("{}·{}{}", loc.icao, loc.country, local)
-                    }
-                })
-                .unwrap_or_default();
             let lead = lead_cell(m);
             let vol_str = format_volume(m.volume);
             let vol_color = volume_color(m.volume);
@@ -214,7 +197,6 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             };
             Some(MRow {
                 question: m.question.clone(),
-                loc_str,
                 starred: app.watchlist.contains(&m.condition_id),
                 lead,
                 vol_str,
@@ -255,25 +237,12 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .max()
         .unwrap_or(0)
         .max("Category".len());
-    const LOC_CAP: usize = 22;
-    let max_loc = mrows
-        .iter()
-        .map(|r| r.loc_str.chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(LOC_CAP);
-    let max_loc = if max_loc > 0 {
-        max_loc.max("Location".len())
-    } else {
-        0
-    };
-
     // ── Responsive layout ────────────────────────────────────────────────────
     // Row left side: highlight "▸ "(2) + gutter "★●"(2) + " "(1) + q_width
     // Right cluster (flush-right against panel border):
-    //   [Loc] "    " prices_block "  · " vol "  · " [Ends "  · "] cat
-    // Degradation order as window shrinks: question truncates → drop Loc →
-    // drop Ends → drop probability bar (label + % only).
+    //   "    " prices_block "  · " vol "  · " [Ends "  · "] cat
+    // Degradation order as window shrinks: question truncates → drop Ends →
+    // drop probability bar (label + % only).
     const Q_MIN: usize = 20;
     const Q_MAX: usize = 70;
     let prices_full = (max_label + 2 + BAR_W + 2 + max_pct).max("Prices".len());
@@ -287,25 +256,23 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let fixed_left = 2 /* borders */ + 2 /* highlight */ + 2 /* gutter */ + 1 /* gap */;
     let area_w = area.width as usize;
 
-    // Tier table: (show_loc, show_ends, prices_w)
-    let tiers: [(bool, bool, usize); 4] = [
-        (max_loc > 0, true, prices_full),
-        (false, true, prices_full),
-        (false, false, prices_full),
-        (false, false, prices_compact),
+    // Tier table: (show_ends, prices_w)
+    let tiers: [(bool, usize); 3] = [
+        (true, prices_full),
+        (false, prices_full),
+        (false, prices_compact),
     ];
-    let right_width = |show_loc: bool, show_ends: bool, prices_w: usize| -> usize {
-        let loc_block = if show_loc { 2 + max_loc } else { 0 };
+    let right_width = |show_ends: bool, prices_w: usize| -> usize {
         let ends_block = if show_ends { 4 + max_ends } else { 0 };
-        loc_block + 4 + prices_w + 4 + max_vol + ends_block + 4 + max_cat
+        4 + prices_w + 4 + max_vol + ends_block + 4 + max_cat
     };
-    let (show_loc, show_ends, prices_col_w) = tiers
+    let (show_ends, prices_col_w) = tiers
         .iter()
         .copied()
-        .find(|&(l, e, p)| fixed_left + Q_MIN + right_width(l, e, p) <= area_w)
-        .unwrap_or((false, false, prices_compact));
+        .find(|&(e, p)| fixed_left + Q_MIN + right_width(e, p) <= area_w)
+        .unwrap_or((false, prices_compact));
     let show_bar = prices_col_w == prices_full;
-    let right_w = right_width(show_loc, show_ends, prices_col_w);
+    let right_w = right_width(show_ends, prices_col_w);
 
     let avail_for_q = area_w.saturating_sub(fixed_left + right_w);
     let q_width = avail_for_q
@@ -324,13 +291,6 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     ];
     if spacer > 0 {
         header_spans.push(Span::raw(" ".repeat(spacer)));
-    }
-    if show_loc {
-        header_spans.push(Span::raw("  "));
-        header_spans.push(Span::styled(
-            pad_right("Location".to_string(), max_loc),
-            Style::default().fg(theme::DIM),
-        ));
     }
     header_spans.extend(vec![
         Span::raw("    "),
@@ -366,8 +326,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .into_iter()
         .map(|r| {
             build_row(
-                r, q_width, spacer, show_loc, show_ends, show_bar, max_loc, max_label, max_vol,
-                max_ends, max_cat,
+                r, q_width, spacer, show_ends, show_bar, max_label, max_vol, max_ends, max_cat,
             )
         })
         .collect();
@@ -395,7 +354,6 @@ const BAR_W: usize = 12;
 
 struct MRow {
     question: String,
-    loc_str: String,
     starred: bool,
     lead: Option<LeadCell>,
     vol_str: String,
@@ -412,10 +370,8 @@ fn build_row(
     r: MRow,
     q_width: usize,
     spacer: usize,
-    show_loc: bool,
     show_ends: bool,
     show_bar: bool,
-    max_loc: usize,
     max_label: usize,
     max_vol: usize,
     max_ends: usize,
@@ -423,7 +379,6 @@ fn build_row(
 ) -> ListItem<'static> {
     let MRow {
         question,
-        loc_str,
         starred,
         lead,
         vol_str,
@@ -464,16 +419,7 @@ fn build_row(
         spans.push(Span::raw(" ".repeat(spacer)));
     }
 
-    if show_loc {
-        spans.push(Span::raw("  "));
-        let loc_t = truncate(&loc_str, max_loc);
-        spans.push(Span::styled(
-            pad_right(loc_t, max_loc),
-            Style::default().fg(theme::VERY_DIM),
-        ));
-    }
-
-    // Plain spacer (no orphan bullet) between Market/Loc and Prices.
+    // Plain spacer (no orphan bullet) between Market and Prices.
     spans.push(Span::raw("    "));
     let prices_col_w = if show_bar {
         max_label + 2 + BAR_W + 2 + 4

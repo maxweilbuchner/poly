@@ -79,11 +79,8 @@ pub(super) fn handle_viewer_key(
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Observer, client, tx),
-        KeyCode::Char('6') => {} // already here
-        KeyCode::Char('7') => switch_tab(app, Tab::WeatherBot, client, tx),
-        KeyCode::Char('8') => switch_tab(app, Tab::Engine, client, tx),
-        KeyCode::Tab => switch_tab(app, Tab::WeatherBot, client, tx),
+        KeyCode::Char('5') => {} // already here
+        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);

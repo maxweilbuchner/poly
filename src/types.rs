@@ -150,8 +150,7 @@ pub struct Position {
 }
 
 /// Terminal-ish fill state of a single order, fetched from `/data/order/<id>`.
-/// Used by the StopLossExecutor to confirm an IOC sell actually filled (in full
-/// or in part) before recording the position as exited.
+/// Shown by `poly order`.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct OrderFillStatus {

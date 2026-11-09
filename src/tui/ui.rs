@@ -8,10 +8,7 @@ use ratatui::{
 
 use super::{
     root_menu_items,
-    screens::{
-        analytics, balance, detail, engine, markets, observer, order, positions, setup, viewer,
-        weatherbot,
-    },
+    screens::{analytics, balance, detail, markets, order, positions, setup, viewer},
     theme,
     widgets::{status_bar, tab_bar},
     App, Screen, Tab,
@@ -53,9 +50,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Tab::Balance => balance::render(f, content, app),
             Tab::Analytics => analytics::render(f, content, app),
             Tab::Viewer => viewer::render(f, content, app),
-            Tab::Observer => observer::render(f, content, app),
-            Tab::WeatherBot => weatherbot::render(f, content, app),
-            Tab::Engine => engine::render(f, content, app),
         },
     }
 
@@ -324,7 +318,7 @@ fn render_help(f: &mut Frame, area: Rect) {
 
     left.push(Line::from(Span::styled("  Navigation", h)));
     for (key, desc) in [
-        ("1 … 8", "Switch tabs"),
+        ("1 … 5", "Switch tabs"),
         ("Tab", "Cycle tabs / switch panels"),
         ("↑ ↓  /  j k", "Navigate lists"),
         ("Esc", "Go back / close"),
@@ -442,19 +436,6 @@ fn render_help(f: &mut Frame, area: Rect) {
         ("w", "Regression: WLS ↔ OLS"),
         ("c", "Copy DB path"),
         ("o", "Open data folder"),
-    ] {
-        right.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    right.push(Line::from(""));
-    right.push(Line::from(Span::styled("  WeatherBot", h)));
-    for (key, desc) in [
-        ("↑ ↓", "Navigate flagged markets"),
-        ("Enter", "Buy the flagged bracket"),
-        ("o", "Arm / disarm auto-buy"),
     ] {
         right.push(Line::from(vec![
             Span::styled(format!("  {:>12}  ", key), k),
@@ -730,9 +711,6 @@ mod tests {
             Tab::Positions,
             Tab::Balance,
             Tab::Analytics,
-            Tab::Observer,
-            Tab::WeatherBot,
-            Tab::Engine,
             Tab::Viewer,
         ] {
             let mut app = test_app();

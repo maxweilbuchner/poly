@@ -17,7 +17,6 @@
 //! | `POLYGON_RPC_URL`     | RPC endpoint for on-chain balance/redemption       |
 //! | `POLY_CONFIG`         | Config file path override                          |
 //! | `POLY_CLOB_URL`       | CLOB base URL override (staging, mocks)            |
-//! | `POLY_ALERT_WEBHOOK`  | URL that weather-bot alerts are POSTed to          |
 //! | `XDG_CONFIG_HOME`     | Config directory root (default `~/.config`)        |
 //! | `XDG_DATA_HOME`       | Data directory root (default `~/.local/share`)     |
 //! | `RUST_LOG`            | Enables file logging; filter read by `tracing`     |
@@ -160,15 +159,6 @@ pub fn env_credentials() -> EnvCredentials {
 /// mocks, endpoint migrations).
 pub fn clob_url_override() -> Option<String> {
     std::env::var("POLY_CLOB_URL").ok()
-}
-
-/// `POLY_ALERT_WEBHOOK` — URL the weather bot POSTs alerts to (live signal,
-/// kill-switch trip). Absent or blank → alerting stays local (bell + flash).
-pub fn alert_webhook() -> Option<String> {
-    std::env::var("POLY_ALERT_WEBHOOK")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 /// Whether `RUST_LOG` is set (the filter itself is consumed by
