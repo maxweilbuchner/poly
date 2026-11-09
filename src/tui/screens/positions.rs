@@ -223,14 +223,14 @@ fn render_positions(f: &mut Frame, area: Rect, app: &mut App) {
         .positions
         .iter()
         .map(|p| {
-            // Prefer the end_date fetched with the position (covers expired/low-volume markets).
-            // Fall back to the in-memory market list for markets still actively loaded.
-            p.end_date.clone().or_else(|| {
-                app.markets
-                    .iter()
-                    .find(|m| m.condition_id == p.market_id)
-                    .and_then(|m| m.end_date.clone())
-            })
+            // Prefer the in-memory market list (full timestamp) for markets still
+            // loaded; fall back to the position's own date-only end_date, which
+            // covers expired/low-volume markets.
+            app.markets
+                .iter()
+                .find(|m| m.condition_id == p.market_id)
+                .and_then(|m| m.end_date.clone())
+                .or_else(|| p.end_date.clone())
         })
         .collect();
 

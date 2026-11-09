@@ -1,5 +1,5 @@
 use poly::client::PolyClient;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -441,4 +441,178 @@ async fn test_place_order_http_error_is_api_error() {
         AppError::Api { status, .. } => assert_eq!(status, 400),
         other => panic!("expected Api error, got: {other:?}"),
     }
+}
+
+// ── positions (Data API v2) ───────────────────────────────────────────────────
+
+const WALLET: &str = "0x1111111111111111111111111111111111111111";
+
+fn v2_position(token: &str, cond: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "token_id": token,
+        "condition_id": cond,
+        "title": format!("Market {cond}"),
+        "outcome": "Yes",
+        "current_size": 5.0,
+        "total_size": 99.0,
+        "avg_price": 0.4,
+        "current_price": 0.5,
+        "realized_pnl": 1.25,
+        "unrealized_pnl": 0.5,
+        "end_date": "2099-01-01",
+        "negative_risk": false,
+        "redeemable": false
+    });
+    row.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    row
+}
+
+fn v2_token(
+    token: &str,
+    module: &str,
+    closed: bool,
+    final_price: Option<f64>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "token_id": token,
+        "module": module,
+        "closed": closed,
+        "resolved": final_price.is_some(),
+        "final_price": final_price
+    })
+}
+
+async fn mount_positions_pages(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/v2/positions"))
+        .and(query_param("user", WALLET))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [
+                v2_position("1", "0xopen", serde_json::json!({})),
+                v2_position("2", "0xwon", serde_json::json!({"redeemable": true})),
+                v2_position("3", "0xlost", serde_json::json!({"redeemable": true})),
+            ],
+            "pagination": {"limit": 1000, "has_more": true, "next_cursor": "c2"}
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/positions"))
+        .and(query_param("user", WALLET))
+        .and(query_param("cursor", "c2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [
+                v2_position("4", "0xnegrisk", serde_json::json!({"redeemable": true, "negative_risk": true})),
+                v2_position("5", "0xv2", serde_json::json!({"redeemable": true, "end_date": "1970-01-01"})),
+            ],
+            "pagination": {"limit": 1000, "has_more": false, "next_cursor": null}
+        })))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn test_get_positions_v2_paginates_and_maps_resolution() {
+    let server = MockServer::start().await;
+    mount_positions_pages(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/tokens"))
+        .and(query_param("token_id", "1,2,3,4,5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [
+                v2_token("1", "v1_ctf", false, None),
+                v2_token("2", "v1_ctf", true, Some(1.0)),
+                v2_token("3", "v1_ctf", true, Some(0.0)),
+                v2_token("4", "v1_ctf", true, Some(1.0)),
+                v2_token("5", "binary", true, Some(1.0)),
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let ps = c.get_positions_for_address(WALLET).await.unwrap();
+    let ids: Vec<&str> = ps.iter().map(|p| p.token_id.as_str()).collect();
+    assert_eq!(ids, ["1", "2", "3", "4", "5"], "both pages, in order");
+
+    let open = &ps[0];
+    assert_eq!(open.market_id, "0xopen");
+    assert_eq!(
+        open.size, 5.0,
+        "size is current_size, not lifetime total_size"
+    );
+    assert_eq!(open.avg_price, 0.4);
+    assert_eq!(open.current_price, 0.5);
+    assert_eq!(open.realized_pnl, 1.25);
+    assert_eq!(open.unrealized_pnl, 0.5);
+    assert_eq!(open.end_date.as_deref(), Some("2099-01-01"));
+    assert!(!open.market_closed);
+    assert_eq!(open.won, None);
+    assert!(!open.redeemable);
+
+    let won = &ps[1];
+    assert!(won.market_closed);
+    assert_eq!(won.won, Some(true));
+    assert!(won.redeemable, "resolved CTF winner is redeemable");
+
+    let lost = &ps[2];
+    assert_eq!(lost.won, Some(false));
+    assert!(
+        !lost.redeemable,
+        "a held loser is not offered for redemption"
+    );
+
+    let neg = &ps[3];
+    assert!(neg.neg_risk);
+    assert_eq!(neg.won, Some(true));
+    assert!(!neg.redeemable, "neg-risk redemption is not supported");
+
+    let v2 = &ps[4];
+    assert_eq!(v2.won, Some(true));
+    assert!(
+        !v2.redeemable,
+        "Protocol V2 positions can't go through CTF redeem"
+    );
+    assert_eq!(v2.end_date, None, "1970-01-01 is the no-date sentinel");
+}
+
+#[tokio::test]
+async fn test_get_positions_v2_tokens_failure_keeps_positions() {
+    let server = MockServer::start().await;
+    mount_positions_pages(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/tokens"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let ps = c.get_positions_for_address(WALLET).await.unwrap();
+    assert_eq!(ps.len(), 5);
+    assert!(ps
+        .iter()
+        .all(|p| !p.market_closed && p.won.is_none() && !p.redeemable));
+}
+
+#[tokio::test]
+async fn test_get_positions_v2_null_data_is_empty() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/positions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": null,
+            "pagination": {"next_cursor": null}
+        })))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    assert!(c
+        .get_positions_for_address(WALLET)
+        .await
+        .unwrap()
+        .is_empty());
 }

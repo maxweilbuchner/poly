@@ -1083,241 +1083,174 @@ impl PolyClient {
     pub async fn get_positions(&self) -> Result<Vec<Position>> {
         let (_auth, wallet) = self.require_auth()?;
         let address = self.funder_address.unwrap_or(wallet.address());
-        let address_str = format!("{:#x}", address);
-
-        let url = format!(
-            "{}/positions?user={}&sizeThreshold=0.1&limit=500",
-            self.data_url, address_str
-        );
-        #[derive(Deserialize)]
-        struct RawPosition {
-            #[serde(rename = "asset", default)]
-            asset: String,
-            #[serde(rename = "conditionId", default)]
-            condition_id: String,
-            #[serde(rename = "outcome", default)]
-            outcome: Option<String>,
-            #[serde(rename = "title", default)]
-            title: Option<String>,
-            #[serde(rename = "size", default)]
-            size: Option<serde_json::Value>,
-            #[serde(rename = "avgPrice", default)]
-            avg_price: Option<serde_json::Value>,
-            #[serde(rename = "curPrice", default)]
-            cur_price: Option<serde_json::Value>,
-            #[serde(rename = "realizedPnl", default)]
-            realized_pnl: Option<serde_json::Value>,
-            #[serde(rename = "cashPnl", default)]
-            cash_pnl: Option<serde_json::Value>,
-        }
-
-        let raw: Vec<RawPosition> = self.api_get(&url).await?;
-        let mut positions: Vec<Position> = raw
-            .into_iter()
-            .map(|p| Position {
-                market_id: p.condition_id,
-                market_question: p.title.unwrap_or_default(),
-                outcome: p.outcome.unwrap_or_default(),
-                token_id: p.asset,
-                size: parse_value_f64(&p.size).unwrap_or(0.0),
-                avg_price: parse_value_f64(&p.avg_price).unwrap_or(0.0),
-                current_price: parse_value_f64(&p.cur_price).unwrap_or(0.0),
-                realized_pnl: parse_value_f64(&p.realized_pnl).unwrap_or(0.0),
-                unrealized_pnl: parse_value_f64(&p.cash_pnl).unwrap_or(0.0),
-                end_date: None,
-                neg_risk: false,
-                market_closed: false,
-                won: None,
-                redeemable: false,
-            })
-            .collect();
-
-        // Fetch end_dates for each unique market concurrently.
-        // Many positions are for expired/low-volume markets not in the cached market list,
-        // so we resolve them directly from the Gamma API here.
-        use futures_util::future::join_all;
-        use std::collections::{HashMap, HashSet};
-
-        let unique_ids: Vec<String> = positions
-            .iter()
-            .map(|p| p.market_id.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-
-        let futs: Vec<_> = unique_ids
-            .iter()
-            .map(|cid| {
-                let url = format!("{}/markets/{}", self.gamma_url, cid);
-                let http = self.http.clone();
-                let sem = self.api_semaphore.clone();
-                let cid = cid.clone();
-                async move {
-                    let result: Option<(Option<String>, bool, bool, Option<String>)> = async {
-                        let _permit = sem.acquire().await.ok();
-                        let r = send_with_retry(|| http.get(&url)).await.ok()?;
-                        if !r.status().is_success() {
-                            return None;
-                        }
-                        let gm: GammaMarket = r.json().await.ok()?;
-                        let resolution =
-                            derive_resolution(gm.outcomes.as_deref(), gm.outcome_prices.as_deref());
-                        Some((gm.end_date, gm.neg_risk, gm.closed, resolution))
-                    }
-                    .await;
-                    let (end_date, neg_risk, closed, resolution) =
-                        result.unwrap_or((None, false, false, None));
-                    (cid, end_date, neg_risk, closed, resolution)
-                }
-            })
-            .collect();
-
-        let market_map: HashMap<String, (Option<String>, bool, bool, Option<String>)> =
-            join_all(futs)
-                .await
-                .into_iter()
-                .map(|(cid, end_date, neg_risk, closed, resolution)| {
-                    (cid, (end_date, neg_risk, closed, resolution))
-                })
-                .collect();
-
-        for p in &mut positions {
-            if let Some((end_date, neg_risk, closed, resolution)) = market_map.get(&p.market_id) {
-                p.end_date = end_date.clone();
-                p.neg_risk = *neg_risk;
-                p.market_closed = *closed;
-                // Win/loss is the actual market resolution (winning outcome from
-                // `outcomePrices`), not a last-trade-price guess: a position that
-                // truly won but last traded at 0.93 must still read "won" and be
-                // redeemable. A position is redeemable when the market is closed,
-                // this outcome won, and the market is not neg-risk (which uses a
-                // different adapter contract not yet supported here).
-                p.won = if *closed {
-                    resolution
-                        .as_ref()
-                        .map(|win| win.eq_ignore_ascii_case(&p.outcome))
-                } else {
-                    None
-                };
-                p.redeemable = *closed && p.won == Some(true) && !*neg_risk;
-            }
-        }
-
-        Ok(positions)
+        self.fetch_positions(&format!("{:#x}", address)).await
     }
 
     /// List positions for an arbitrary address (public endpoint, no auth required).
     pub async fn get_positions_for_address(&self, address: &str) -> Result<Vec<Position>> {
-        let url = format!(
-            "{}/positions?user={}&sizeThreshold=0.1&limit=500",
-            self.data_url, address
-        );
+        self.fetch_positions(address).await
+    }
+
+    /// Held positions of `address` from Data API v2, enriched with on-chain
+    /// resolution from `/v2/tokens`.
+    async fn fetch_positions(&self, address: &str) -> Result<Vec<Position>> {
+        #[derive(Deserialize)]
+        #[serde(bound(deserialize = "T: Deserialize<'de>"))]
+        struct Page<T> {
+            #[serde(default)]
+            data: Option<Vec<T>>,
+            #[serde(default)]
+            pagination: Option<Pagination>,
+        }
+        #[derive(Deserialize)]
+        struct Pagination {
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
         #[derive(Deserialize)]
         struct RawPosition {
-            #[serde(rename = "asset", default)]
-            asset: String,
-            #[serde(rename = "conditionId", default)]
+            #[serde(default)]
+            token_id: String,
+            #[serde(default)]
             condition_id: String,
-            #[serde(rename = "outcome", default)]
+            #[serde(default)]
             outcome: Option<String>,
-            #[serde(rename = "title", default)]
+            #[serde(default)]
             title: Option<String>,
-            #[serde(rename = "size", default)]
-            size: Option<serde_json::Value>,
-            #[serde(rename = "avgPrice", default)]
+            // `current_size` is the holding; `total_size` is lifetime shares bought.
+            #[serde(default)]
+            current_size: Option<serde_json::Value>,
+            #[serde(default)]
             avg_price: Option<serde_json::Value>,
-            #[serde(rename = "curPrice", default)]
-            cur_price: Option<serde_json::Value>,
-            #[serde(rename = "realizedPnl", default)]
+            #[serde(default)]
+            current_price: Option<serde_json::Value>,
+            #[serde(default)]
             realized_pnl: Option<serde_json::Value>,
-            #[serde(rename = "cashPnl", default)]
-            cash_pnl: Option<serde_json::Value>,
+            #[serde(default)]
+            unrealized_pnl: Option<serde_json::Value>,
+            #[serde(default)]
+            end_date: Option<String>,
+            #[serde(default)]
+            negative_risk: Option<bool>,
+            #[serde(default)]
+            redeemable: Option<bool>,
+        }
+        #[derive(Deserialize)]
+        struct RawToken {
+            #[serde(default)]
+            token_id: String,
+            #[serde(default)]
+            module: String,
+            #[serde(default)]
+            closed: Option<bool>,
+            #[serde(default)]
+            resolved: Option<bool>,
+            #[serde(default)]
+            final_price: Option<f64>,
         }
 
-        let raw: Vec<RawPosition> = self.api_get(&url).await?;
+        // `status` defaults to OPEN, which includes settled-but-unredeemed
+        // positions; the default dust floor (0.1 shares) matches v1's
+        // `sizeThreshold=0.1`. Archived markets are excluded unless asked for.
+        // Pages come sorted by current value (largest first); stop after
+        // MAX_PAGES so a whale wallet in the viewer can't fan out into
+        // thousands of rows and hundreds of token lookups.
+        const MAX_PAGES: usize = 5;
+        let mut raw: Vec<RawPosition> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut params = vec![
+                ("user", address.to_string()),
+                ("limit", "1000".to_string()),
+                ("include_archived", "true".to_string()),
+            ];
+            if let Some(c) = cursor.take() {
+                params.push(("cursor", c));
+            }
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/v2/positions", self.data_url),
+                &params,
+            )
+            .map_err(AppError::other)?;
+            let page: Page<RawPosition> = self.api_get(url.as_str()).await?;
+            raw.extend(page.data.unwrap_or_default());
+            cursor = page.pagination.and_then(|p| p.next_cursor);
+            if cursor.is_none() {
+                break;
+            }
+        }
+
         let mut positions: Vec<Position> = raw
             .into_iter()
-            .map(|p| Position {
-                market_id: p.condition_id,
-                market_question: p.title.unwrap_or_default(),
-                outcome: p.outcome.unwrap_or_default(),
-                token_id: p.asset,
-                size: parse_value_f64(&p.size).unwrap_or(0.0),
-                avg_price: parse_value_f64(&p.avg_price).unwrap_or(0.0),
-                current_price: parse_value_f64(&p.cur_price).unwrap_or(0.0),
-                realized_pnl: parse_value_f64(&p.realized_pnl).unwrap_or(0.0),
-                unrealized_pnl: parse_value_f64(&p.cash_pnl).unwrap_or(0.0),
-                end_date: None,
-                neg_risk: false,
-                market_closed: false,
-                won: None,
-                redeemable: false,
-            })
-            .collect();
-
-        // Enrich with Gamma API data (end_date, neg_risk, closed).
-        use futures_util::future::join_all;
-        use std::collections::{HashMap, HashSet};
-
-        let unique_ids: Vec<String> = positions
-            .iter()
-            .map(|p| p.market_id.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-
-        let futs: Vec<_> = unique_ids
-            .iter()
-            .map(|cid| {
-                let url = format!("{}/markets/{}", self.gamma_url, cid);
-                let http = self.http.clone();
-                let sem = self.api_semaphore.clone();
-                let cid = cid.clone();
-                async move {
-                    let result: Option<(Option<String>, bool, bool, Option<String>)> = async {
-                        let _permit = sem.acquire().await.ok();
-                        let r = send_with_retry(|| http.get(&url)).await.ok()?;
-                        if !r.status().is_success() {
-                            return None;
-                        }
-                        let gm: GammaMarket = r.json().await.ok()?;
-                        let resolution =
-                            derive_resolution(gm.outcomes.as_deref(), gm.outcome_prices.as_deref());
-                        Some((gm.end_date, gm.neg_risk, gm.closed, resolution))
-                    }
-                    .await;
-                    let (end_date, neg_risk, closed, resolution) =
-                        result.unwrap_or((None, false, false, None));
-                    (cid, end_date, neg_risk, closed, resolution)
+            .map(|p| {
+                let redeemable = p.redeemable.unwrap_or(false);
+                Position {
+                    market_id: p.condition_id,
+                    market_question: p.title.unwrap_or_default(),
+                    outcome: p.outcome.unwrap_or_default(),
+                    token_id: p.token_id,
+                    size: parse_value_f64(&p.current_size).unwrap_or(0.0),
+                    avg_price: parse_value_f64(&p.avg_price).unwrap_or(0.0),
+                    current_price: parse_value_f64(&p.current_price).unwrap_or(0.0),
+                    realized_pnl: parse_value_f64(&p.realized_pnl).unwrap_or(0.0),
+                    unrealized_pnl: parse_value_f64(&p.unrealized_pnl).unwrap_or(0.0),
+                    // `1970-01-01` is the API's "no end date" sentinel.
+                    end_date: p
+                        .end_date
+                        .filter(|d| !d.is_empty() && !d.starts_with("1970-01-01")),
+                    neg_risk: p.negative_risk.unwrap_or(false),
+                    market_closed: false,
+                    won: None,
+                    // Provisional: only kept below if the token resolved as a
+                    // CTF winner.
+                    redeemable,
                 }
             })
             .collect();
 
-        let market_map: HashMap<String, (Option<String>, bool, bool, Option<String>)> =
-            join_all(futs)
-                .await
-                .into_iter()
-                .map(|(cid, end_date, neg_risk, closed, resolution)| {
-                    (cid, (end_date, neg_risk, closed, resolution))
-                })
-                .collect();
+        // Resolution per token, at most 50 ids per `/v2/tokens` call. A failed
+        // lookup leaves those positions unresolved rather than failing the list.
+        let token_ids: Vec<String> = positions.iter().map(|p| p.token_id.clone()).collect();
+        let urls = token_ids
+            .chunks(50)
+            .map(|chunk| {
+                reqwest::Url::parse_with_params(
+                    &format!("{}/v2/tokens", self.data_url),
+                    &[("token_id", chunk.join(","))],
+                )
+                .map_err(AppError::other)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let pages = futures_util::future::join_all(
+            urls.iter()
+                .map(|u| self.api_get::<Page<RawToken>>(u.as_str())),
+        )
+        .await;
+        let tokens: std::collections::HashMap<String, RawToken> = pages
+            .into_iter()
+            .filter_map(|r| r.ok())
+            .flat_map(|page| page.data.unwrap_or_default())
+            .map(|t| (t.token_id.clone(), t))
+            .collect();
 
         for p in &mut positions {
-            if let Some((end_date, neg_risk, closed, resolution)) = market_map.get(&p.market_id) {
-                p.end_date = end_date.clone();
-                p.neg_risk = *neg_risk;
-                p.market_closed = *closed;
-                // Win/loss from the actual resolution, not a price cutoff (see
-                // `get_positions`).
-                p.won = if *closed {
-                    resolution
-                        .as_ref()
-                        .map(|win| win.eq_ignore_ascii_case(&p.outcome))
-                } else {
-                    None
-                };
-                p.redeemable = *closed && p.won == Some(true) && !*neg_risk;
-            }
+            let held_redeemable = p.redeemable;
+            p.redeemable = false;
+            let Some(t) = tokens.get(&p.token_id) else {
+                continue;
+            };
+            p.market_closed = t.closed.unwrap_or(false);
+            // Win/loss is the on-chain settlement payout of this outcome, not a
+            // last-trade-price guess.
+            p.won = if t.resolved.unwrap_or(false) {
+                t.final_price.map(|fp| fp > 0.5)
+            } else {
+                None
+            };
+            // Only CTF (`v1_ctf`) non-neg-risk winners can be redeemed through
+            // `redeemPositions`; Protocol V2 positions use a different contract.
+            p.redeemable =
+                held_redeemable && p.won == Some(true) && !p.neg_risk && t.module == "v1_ctf";
         }
 
         Ok(positions)
