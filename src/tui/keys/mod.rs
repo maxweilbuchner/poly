@@ -188,7 +188,6 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
                     app.db_path.clone(),
                     tx.clone(),
                     Arc::clone(&client),
-                    app.calibration_hours,
                 );
             }
         }

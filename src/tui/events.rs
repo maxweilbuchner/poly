@@ -352,13 +352,11 @@ pub(super) fn handle_event(
                     app.db_path.clone(),
                     tx.clone(),
                     Arc::clone(&client),
-                    app.calibration_hours,
                 );
             }
         }
 
         AppEvent::AnalyticsComputed(stats) => {
-            app.analytics_stats_prev = app.analytics_stats.take();
             app.analytics_stats = Some(*stats);
             app.analytics_loading = false;
             app.calibration_fetch_done = 0;
@@ -368,20 +366,6 @@ pub(super) fn handle_event(
         AppEvent::CalibrationFetchProgress(done, total) => {
             app.calibration_fetch_done = done;
             app.calibration_fetch_total = total;
-        }
-
-        AppEvent::GroupSlugBackfillComplete(filled) => {
-            // Only re-run analytics if we actually wrote new group_slug values —
-            // a 0-filled completion means we have nothing new to surface.
-            if filled > 0 && !app.analytics_loading {
-                app.analytics_loading = true;
-                tasks::spawn_compute_analytics(
-                    app.db_path.clone(),
-                    tx.clone(),
-                    Arc::clone(&client),
-                    app.calibration_hours,
-                );
-            }
         }
 
         AppEvent::ResolutionsUpdated(new_count, new_ids) => {

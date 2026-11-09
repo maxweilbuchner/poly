@@ -290,22 +290,9 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "?", "help");
         }
         Tab::Analytics => {
-            push_hint(&mut s, "s", "collapse");
             push_hint(&mut s, "r", "recompute");
             push_hint(&mut s, "p", "snapshot");
-            push_hint_dyn(&mut s, "t", format!("−{}h (C)", app.calibration_hours));
-            push_hint_dyn(
-                &mut s,
-                "w",
-                format!(
-                    "fit:{}",
-                    if app.regression_weighted {
-                        "WLS"
-                    } else {
-                        "OLS"
-                    }
-                ),
-            );
+            push_hint(&mut s, "o", "open folder");
             push_hint(&mut s, "q", "menu");
         }
         Tab::Viewer => {

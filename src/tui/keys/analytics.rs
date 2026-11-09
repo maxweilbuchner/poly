@@ -7,9 +7,6 @@ pub(super) fn handle_analytics_key(
     tx: &UnboundedSender<AppEvent>,
 ) {
     match key.code {
-        KeyCode::Char('s') => {
-            app.analytics_panel_collapsed = !app.analytics_panel_collapsed;
-        }
         KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
         KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
@@ -23,31 +20,8 @@ pub(super) fn handle_analytics_key(
                     app.db_path.clone(),
                     tx.clone(),
                     Arc::clone(&client),
-                    app.calibration_hours,
                 );
             }
-        }
-        KeyCode::Char('t') => {
-            // Cycle calibration horizon: 3 → 6 → 9 → 12 → 3 hours.
-            app.calibration_hours = match app.calibration_hours {
-                3 => 6,
-                6 => 9,
-                9 => 12,
-                _ => 3,
-            };
-            // Trigger a recompute so the chart updates immediately.
-            if !app.analytics_loading {
-                app.analytics_loading = true;
-                tasks::spawn_compute_analytics(
-                    app.db_path.clone(),
-                    tx.clone(),
-                    Arc::clone(&client),
-                    app.calibration_hours,
-                );
-            }
-        }
-        KeyCode::Char('w') => {
-            app.regression_weighted = !app.regression_weighted;
         }
         KeyCode::Char('p') => {
             if !app.snapshot_in_progress {

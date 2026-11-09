@@ -60,7 +60,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Markets | `1` | Browse, search, filter, and star markets |
 | Positions | `2` | View open positions and orders, close/cancel/redeem |
 | Balance | `3` | Cash, allowance, positions, net worth summary + chart |
-| Analytics | `4` | Calibration curves, resolution stats, calibration matrix, most-accurate recurring series |
+| Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
 
 ### Key Bindings
@@ -94,10 +94,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `r` refresh balance
 
 **Analytics**
-- `p` pull market snapshot, `r` recompute analytics
-- `s` collapse/expand status panel
-- `t` cycle calibration time window (3h/6h/9h/12h)
-- `w` toggle WLS/OLS regression
+- `p` pull market snapshot, `r` recompute
 - `c` copy DB path, `o` open data folder
 
 **Viewer**
@@ -144,7 +141,6 @@ poly doctor                                # diagnose config, credentials, on-ch
 poly doctor --json                         # machine-readable health check (for agents)
 poly derive-keys                           # derive CLOB API keys from private key
 poly watch <token-id> --interval 2         # live order book
-poly migrate                               # import legacy CSV data to SQLite
 
 # Shell completions
 poly completions bash > ~/.local/share/bash-completion/completions/poly

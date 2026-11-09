@@ -294,14 +294,6 @@ enum Command {
     #[command(display_order = 22)]
     DeriveKeys,
 
-    /// Import existing CSV snapshot and resolution data into the SQLite database.
-    ///
-    /// This is a one-time migration. It is also run automatically on the first
-    /// TUI launch, so you only need this command if you want to migrate before
-    /// opening the TUI.
-    #[command(display_order = 23)]
-    Migrate,
-
     /// Reclaim disk space: drop redundant index and VACUUM the database.
     ///
     /// Run after `poly prune` for maximum savings — VACUUM rewrites the file
@@ -471,7 +463,6 @@ async fn main() {
         }
         Command::Export { what, output } => cmd_export(&client, &what, output.as_deref()).await,
         Command::DeriveKeys => cmd_derive_keys(&client).await,
-        Command::Migrate => cmd_migrate().await,
         Command::Compact => cmd_compact().await,
         Command::Prune { keep_days } => cmd_prune(keep_days).await,
         Command::Doctor => cmd_doctor(&client, json).await,
@@ -1150,33 +1141,6 @@ async fn cmd_derive_keys(client: &PolyClient) -> client::Result<()> {
     println!("POLY_API_SECRET={}", secret);
     println!("POLY_API_PASSPHRASE={}", passphrase);
     display::print_info("\nThese are secrets — clear your terminal scrollback after copying them.");
-    Ok(())
-}
-
-async fn cmd_migrate() -> client::Result<()> {
-    let db_path = persist::db_path();
-    let snap_path = persist::snapshot_csv_path();
-    let res_path = persist::resolutions_csv_path();
-
-    println!("Database : {}", db_path.display());
-    println!("Snapshots: {}", snap_path.display());
-    println!("Resolutions: {}", res_path.display());
-    println!();
-
-    let (snap_n, res_n) =
-        tokio::task::spawn_blocking(move || db::migrate_from_csvs(&db_path, &snap_path, &res_path))
-            .await
-            .unwrap_or((0, 0));
-
-    if snap_n == 0 && res_n == 0 {
-        println!("Nothing imported — database already contains data or no CSV files found.");
-    } else {
-        println!(
-            "Migration complete: {} snapshot rows and {} resolution rows imported.",
-            snap_n, res_n
-        );
-    }
-
     Ok(())
 }
 

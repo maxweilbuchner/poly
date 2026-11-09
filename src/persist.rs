@@ -199,19 +199,11 @@ pub fn save_viewer_recent(items: &[String]) {
     }
 }
 
-// ── CSV / data paths ──────────────────────────────────────────────────────────
-
-pub fn resolutions_csv_path() -> PathBuf {
-    data_dir().join("market_resolutions.csv")
-}
+// ── Data paths ────────────────────────────────────────────────────────────────
 
 /// Path to the SQLite database: `$XDG_DATA_HOME/poly/poly.db`.
 pub fn db_path() -> PathBuf {
     data_dir().join("poly.db")
-}
-
-pub fn snapshot_csv_path() -> PathBuf {
-    data_dir().join("market_snapshots.csv")
 }
 
 // ── Watchlist export ──────────────────────────────────────────────────────────

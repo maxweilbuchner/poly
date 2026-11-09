@@ -431,9 +431,6 @@ fn render_help(f: &mut Frame, area: Rect) {
     for (key, desc) in [
         ("p", "Pull market snapshot"),
         ("r", "Recompute analytics"),
-        ("s", "Collapse / expand panel"),
-        ("t", "Calibration window (3–12h)"),
-        ("w", "Regression: WLS ↔ OLS"),
         ("c", "Copy DB path"),
         ("o", "Open data folder"),
     ] {

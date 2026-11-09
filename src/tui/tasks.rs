@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use crate::client::PolyClient;
 use crate::types::{Market, MarketStatus, OrderBook, PlaceOrderParams, PricePoint, Side};
 
-use super::state::{market_category, market_category_from_parts, AnalyticsStats, AppEvent};
+use super::state::{market_category, AnalyticsStats, AppEvent, CALIBRATION_HOURS};
 
 pub fn copy_to_clipboard(text: &str) {
     use std::io::Write;
@@ -483,12 +483,12 @@ pub fn spawn_compute_analytics(
     db_path: std::path::PathBuf,
     tx: UnboundedSender<AppEvent>,
     client: Arc<PolyClient>,
-    calibration_hours: u64,
 ) {
+    let calibration_hours = CALIBRATION_HOURS;
     tokio::spawn(async move {
         // Render whatever's already in the DB immediately so the tab stops
         // showing "Computing analytics…" before the network fetch finishes.
-        let stats = compute_analytics_stats(db_path.clone(), calibration_hours).await;
+        let stats = compute_analytics_stats(db_path.clone()).await;
         let _ = tx.send(AppEvent::AnalyticsComputed(Box::new(stats)));
 
         // ── Calibration price fetch ───────────────────────────────────────────
@@ -574,7 +574,7 @@ pub fn spawn_compute_analytics(
         }
 
         if new_prices_total > 0 {
-            let stats = compute_analytics_stats(db_path, calibration_hours).await;
+            let stats = compute_analytics_stats(db_path).await;
             let _ = tx.send(AppEvent::AnalyticsComputed(Box::new(stats)));
         } else {
             // Still need to clear the calibration-fetch spinner.
@@ -583,186 +583,31 @@ pub fn spawn_compute_analytics(
     });
 }
 
-async fn compute_analytics_stats(
-    db_path: std::path::PathBuf,
-    calibration_hours: u64,
-) -> AnalyticsStats {
-    // Each query runs on its own connection in a separate blocking task. SQLite
-    // in WAL mode supports concurrent readers, so the slowest query (typically
-    // query_calibration_raw) no longer serializes behind the others.
-    let blocking = |f: Box<dyn FnOnce(&rusqlite::Connection) + Send>| {
-        let p = db_path.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Ok(conn) = crate::db::open(&p) {
-                f(&conn);
-            }
-        })
-    };
-
-    use std::sync::Mutex;
-    let stats = Arc::new(Mutex::new(AnalyticsStats::default()));
-
-    // Charts A, B: per-market data from the latest snapshot run.
-    let s1 = Arc::clone(&stats);
-    let t1 = blocking(Box::new(move |conn| {
-        if let Ok(markets) = crate::db::query_latest_snapshot(conn) {
-            let mut s = s1.lock().unwrap();
-            s.total_markets = markets.len();
-            for (_, volume, _liquidity, yes_price) in &markets {
-                s.total_volume += volume;
-                if let Some(&price) = yes_price.as_ref() {
-                    if (0.01..=0.99).contains(&price) {
-                        let b20 = ((price * 20.0) as usize).min(19);
-                        s.prob_buckets[b20] += 1;
-                    }
-                }
-            }
-        }
-    }));
-
-    // Chart B: resolution bias.
-    let s2 = Arc::clone(&stats);
-    let t2 = blocking(Box::new(move |conn| {
-        if let Ok((yes, no, other)) = crate::db::query_resolution_counts(conn) {
-            let mut s = s2.lock().unwrap();
-            s.res_yes = yes;
-            s.res_no = no;
-            s.res_other = other;
-        }
-    }));
-
-    // Chart D: price accuracy vs market volume.
-    let s4 = Arc::clone(&stats);
-    let t4 = blocking(Box::new(move |conn| {
-        if let Ok(evv) = crate::db::query_edge_vs_volume(conn) {
-            s4.lock().unwrap().edge_vs_vol = evv;
-        }
-    }));
-
-    // Charts C, D, E: derived from a single raw scan of resolutions ⨯ snapshots.
-    // Replaces three separate correlated-subquery scans (calibration, recurring
-    // accuracy, calibration_matrix) with one — all three are aggregated in Rust.
-    let s5 = Arc::clone(&stats);
-    let t5 = blocking(Box::new(move |conn| {
-        let Ok(rows) = crate::db::query_calibration_raw(conn, calibration_hours) else {
-            return;
+async fn compute_analytics_stats(db_path: std::path::PathBuf) -> AnalyticsStats {
+    tokio::task::spawn_blocking(move || {
+        let mut s = AnalyticsStats {
+            db_bytes: std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0),
+            ..Default::default()
         };
-
-        // Per-group accumulator for recurring accuracy.
-        use std::collections::HashMap;
-        let mut groups: HashMap<String, (usize, usize)> = HashMap::new(); // (total, correct)
-        let mut calibration = [(0usize, 0usize); 10];
-        let mut matrix: [[crate::tui::state::CalibCell; 5]; 6] = Default::default();
-
-        for (q, slug, group_slug, vol, yes_price, res) in rows {
-            // Bucket index 0..=9.
-            let b = ((yes_price * 10.0) as usize).min(9);
-            calibration[b].1 += 1;
-            if res == "yes" {
-                calibration[b].0 += 1;
-            }
-
-            let cat_idx = match market_category_from_parts(&q, &slug) {
-                Some("Politics") => 0,
-                Some("Sports") => 1,
-                Some("Crypto") => 2,
-                Some("Finance") => 3,
-                Some("Weather") => 4,
-                _ => 5,
-            };
-            let tier = if vol < 1_000.0 {
-                0
-            } else if vol < 10_000.0 {
-                1
-            } else if vol < 100_000.0 {
-                2
-            } else if vol < 1_000_000.0 {
-                3
-            } else {
-                4
-            };
-            let cell = &mut matrix[cat_idx][tier];
-            cell.buckets[b].1 += 1;
-            if res == "yes" {
-                cell.buckets[b].0 += 1;
-            }
-            cell.n += 1;
-
-            if !group_slug.is_empty() {
-                let entry = groups.entry(group_slug).or_insert((0, 0));
-                entry.0 += 1;
-                let predicted_yes = yes_price >= 0.5;
-                let actual_yes = res == "yes";
-                if predicted_yes == actual_yes {
-                    entry.1 += 1;
-                }
-            }
+        let Ok(conn) = crate::db::open(&db_path) else {
+            return s;
+        };
+        if let Ok((rows, markets, first, last)) = crate::db::query_dataset_summary(&conn) {
+            s.snapshot_rows = rows;
+            s.markets_tracked = markets;
+            s.first_snapshot = first;
+            s.last_snapshot = last;
         }
-
-        // Recurring accuracy: keep series with ≥5 markets, top 10 by accuracy
-        // then sample size — matches old `query_recurring_accuracy` ordering.
-        let mut recurring: Vec<(String, usize, usize)> = groups
-            .into_iter()
-            .filter(|(_, (total, _))| *total >= 5)
-            .map(|(g, (total, correct))| (g, total, correct))
-            .collect();
-        recurring.sort_by(|a, b| {
-            let acc_a = a.2 as f64 / a.1 as f64;
-            let acc_b = b.2 as f64 / b.1 as f64;
-            acc_b
-                .partial_cmp(&acc_a)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(b.1.cmp(&a.1))
-        });
-        recurring.truncate(10);
-
-        // Precompute "All" row/column/grand aggregates so the render path
-        // doesn't re-fold 36 cells every frame.
-        let mut per_tier: [crate::tui::state::CalibCell; 5] = Default::default();
-        let mut per_cat: [crate::tui::state::CalibCell; 6] = Default::default();
-        let mut grand = crate::tui::state::CalibCell::default();
-        for c in 0..6 {
-            for t in 0..5 {
-                let cell = &matrix[c][t];
-                for b in 0..10 {
-                    per_tier[t].buckets[b].0 += cell.buckets[b].0;
-                    per_tier[t].buckets[b].1 += cell.buckets[b].1;
-                    per_cat[c].buckets[b].0 += cell.buckets[b].0;
-                    per_cat[c].buckets[b].1 += cell.buckets[b].1;
-                    grand.buckets[b].0 += cell.buckets[b].0;
-                    grand.buckets[b].1 += cell.buckets[b].1;
-                }
-                per_tier[t].n += cell.n;
-                per_cat[c].n += cell.n;
-                grand.n += cell.n;
-            }
+        if let Ok((yes, no, other)) = crate::db::query_resolution_counts(&conn) {
+            (s.res_yes, s.res_no, s.res_other) = (yes, no, other);
         }
-
-        let mut s = s5.lock().unwrap();
-        s.calibration = calibration;
-        s.calibration_matrix = matrix;
-        s.calib_per_tier = per_tier;
-        s.calib_per_cat = per_cat;
-        s.calib_grand = grand;
-        s.recurring_accuracy = recurring;
-    }));
-
-    // High-confidence accuracy.
-    let s6 = Arc::clone(&stats);
-    let t6 = blocking(Box::new(move |conn| {
-        if let Ok((correct, wrong)) = crate::db::query_high_confidence_accuracy(conn) {
-            let mut s = s6.lock().unwrap();
-            s.hc_correct = correct;
-            s.hc_wrong = wrong;
+        if let Ok(c) = crate::db::query_calibration(&conn, CALIBRATION_HOURS) {
+            s.calibration = c;
         }
-    }));
-
-    let _ = tokio::join!(t1, t2, t4, t5, t6);
-
-    Arc::try_unwrap(stats)
-        .ok()
-        .and_then(|m| m.into_inner().ok())
-        .unwrap_or_default()
+        s
+    })
+    .await
+    .unwrap_or_default()
 }
 
 pub fn spawn_snapshot_markets(
@@ -1439,104 +1284,5 @@ pub fn spawn_cancel_all(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) 
                 let _ = tx.send(AppEvent::Error(e));
             }
         }
-    });
-}
-
-/// Backfills `group_slug` on existing `resolutions` rows that pre-date the column.
-///
-/// One-shot task spawned at TUI startup. Reads up to `BACKFILL_CAP` resolutions
-/// with empty `group_slug`, fetches each one from Gamma in parallel chunks
-/// (re-using the client's request throttle), and writes any non-empty group_slug
-/// values back. Idempotent: a second run picks up rows the first run didn't fill.
-///
-/// Sends `GroupSlugBackfillComplete(filled_count)` on completion (even if zero).
-pub fn spawn_backfill_group_slugs(
-    client: Arc<PolyClient>,
-    tx: UnboundedSender<AppEvent>,
-    db_path: std::path::PathBuf,
-) {
-    tokio::spawn(async move {
-        use futures_util::future::join_all;
-        const BACKFILL_CAP: usize = 1_000;
-        const CONCURRENCY: usize = 16;
-
-        // Pull pending condition_ids off the DB on a blocking thread.
-        let db_p = db_path.clone();
-        let pending: Vec<String> = match tokio::task::spawn_blocking(move || {
-            let conn = crate::db::open(&db_p)?;
-            let mut stmt = conn.prepare(
-                "SELECT condition_id FROM resolutions
-                 WHERE group_slug = ''
-                 ORDER BY end_date DESC
-                 LIMIT ?1",
-            )?;
-            let ids: Vec<String> = stmt
-                .query_map(rusqlite::params![BACKFILL_CAP as i64], |r| {
-                    r.get::<_, String>(0)
-                })?
-                .filter_map(|r| r.ok())
-                .collect();
-            Ok::<_, rusqlite::Error>(ids)
-        })
-        .await
-        {
-            Ok(Ok(v)) => v,
-            _ => {
-                let _ = tx.send(AppEvent::GroupSlugBackfillComplete(0));
-                return;
-            }
-        };
-
-        if pending.is_empty() {
-            let _ = tx.send(AppEvent::GroupSlugBackfillComplete(0));
-            return;
-        }
-
-        // Fan out Gamma lookups in chunks. The client's internal semaphore
-        // throttles total concurrent in-flight requests.
-        let mut updates: Vec<(String, String)> = Vec::new();
-        for chunk in pending.chunks(CONCURRENCY) {
-            let futs: Vec<_> = chunk
-                .iter()
-                .map(|cid| {
-                    let c = Arc::clone(&client);
-                    let cid = cid.clone();
-                    async move {
-                        let res = c.get_market_resolution(&cid).await;
-                        (cid, res)
-                    }
-                })
-                .collect();
-
-            for (cid, res) in join_all(futs).await {
-                if let Ok(Some(mr)) = res {
-                    if !mr.group_slug.is_empty() {
-                        updates.push((cid, mr.group_slug));
-                    }
-                }
-            }
-        }
-
-        let filled = updates.len();
-        if filled > 0 {
-            let db_p = db_path.clone();
-            let _ = tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
-                let mut conn = crate::db::open(&db_p)?;
-                let tx = conn.transaction()?;
-                {
-                    let mut stmt = tx.prepare_cached(
-                        "UPDATE resolutions SET group_slug = ?1
-                         WHERE condition_id = ?2 AND group_slug = ''",
-                    )?;
-                    for (cid, slug) in &updates {
-                        let _ = stmt.execute(rusqlite::params![slug, cid]);
-                    }
-                }
-                tx.commit()
-            })
-            .await;
-        }
-
-        let _ = tx.send(AppEvent::GroupSlugBackfillComplete(filled));
     });
 }

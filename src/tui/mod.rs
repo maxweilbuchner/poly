@@ -169,19 +169,6 @@ async fn run_app(
         }
     });
 
-    // One-time migration: import legacy CSV data into SQLite if the DB is empty.
-    // No-op for fresh installs and for users already on SQLite.
-    {
-        let db_p = crate::persist::db_path();
-        let snap_p = crate::persist::snapshot_csv_path();
-        let res_p = crate::persist::resolutions_csv_path();
-        tokio::task::spawn_blocking(move || {
-            crate::db::migrate_from_csvs(&db_p, &snap_p, &res_p);
-        })
-        .await
-        .ok();
-    }
-
     let mut app = App::new();
     app.refresh_interval_secs = tui_cfg.refresh_interval_secs.unwrap_or(30);
     app.max_markets = tui_cfg.max_markets.unwrap_or(MAX_MARKETS);
@@ -209,12 +196,7 @@ async fn run_app(
     tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
     tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
     app.analytics_loading = true;
-    tasks::spawn_compute_analytics(
-        app.db_path.clone(),
-        tx.clone(),
-        Arc::clone(&client),
-        app.calibration_hours,
-    );
+    tasks::spawn_compute_analytics(app.db_path.clone(), tx.clone(), Arc::clone(&client));
 
     // Probe credentials in the background so any auth problem is visible before
     // the user navigates to trading screens and attempts to place an order.
@@ -258,10 +240,6 @@ async fn run_app(
     // Load net worth history from DB so the chart is immediately available
     // if previous sessions logged data.
     tasks::spawn_load_net_worth_history(tx.clone(), app.db_path.clone());
-
-    // One-shot backfill of resolutions.group_slug for rows written before that
-    // column existed. Powers the "Most Accurate Recurring Series" panel.
-    tasks::spawn_backfill_group_slugs(Arc::clone(&client), tx.clone(), app.db_path.clone());
 
     // Tracks whether mouse reporting is currently armed in the terminal, so
     // select mode can hand the mouse back for native text selection and get
@@ -390,13 +368,9 @@ pub fn test_app() -> App {
         known_resolved_ids: HashSet::new(),
         resolutions_new_last_run: 0,
         analytics_stats: None,
-        analytics_stats_prev: None,
         analytics_loading: false,
         calibration_fetch_done: 0,
         calibration_fetch_total: 0,
-        analytics_panel_collapsed: false,
-        calibration_hours: 3,
-        regression_weighted: true,
         auth_warning: None,
         prev_live_order_ids: HashSet::new(),
         setup_form: screens::setup::SetupForm::default(),

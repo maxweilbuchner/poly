@@ -219,48 +219,25 @@ impl OrderForm {
 
 // ── Analytics stats ───────────────────────────────────────────────────────────
 
-/// Row labels for `calibration_matrix`. Index matches the outer array dim.
-pub const CALIB_CATEGORIES: [&str; 6] = [
-    "Politics", "Sports", "Crypto", "Finance", "Weather", "Other",
-];
+/// Hours before close at which a resolved market's price is read for
+/// calibration. Fixed so stored `calibration_price` rows stay comparable.
+pub const CALIBRATION_HOURS: u64 = 3;
 
-/// Per-cell predicted-vs-actual histogram feeding the calibration regression.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CalibCell {
-    /// Per 10% predicted-probability bucket: (yes_resolutions, total).
-    pub buckets: [(u32, u32); 10],
-    pub n: u32,
-}
-
+/// What the Analytics tab shows: the collected dataset and how well market
+/// prices predicted outcomes.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyticsStats {
-    /// A — count of active markets per 5-% probability bucket (index 0 = 0–4 %).
-    pub prob_buckets: [u64; 20],
-    /// D — (volume_tier_label, mean_abs_error, count) per tier; 5 tiers <$1K..>$1M.
-    pub edge_vs_vol: Vec<(String, f64, usize)>,
-    /// C — resolution breakdown.
+    /// Snapshot rows (approximate — see `db::query_dataset_summary`).
+    pub snapshot_rows: u64,
+    pub markets_tracked: u64,
+    pub first_snapshot: Option<String>,
+    pub last_snapshot: Option<String>,
+    pub db_bytes: u64,
     pub res_yes: usize,
     pub res_no: usize,
     pub res_other: usize,
-    /// D — high-confidence accuracy: markets where a >80% price was seen in
-    /// the last 6 h before close, and whether that prediction was correct.
-    pub hc_correct: usize,
-    pub hc_wrong: usize,
-    /// Summary bar — totals across the latest snapshot.
-    pub total_markets: usize,
-    pub total_volume: f64,
-    /// D — calibration: per 10% bucket, (yes_resolutions, total_resolutions).
+    /// Per 10% price bucket `CALIBRATION_HOURS` before close: (resolved YES, total).
     pub calibration: [(usize, usize); 10],
-    /// D — calibration per (category × volume tier). See CALIB_CATEGORIES / CALIB_VOL_TIERS.
-    pub calibration_matrix: [[CalibCell; 5]; 6],
-    /// D — precomputed aggregates over `calibration_matrix` for the "All" row,
-    /// "All" column, and grand total. Saves re-aggregating on every render.
-    pub calib_per_tier: [CalibCell; 5],
-    pub calib_per_cat: [CalibCell; 6],
-    pub calib_grand: CalibCell,
-    /// E — most-accurate recurring series at the current calibration horizon:
-    /// `(group_slug, total_markets, correct_predictions)`, ordered by accuracy DESC.
-    pub recurring_accuracy: Vec<(String, usize, usize)>,
 }
 
 // ── App state ─────────────────────────────────────────────────────────────────
@@ -391,18 +368,10 @@ pub struct App {
 
     // Analytics dashboard
     pub analytics_stats: Option<AnalyticsStats>,
-    /// Stats from the immediately preceding compute run — used to render ▲/▼ deltas.
-    pub analytics_stats_prev: Option<AnalyticsStats>,
     pub analytics_loading: bool,
     /// Progress of the in-flight calibration price fetch (done, total). Both 0 when idle.
     pub calibration_fetch_done: usize,
     pub calibration_fetch_total: usize,
-    /// Whether the snapshot status panel is collapsed to a 1-line strip.
-    pub analytics_panel_collapsed: bool,
-    /// Hours before market close used for Chart D calibration (3 / 6 / 9 / 12).
-    pub calibration_hours: u64,
-    /// Whether Chart C regression is observation-weighted (WLS) or uniform (OLS).
-    pub regression_weighted: bool,
 
     /// Persistent warning set by the startup credential probe.
     /// Shown in the status bar until cleared (currently never cleared — restart to re-check).
@@ -517,13 +486,9 @@ impl App {
             resolutions_new_last_run: 0,
 
             analytics_stats: None,
-            analytics_stats_prev: None,
             analytics_loading: false,
             calibration_fetch_done: 0,
             calibration_fetch_total: 0,
-            analytics_panel_collapsed: false,
-            calibration_hours: 3,
-            regression_weighted: true,
 
             auth_warning: None,
 
@@ -1023,10 +988,6 @@ pub enum AppEvent {
 
     /// Calibration price fetch progress: (fetched_so_far, total_pending).
     CalibrationFetchProgress(usize, usize),
-
-    /// Group-slug backfill (for the Most Accurate Recurring Series panel) finished.
-    /// Argument is the number of resolution rows that received a non-empty group_slug.
-    GroupSlugBackfillComplete(usize),
 
     /// Startup credential probe result.
     /// `None` = credentials absent or valid; `Some(msg)` = present but rejected by API.
