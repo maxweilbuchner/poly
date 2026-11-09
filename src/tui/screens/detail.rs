@@ -34,7 +34,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     } else {
         0
     };
-    let header_height = 2 /* borders */ + 1 /* stats */ + forecast_rows + desc_rows;
+    let select_rows: u16 = if app.mouse_select_mode { 1 } else { 0 };
+    let header_height = 2 /* borders */ + 1 /* stats */ + forecast_rows + desc_rows + select_rows;
 
     let chunks = if has_history {
         Layout::vertical([
@@ -117,7 +118,7 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL_BG));
 
-    let lines = match &app.selected_market {
+    let mut lines = match &app.selected_market {
         None => vec![Line::from(Span::styled(
             "  Loading…",
             Style::default().fg(theme::DIM),
@@ -215,16 +216,18 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
                         ]));
                     }
                 }
-                if app.mouse_select_mode {
-                    lines.push(Line::from(Span::styled(
-                        "  select mode — drag to select, copy with your terminal · v to exit",
-                        Style::default().fg(theme::YELLOW),
-                    )));
-                }
             }
             lines
         }
     };
+    // Outside the description branch: markets without a description (or
+    // still loading) must show it too. Its row is reserved in `header_height`.
+    if app.mouse_select_mode {
+        lines.push(Line::from(Span::styled(
+            "  select mode — drag to select, copy with your terminal · v to exit",
+            Style::default().fg(theme::YELLOW),
+        )));
+    }
 
     let para = Paragraph::new(lines).block(block);
     f.render_widget(para, area);
@@ -516,5 +519,52 @@ fn truncate_err(s: &str, max: usize) -> String {
         let mut t: String = s.chars().take(max - 1).collect();
         t.push('…');
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::{test_app, test_market};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| render(f, f.area(), app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn select_mode_indicator_shows_with_and_without_description() {
+        for desc in [None, Some("Resolves Yes if it happens.".to_string())] {
+            let mut market = test_market("0xabc", "Will it happen?", 1000.0);
+            market.description = desc.clone();
+            let mut app = test_app();
+            app.selected_market = Some(market);
+
+            app.mouse_select_mode = true;
+            assert!(
+                screen_text(&mut app, 100, 30).contains("select mode"),
+                "indicator missing (description: {desc:?})"
+            );
+            app.mouse_select_mode = false;
+            assert!(!screen_text(&mut app, 100, 30).contains("select mode"));
+        }
+    }
+
+    #[test]
+    fn select_mode_indicator_shows_while_loading() {
+        let mut app = test_app();
+        app.selected_market = None;
+        app.mouse_select_mode = true;
+        assert!(screen_text(&mut app, 100, 30).contains("select mode"));
     }
 }
