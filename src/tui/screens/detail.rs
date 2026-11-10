@@ -48,7 +48,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         .split(area)
     };
 
-    render_header(f, chunks[0], app);
+    render_header(f, chunks[0], app, desc_lines);
     if has_history {
         render_sparklines(f, chunks[1], app);
     }
@@ -90,7 +90,9 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-fn render_header(f: &mut Frame, area: Rect, app: &App) {
+/// `desc_lines` is the number of description lines the caller reserved rows
+/// for (from `description_line_count`), so the header draws exactly that many.
+fn render_header(f: &mut Frame, area: Rect, app: &App, desc_lines: usize) {
     // Title text: the market question itself (the page identity), truncated
     // to fit. Falls back to "Market Detail" while loading.
     let title_text = match &app.selected_market {
@@ -159,12 +161,7 @@ fn render_header(f: &mut Frame, area: Rect, app: &App) {
                 let usable = (area.width as usize).saturating_sub(4).max(1);
                 let wrapped = wrap_text(desc, usable);
                 let total = wrapped.len();
-                let max_desc = if app.description_expanded {
-                    total
-                } else {
-                    let fifth = (area.height as usize).saturating_sub(7) / 5;
-                    total.min(fifth.max(2).saturating_sub(1))
-                };
+                let max_desc = desc_lines.min(total);
                 let truncated = !app.description_expanded && max_desc < total;
                 let visible: Vec<String> = wrapped.into_iter().take(max_desc).collect();
                 let last_idx = visible.len().saturating_sub(1);
@@ -443,6 +440,24 @@ mod tests {
             );
             app.mouse_select_mode = false;
             assert!(!screen_text(&mut app, 100, 30).contains("select mode"));
+        }
+    }
+
+    #[test]
+    fn header_draws_every_description_row_it_reserves() {
+        let mut market = test_market("0xabc", "Will it happen?", 1000.0);
+        market.description = Some("word ".repeat(400));
+        let mut app = test_app();
+        app.selected_market = Some(market);
+
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = screen_text(&mut app, w, h);
+            let rows: Vec<&str> = text.lines().collect();
+            let bottom = rows.iter().position(|r| r.starts_with('└')).unwrap();
+            assert!(
+                rows[bottom - 1].contains("word"),
+                "blank row above the header border at {w}x{h}:\n{text}"
+            );
         }
     }
 
