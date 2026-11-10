@@ -66,6 +66,8 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
 
+Prices on the Markets rows around the selection, on starred markets and on held positions update live from Polymarket's market feed. The tab bar shows `● list live` while it is connected and `● list stale` when it is down — the list then shows prices from its last reload (about once a minute) until the feed reconnects.
+
 ### Key Bindings
 
 **Navigation**

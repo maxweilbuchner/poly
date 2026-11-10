@@ -123,7 +123,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     ]);
     // .alignment(ratatui::layout::Alignment::Right);
 
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .title(Span::styled(
             title,
             Style::default()
@@ -132,6 +132,16 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         ))
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL_BG));
+    // Live feed down: say where the prices come from instead of staying silent.
+    if app.list_ws_connected == Some(false) {
+        block = block.title_top(
+            Line::from(Span::styled(
+                " prices from last reload ",
+                Style::default().fg(theme::YELLOW),
+            ))
+            .right_aligned(),
+        );
+    }
 
     let inner_area = block.inner(area);
     f.render_widget(block, area);

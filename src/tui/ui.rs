@@ -741,6 +741,50 @@ mod tests {
         terminal.draw(|f| render(f, app)).unwrap();
     }
 
+    fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
+    #[test]
+    fn list_feed_state_shows_in_the_tab_bar_and_on_the_list() {
+        let mut app = test_app();
+        let text = screen_text(&mut app, 120, 40);
+        assert!(
+            !text.contains("● list"),
+            "no indicator before the feed starts:\n{text}"
+        );
+
+        app.list_ws_connected = Some(true);
+        app.user_ws_connected = true;
+        let text = screen_text(&mut app, 120, 40);
+        assert!(text.contains("● list live  ● user live"), "{text}");
+        assert!(!text.contains("prices from last reload"), "{text}");
+        // Too narrow for both: "live" gives way so the tab labels stay whole.
+        let text = screen_text(&mut app, 80, 24);
+        assert!(!text.contains("● list"), "{text}");
+        assert!(
+            text.contains("5 Viewer") && text.contains("● user live"),
+            "{text}"
+        );
+
+        app.list_ws_connected = Some(false);
+        for (w, h) in [(120, 40), (80, 24)] {
+            let text = screen_text(&mut app, w, h);
+            assert!(text.contains("● list stale"), "{text}");
+            assert!(text.contains("prices from last reload"), "{text}");
+        }
+
+        // Tabs whose rows the feed doesn't price don't show it.
+        app.active_tab = Tab::Balance;
+        let text = screen_text(&mut app, 120, 40);
+        assert!(!text.contains("● list"), "{text}");
+    }
+
     #[test]
     fn help_lists_the_cycles_the_filter_keys_step_through() {
         let mut app = test_app();

@@ -1096,6 +1096,203 @@ pub fn spawn_ws_order_book_at_url(
     });
 }
 
+/// Connects to the Polymarket market channel for the list price feed: live
+/// top of book for whatever token set `assets` holds. Sends
+/// `AppEvent::ListQuotes` (batched) as quotes change, re-subscribes on the open
+/// connection when `assets` changes, and reconnects after a drop — the
+/// periodic Gamma reload covers the gap.
+pub fn spawn_ws_list_prices(
+    tx: UnboundedSender<AppEvent>,
+    assets: watch::Receiver<Vec<String>>,
+    cancel: watch::Receiver<bool>,
+) {
+    spawn_ws_list_prices_at_url(
+        tx,
+        assets,
+        cancel,
+        "wss://ws-subscriptions-clob.polymarket.com/ws/market".to_string(),
+    );
+}
+
+/// Same as [`spawn_ws_list_prices`] but accepts a custom WebSocket URL.
+/// Exposed for integration tests so they can drive a local mock server.
+pub fn spawn_ws_list_prices_at_url(
+    tx: UnboundedSender<AppEvent>,
+    mut assets: watch::Receiver<Vec<String>>,
+    mut cancel: watch::Receiver<bool>,
+    ws_url: String,
+) {
+    tokio::spawn(async move {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::Value;
+        use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+        // A price string from the feed; anything outside (0, 1) is an empty side.
+        fn side(v: Option<&Value>) -> Option<f64> {
+            let p: f64 = v?.as_str()?.parse().ok()?;
+            (p > 0.0 && p < 1.0).then_some(p)
+        }
+        // Best price of one side of a `book` snapshot, whatever its order.
+        fn best(levels: &Value, pick: fn(f64, f64) -> f64) -> Option<f64> {
+            levels
+                .as_array()?
+                .iter()
+                .filter_map(|l| side(l.get("price")))
+                .reduce(pick)
+        }
+
+        loop {
+            // Nothing to watch yet — wait for the first asset set.
+            while assets.borrow().is_empty() {
+                tokio::select! {
+                    r = assets.changed() => { if r.is_err() { return; } }
+                    r = cancel.changed() => { if r.is_err() || *cancel.borrow() { return; } }
+                }
+            }
+
+            'ws: {
+                let ws_stream = match connect_async(ws_url.as_str()).await {
+                    Ok((stream, _)) => stream,
+                    Err(_) => break 'ws,
+                };
+
+                let (mut write, mut read) = ws_stream.split();
+
+                // `custom_feature_enabled` turns on `best_bid_ask` events.
+                let mut subscribed: Vec<String> = assets.borrow_and_update().clone();
+                let subscribe = serde_json::json!({
+                    "assets_ids": subscribed,
+                    "type": "market",
+                    "custom_feature_enabled": true,
+                })
+                .to_string();
+                if write.send(Message::Text(subscribe.into())).await.is_err() {
+                    break 'ws;
+                }
+                let _ = tx.send(AppEvent::ListWsConnected);
+
+                // The server answers a text `PING` with `PONG`, so 30 s without
+                // any frame means the connection is dead.
+                const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+                const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+                // Busy markets send hundreds of updates a second; hand them to
+                // the UI in batches, latest quote per token.
+                const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+                let mut ping_interval = tokio::time::interval(PING_INTERVAL);
+                ping_interval.tick().await; // consume the immediate first tick
+                let mut flush_interval = tokio::time::interval(FLUSH_INTERVAL);
+                let mut last_frame = std::time::Instant::now();
+                let mut pending = crate::tui::ListQuotes::new();
+
+                loop {
+                    tokio::select! {
+                        msg = read.next() => {
+                            last_frame = std::time::Instant::now();
+                            match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    // `PONG` and anything else that isn't JSON is skipped.
+                                    let msgs = match serde_json::from_str::<Value>(&text) {
+                                        Ok(Value::Array(a)) => a,
+                                        Ok(v) => vec![v],
+                                        Err(_) => continue,
+                                    };
+                                    for m in &msgs {
+                                        match m["event_type"].as_str() {
+                                            Some("best_bid_ask") => {
+                                                if let Some(id) = m["asset_id"].as_str() {
+                                                    pending.insert(
+                                                        id.to_string(),
+                                                        (side(m.get("best_bid")), side(m.get("best_ask"))),
+                                                    );
+                                                }
+                                            }
+                                            Some("price_change") => {
+                                                for c in m["price_changes"].as_array().into_iter().flatten() {
+                                                    let (Some(id), Some(_), Some(_)) = (
+                                                        c["asset_id"].as_str(),
+                                                        c.get("best_bid"),
+                                                        c.get("best_ask"),
+                                                    ) else {
+                                                        continue;
+                                                    };
+                                                    pending.insert(
+                                                        id.to_string(),
+                                                        (side(c.get("best_bid")), side(c.get("best_ask"))),
+                                                    );
+                                                }
+                                            }
+                                            // Snapshot sent for every newly subscribed token.
+                                            Some("book") => {
+                                                if let Some(id) = m["asset_id"].as_str() {
+                                                    pending.insert(
+                                                        id.to_string(),
+                                                        (best(&m["bids"], f64::max), best(&m["asks"], f64::min)),
+                                                    );
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                Some(Ok(Message::Ping(d))) => { let _ = write.send(Message::Pong(d)).await; }
+                                Some(Ok(_)) => {}
+                                _ => break 'ws, // connection closed or error → reconnect
+                            }
+                        }
+                        _ = flush_interval.tick() => {
+                            if !pending.is_empty() {
+                                let _ = tx.send(AppEvent::ListQuotes(std::mem::take(&mut pending)));
+                            }
+                        }
+                        _ = ping_interval.tick() => {
+                            if last_frame.elapsed() >= READ_TIMEOUT
+                                || write.send(Message::Text("PING".into())).await.is_err()
+                            {
+                                break 'ws;
+                            }
+                        }
+                        r = assets.changed() => {
+                            if r.is_err() { return; }
+                            // Move the subscription on the open connection — no reconnect.
+                            let next = assets.borrow_and_update().clone();
+                            let diff = |a: &[String], b: &[String]| -> Vec<String> {
+                                a.iter().filter(|id| !b.contains(id)).cloned().collect()
+                            };
+                            for (ids, operation) in [
+                                (diff(&subscribed, &next), "unsubscribe"),
+                                (diff(&next, &subscribed), "subscribe"),
+                            ] {
+                                if ids.is_empty() { continue; }
+                                let frame = serde_json::json!({
+                                    "assets_ids": ids,
+                                    "operation": operation,
+                                })
+                                .to_string();
+                                if write.send(Message::Text(frame.into())).await.is_err() {
+                                    break 'ws;
+                                }
+                            }
+                            subscribed = next;
+                        }
+                        r = cancel.changed() => {
+                            if r.is_err() || *cancel.borrow() { return; }
+                        }
+                    }
+                }
+            }
+
+            // Down: list prices stay at the last Gamma reload until we are back.
+            let _ = tx.send(AppEvent::ListWsDisconnected);
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                r = cancel.changed() => {
+                    if r.is_err() || *cancel.borrow() { return; }
+                }
+            }
+        }
+    });
+}
+
 /// Connects to the Polymarket user WebSocket channel for live order/trade events.
 /// Sends `AppEvent::UserOrderUpdate` when an order status changes (fills, cancels).
 /// Falls back to a no-op sleep loop on auth failure or disconnect — REST polling

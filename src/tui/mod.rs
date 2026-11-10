@@ -216,6 +216,16 @@ async fn run_app(
         tasks::spawn_ws_user_channel(auth, tx.clone(), cancel_rx);
     }
 
+    // Start the list price feed (public, no credentials). It connects once
+    // the Tick handler hands it a non-empty asset set.
+    {
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let (assets_tx, assets_rx) = tokio::sync::watch::channel(Vec::new());
+        app.list_ws_cancel = Some(cancel_tx);
+        app.list_ws_assets = Some(assets_tx);
+        tasks::spawn_ws_list_prices(tx.clone(), assets_rx, cancel_rx);
+    }
+
     // Load snapshot metadata and resolved IDs off the main thread so the first
     // frame renders immediately instead of blocking on disk I/O.
     {
@@ -343,6 +353,9 @@ pub fn test_app() -> App {
         order_book_updated_at: None,
         user_ws_cancel: None,
         user_ws_connected: false,
+        list_ws_cancel: None,
+        list_ws_assets: None,
+        list_ws_connected: None,
         loading: false,
         markets_loading_more: false,
         last_error: None,

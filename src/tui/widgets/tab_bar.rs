@@ -52,11 +52,15 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
 
-    let right_spans = ws_indicator_spans(app);
-    let right_w = right_spans
-        .iter()
-        .map(|s| s.content.chars().count())
-        .sum::<usize>() as u16;
+    let width = |spans: &[Span]| {
+        spans
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum::<usize>()
+    };
+    let room = (area.width as usize).saturating_sub(width(&spans));
+    let right_spans = ws_indicator_spans(app, room);
+    let right_w = width(&right_spans) as u16;
 
     let chunks = Layout::horizontal([Constraint::Min(0), Constraint::Length(right_w)]).split(area);
 
@@ -76,8 +80,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 /// - book WS is meaningful only when an order book is loaded (a detail is open
 ///   or we just left one). Green when fresh, yellow when stale (falling back
 ///   to HTTP polling), red when never received an update.
+/// - list feed carries live top of book for the Markets and Positions rows;
+///   shown on those tabs unless the book indicator is up. Yellow "stale" when
+///   it is down and list prices are from the last reload. "live" is the
+///   expected state, so it is dropped when `room` is too narrow for it.
 /// - user WS feeds order/balance updates and is meaningful whenever creds exist.
-fn ws_indicator_spans(app: &App) -> Vec<Span<'static>> {
+fn ws_indicator_spans(app: &App, room: usize) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
 
     let book_state = book_ws_state(app);
@@ -93,6 +101,25 @@ fn ws_indicator_spans(app: &App) -> Vec<Span<'static>> {
             " ● user live ",
             Style::default().fg(theme::GREEN).bg(theme::BG),
         ));
+    }
+
+    if book_state.is_none() && matches!(app.active_tab, Tab::Markets | Tab::Positions) {
+        const LIVE: &str = " ● list live ";
+        let used = 1 + spans
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum::<usize>();
+        let span = match app.list_ws_connected {
+            Some(true) if used + LIVE.chars().count() <= room => Some((LIVE, theme::GREEN)),
+            Some(false) => Some((" ● list stale ", theme::YELLOW)),
+            _ => None,
+        };
+        if let Some((text, color)) = span {
+            spans.insert(
+                0,
+                Span::styled(text, Style::default().fg(color).bg(theme::BG)),
+            );
+        }
     }
 
     if !spans.is_empty() {

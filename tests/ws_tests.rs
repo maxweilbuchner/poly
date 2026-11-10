@@ -11,7 +11,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use poly::auth::ClobAuth;
 use poly::client::PolyClient;
-use poly::tui::tasks::{spawn_ws_order_book_at_url, spawn_ws_user_channel_at_url};
+use poly::tui::tasks::{
+    spawn_ws_list_prices_at_url, spawn_ws_order_book_at_url, spawn_ws_user_channel_at_url,
+};
 use poly::tui::AppEvent;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
@@ -284,4 +286,281 @@ async fn ws_user_channel_emits_disconnected_on_close() {
     let _connected = next_matching(&mut rx, |e| matches!(e, AppEvent::UserWsConnected)).await;
     drop(ws);
     let _disconnected = next_matching(&mut rx, |e| matches!(e, AppEvent::UserWsDisconnected)).await;
+}
+
+// ── ws_list_prices ───────────────────────────────────────────────────────────
+
+type ServerWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+fn list_market(id: &str) -> poly::types::Market {
+    let outcome = |name: &str| poly::types::Outcome {
+        name: name.into(),
+        token_id: format!("{id}-{}", name.to_lowercase()),
+        price: 0.50,
+        bid: 0.0,
+        ask: 0.0,
+        bid_depth: 0.0,
+        ask_depth: 0.0,
+    };
+    poly::types::Market {
+        condition_id: id.into(),
+        question: id.into(),
+        description: None,
+        slug: id.into(),
+        group_slug: String::new(),
+        status: poly::types::MarketStatus::Active,
+        end_date: None,
+        volume: 0.0,
+        liquidity: 0.0,
+        outcomes: vec![outcome("Yes"), outcome("No")],
+        category: None,
+        tags: vec![],
+        neg_risk: false,
+        best_bid: Some(0.49),
+        best_ask: Some(0.51),
+        day_change: None,
+        volume_24h: 0.0,
+    }
+}
+
+/// An `App` holding markets `a` and `b`, with no starred markets or positions.
+fn list_app() -> poly::tui::App {
+    let mut app = poly::tui::App::new();
+    app.watchlist.clear();
+    app.markets = vec![list_market("a"), list_market("b")];
+    app.rebuild_filter();
+    app
+}
+
+/// Next JSON text frame from the client, skipping `PING` keepalives.
+async fn next_json(ws: &mut ServerWs) -> serde_json::Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("no frame within timeout")
+            .expect("ws stream ended")
+            .expect("ws read error");
+        if let Message::Text(t) = msg {
+            if let Ok(v) = serde_json::from_str(&t) {
+                return v;
+            }
+        }
+    }
+}
+
+/// Start the list feed against a local server. Returns the accepted socket,
+/// the opening subscribe frame, the event receiver, and the asset-set and
+/// cancel senders (dropping either stops the task).
+async fn list_feed(
+    assets: &[&str],
+) -> (
+    ServerWs,
+    serde_json::Value,
+    mpsc::UnboundedReceiver<AppEvent>,
+    watch::Sender<Vec<String>>,
+    watch::Sender<bool>,
+) {
+    let (listener, url) = bind_ws_server().await;
+    let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (assets_tx, assets_rx) =
+        watch::channel(assets.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+
+    spawn_ws_list_prices_at_url(tx, assets_rx, cancel_rx, url);
+
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let subscribe = next_json(&mut ws).await;
+    (ws, subscribe, rx, assets_tx, cancel_tx)
+}
+
+async fn next_quotes(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> poly::tui::ListQuotes {
+    match next_matching(rx, |e| matches!(e, AppEvent::ListQuotes(_))).await {
+        AppEvent::ListQuotes(q) => q,
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn ws_list_prices_top_of_book_update_changes_the_right_market() {
+    let (mut ws, subscribe, mut rx, _assets_tx, _cancel_tx) = list_feed(&["a-yes", "b-yes"]).await;
+    assert_eq!(subscribe["type"], "market");
+    assert_eq!(subscribe["custom_feature_enabled"], true);
+    assert_eq!(
+        subscribe["assets_ids"],
+        serde_json::json!(["a-yes", "b-yes"])
+    );
+    next_matching(&mut rx, |e| matches!(e, AppEvent::ListWsConnected)).await;
+
+    // Shape as observed on the live feed (2026-11-10).
+    let frame = serde_json::json!({
+        "market": "0xb",
+        "asset_id": "b-yes",
+        "best_bid": "0.71",
+        "best_ask": "0.73",
+        "spread": "0.02",
+        "timestamp": "1794328671801",
+        "event_type": "best_bid_ask"
+    })
+    .to_string();
+    ws.send(Message::Text(frame.into())).await.unwrap();
+
+    let mut app = list_app();
+    app.apply_list_quotes(&next_quotes(&mut rx).await);
+
+    let (a, b) = (&app.markets[0], &app.markets[1]);
+    assert_eq!((b.best_bid, b.best_ask), (Some(0.71), Some(0.73)));
+    assert!((b.outcomes[0].price - 0.72).abs() < 1e-9);
+    assert!((b.outcomes[1].price - 0.28).abs() < 1e-9);
+    assert_eq!((a.best_bid, a.best_ask), (Some(0.49), Some(0.51)));
+    assert!((a.outcomes[0].price - 0.50).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn ws_list_prices_complements_a_second_outcome_token() {
+    let (mut ws, _subscribe, mut rx, _assets_tx, _cancel_tx) = list_feed(&["a-no"]).await;
+
+    // A `price_change` carrying only the No token: bid 0.24 / ask 0.26 on No
+    // is bid 0.74 / ask 0.76 on Yes.
+    let frame = serde_json::json!({
+        "market": "0xa",
+        "price_changes": [{
+            "asset_id": "a-no",
+            "price": "0.24",
+            "size": "348",
+            "side": "BUY",
+            "hash": "0e59",
+            "best_bid": "0.24",
+            "best_ask": "0.26"
+        }],
+        "timestamp": "1794328671582",
+        "event_type": "price_change"
+    })
+    .to_string();
+    ws.send(Message::Text(frame.into())).await.unwrap();
+
+    let mut app = list_app();
+    app.positions = vec![poly::types::Position {
+        market_id: "a".into(),
+        market_question: "a".into(),
+        outcome: "No".into(),
+        token_id: "a-no".into(),
+        size: 10.0,
+        avg_price: 0.20,
+        current_price: 0.50,
+        realized_pnl: 0.0,
+        unrealized_pnl: 3.0,
+        end_date: None,
+        neg_risk: false,
+        market_closed: false,
+        won: None,
+        redeemable: false,
+        protocol_v2: false,
+    }];
+    app.apply_list_quotes(&next_quotes(&mut rx).await);
+
+    let a = &app.markets[0];
+    assert!((a.best_bid.unwrap() - 0.74).abs() < 1e-9);
+    assert!((a.best_ask.unwrap() - 0.76).abs() < 1e-9);
+    assert!((a.outcomes[0].price - 0.75).abs() < 1e-9);
+    assert!((a.outcomes[1].price - 0.25).abs() < 1e-9);
+    // The held No position is priced off its own token, uncomplemented.
+    assert!((app.positions[0].current_price - 0.25).abs() < 1e-9);
+    assert!((app.positions[0].unrealized_pnl - 0.5).abs() < 1e-9);
+    // Market `b` saw no quote.
+    assert_eq!(app.markets[1].best_bid, Some(0.49));
+}
+
+#[tokio::test]
+async fn ws_list_prices_book_snapshot_sets_top_of_book() {
+    let (mut ws, _subscribe, mut rx, _assets_tx, _cancel_tx) = list_feed(&["a-yes"]).await;
+
+    // The feed lists bids ascending and asks descending — best level last.
+    let frame = serde_json::json!([{
+        "market": "0xa",
+        "asset_id": "a-yes",
+        "bids": [{ "price": "0.58", "size": "10" }, { "price": "0.59", "size": "20" }],
+        "asks": [{ "price": "0.62", "size": "10" }, { "price": "0.61", "size": "20" }],
+        "event_type": "book"
+    }])
+    .to_string();
+    ws.send(Message::Text(frame.into())).await.unwrap();
+
+    let mut app = list_app();
+    app.apply_list_quotes(&next_quotes(&mut rx).await);
+    let a = &app.markets[0];
+    assert_eq!((a.best_bid, a.best_ask), (Some(0.59), Some(0.61)));
+}
+
+#[tokio::test]
+async fn ws_list_prices_resubscribes_on_the_open_connection_when_the_set_changes() {
+    let (mut ws, _subscribe, _rx, assets_tx, _cancel_tx) = list_feed(&["a-yes", "b-yes"]).await;
+
+    assets_tx
+        .send(vec!["b-yes".to_string(), "c-yes".to_string()])
+        .unwrap();
+
+    // Same socket, no reconnect: drop what left the set, add what joined it.
+    let unsubscribe = next_json(&mut ws).await;
+    assert_eq!(unsubscribe["operation"], "unsubscribe");
+    assert_eq!(unsubscribe["assets_ids"], serde_json::json!(["a-yes"]));
+    let subscribe = next_json(&mut ws).await;
+    assert_eq!(subscribe["operation"], "subscribe");
+    assert_eq!(subscribe["assets_ids"], serde_json::json!(["c-yes"]));
+}
+
+#[tokio::test]
+async fn ws_list_prices_reports_disconnect() {
+    let (ws, _subscribe, mut rx, _assets_tx, _cancel_tx) = list_feed(&["a-yes"]).await;
+    next_matching(&mut rx, |e| matches!(e, AppEvent::ListWsConnected)).await;
+    drop(ws);
+    next_matching(&mut rx, |e| matches!(e, AppEvent::ListWsDisconnected)).await;
+}
+
+#[test]
+fn list_feed_covers_rows_near_the_selection_starred_markets_and_open_positions() {
+    let mut app = poly::tui::App::new();
+    app.watchlist.clear();
+    app.markets = (0..300).map(|i| list_market(&format!("m{i:03}"))).collect();
+    app.filtered_indices = (0..300).collect();
+    app.market_list_state.select(Some(0));
+    app.watchlist.insert("m250".into());
+    let position = |token: &str, closed: bool| poly::types::Position {
+        market_id: "x".into(),
+        market_question: "x".into(),
+        outcome: "No".into(),
+        token_id: token.into(),
+        size: 10.0,
+        avg_price: 0.20,
+        current_price: 0.50,
+        realized_pnl: 0.0,
+        unrealized_pnl: 3.0,
+        end_date: None,
+        neg_risk: false,
+        market_closed: closed,
+        won: None,
+        redeemable: false,
+        protocol_v2: false,
+    };
+    app.positions = vec![position("held-no", false), position("settled-no", true)];
+
+    let assets = app.list_feed_assets();
+    let has = |id: &str| assets.iter().any(|a| a == id);
+    assert!(
+        has("m000-yes") && has("m050-yes"),
+        "rows near the selection"
+    );
+    assert!(!has("m051-yes"), "rows far from the selection are left out");
+    assert!(
+        !has("m000-no"),
+        "one token per market: the other is its complement"
+    );
+    assert!(has("m250-yes"), "starred market off screen");
+    assert!(has("held-no") && !has("settled-no"), "open positions only");
+
+    // Scrolling moves the window.
+    app.market_list_state.select(Some(200));
+    let assets = app.list_feed_assets();
+    assert!(assets.iter().any(|a| a == "m150-yes") && !assets.iter().any(|a| a == "m000-yes"));
+    assert!(assets.len() <= poly::tui::LIST_FEED_MAX_ASSETS);
 }

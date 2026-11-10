@@ -87,6 +87,22 @@ pub(super) fn handle_event(
                 tasks::spawn_load_markets(Arc::clone(&client), tx.clone(), app.max_markets);
             }
 
+            // Keep the list price feed on the rows in view, starred markets
+            // and held positions. Checked twice a second so scrolling sends
+            // a few small re-subscribes rather than one per row.
+            if app.tick.is_multiple_of(10) {
+                if let Some(assets) = &app.list_ws_assets {
+                    let next = app.list_feed_assets();
+                    assets.send_if_modified(|cur| {
+                        let changed = *cur != next;
+                        if changed {
+                            *cur = next;
+                        }
+                        changed
+                    });
+                }
+            }
+
             // Hourly market snapshot.
             if app.snapshot_due() {
                 app.snapshot_in_progress = true;
@@ -432,6 +448,18 @@ pub(super) fn handle_event(
 
         AppEvent::UserWsConnected => {
             app.user_ws_connected = true;
+        }
+
+        AppEvent::ListQuotes(quotes) => {
+            app.apply_list_quotes(&quotes);
+        }
+
+        AppEvent::ListWsConnected => {
+            app.list_ws_connected = Some(true);
+        }
+
+        AppEvent::ListWsDisconnected => {
+            app.list_ws_connected = Some(false);
         }
 
         AppEvent::UserWsDisconnected => {

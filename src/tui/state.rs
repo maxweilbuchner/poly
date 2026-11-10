@@ -326,6 +326,14 @@ pub struct App {
     pub user_ws_cancel: Option<tokio::sync::watch::Sender<bool>>,
     pub user_ws_connected: bool,
 
+    // List price feed — live top of book for visible, starred and held markets.
+    pub list_ws_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    /// The asset set the feed should be subscribed to; the task re-subscribes on change.
+    pub list_ws_assets: Option<tokio::sync::watch::Sender<Vec<String>>>,
+    /// `None` until the feed first connects or fails. `Some(false)` = down:
+    /// list prices are from the last Gamma reload.
+    pub list_ws_connected: Option<bool>,
+
     // Root menu cursor position
     pub menu_index: usize,
 
@@ -487,6 +495,9 @@ impl App {
             order_book_updated_at: None,
             user_ws_cancel: None,
             user_ws_connected: false,
+            list_ws_cancel: None,
+            list_ws_assets: None,
+            list_ws_connected: None,
 
             loading: false,
             markets_loading_more: false,
@@ -743,6 +754,68 @@ impl App {
         self.cached_categories = cats;
     }
 
+    /// Tokens the list price feed should cover, sorted: open positions, the
+    /// first outcome of the markets around the selected row, then starred
+    /// markets — in that priority, up to `LIST_FEED_MAX_ASSETS`.
+    pub fn list_feed_assets(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push = |id: &str| {
+            if !id.is_empty() && out.len() < LIST_FEED_MAX_ASSETS && !out.iter().any(|o| o == id) {
+                out.push(id.to_string());
+            }
+        };
+        for p in self.positions.iter().filter(|p| !p.market_closed) {
+            push(&p.token_id);
+        }
+        let sel = self.market_list_state.selected().unwrap_or(0);
+        let lo = sel.saturating_sub(LIST_FEED_WINDOW);
+        let hi = (sel + LIST_FEED_WINDOW + 1).min(self.filtered_indices.len());
+        let window = self.filtered_indices.get(lo..hi).unwrap_or(&[]);
+        let visible = window.iter().filter_map(|&i| self.markets.get(i));
+        let starred = self
+            .markets
+            .iter()
+            .filter(|m| self.watchlist.contains(&m.condition_id));
+        for m in visible.chain(starred) {
+            if let Some(o) = m.outcomes.first() {
+                push(&o.token_id);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Applies live top-of-book quotes (token id → best bid, best ask) to the
+    /// matching markets and positions. `Market` quotes its first outcome, so
+    /// in a two-outcome market a quote for the second token is complemented.
+    pub fn apply_list_quotes(&mut self, quotes: &ListQuotes) {
+        for m in &mut self.markets {
+            let two = m.outcomes.len() == 2;
+            let first = m.outcomes.first().and_then(|o| quotes.get(&o.token_id));
+            let quote = match first {
+                Some(&q) => q,
+                None if two => match quotes.get(&m.outcomes[1].token_id) {
+                    Some(&(bid, ask)) => (ask.map(|a| 1.0 - a), bid.map(|b| 1.0 - b)),
+                    None => continue,
+                },
+                None => continue,
+            };
+            (m.best_bid, m.best_ask) = quote;
+            if let Some(price) = live_price(quote) {
+                m.outcomes[0].price = price;
+                if two {
+                    m.outcomes[1].price = 1.0 - price;
+                }
+            }
+        }
+        for p in self.positions.iter_mut().filter(|p| !p.market_closed) {
+            if let Some(price) = quotes.get(&p.token_id).and_then(|&q| live_price(q)) {
+                p.current_price = price;
+                p.unrealized_pnl = (price - p.avg_price) * p.size;
+            }
+        }
+    }
+
     /// Returns the cached filtered+sorted market list. O(n) on indices only.
     pub fn filtered_markets(&self) -> Vec<&Market> {
         self.filtered_indices
@@ -750,6 +823,24 @@ impl App {
             .map(|&i| &self.markets[i])
             .collect()
     }
+}
+
+/// Live top of book per token id: (best bid, best ask); `None` = empty side.
+pub type ListQuotes = HashMap<String, (Option<f64>, Option<f64>)>;
+
+/// Most tokens the list price feed subscribes to. Polymarket documents no
+/// limit, but a 2,000-token subscription was closed by the server within
+/// seconds ("slow consumer: send buffer full").
+pub const LIST_FEED_MAX_ASSETS: usize = 200;
+
+/// Rows either side of the selected one that the list price feed covers.
+const LIST_FEED_WINDOW: usize = 50;
+
+/// The price Polymarket displays for a quote: the midpoint, unless a side is
+/// empty or the spread is wider than 10¢ (then the last trade stands).
+fn live_price((bid, ask): (Option<f64>, Option<f64>)) -> Option<f64> {
+    let (bid, ask) = (bid?, ask?);
+    (ask - bid <= 0.10 + 1e-9).then_some((bid + ask) / 2.0)
 }
 
 /// Infers a display category for a market from its question + slug.
@@ -1050,6 +1141,13 @@ pub enum AppEvent {
     UserWsConnected,
     /// User WebSocket channel disconnected (fell back to REST polling).
     UserWsDisconnected,
+
+    /// List price feed: live top-of-book quotes for subscribed tokens.
+    ListQuotes(ListQuotes),
+    /// List price feed connected.
+    ListWsConnected,
+    /// List price feed down — list prices stay at the last reload until it reconnects.
+    ListWsDisconnected,
 
     /// Net worth logged: (balance, positions_value, net_worth, full_history).
     NetWorthLogged(f64, f64, f64, Vec<(f64, f64)>),
