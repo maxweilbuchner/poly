@@ -1004,6 +1004,43 @@ mod tests {
         }
     }
 
+    // ── Market list loading ──────────────────────────────────────────────────
+
+    #[test]
+    fn market_returned_on_two_pages_is_listed_once() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = test_app();
+        let ids = |app: &App| -> Vec<String> {
+            app.markets.iter().map(|m| m.condition_id.clone()).collect()
+        };
+
+        // The first batch holds several pages; "b" moved from the end of one
+        // page to the start of the next between the two requests.
+        let first = vec![
+            test_market("a", "Market A", 300.0),
+            test_market("b", "Will China invade Taiwan by end of 2026?", 200.0),
+            test_market("b", "Will China invade Taiwan by end of 2026?", 200.0),
+            test_market("c", "Market C", 100.0),
+        ];
+        events::handle_event(
+            &mut app,
+            AppEvent::MarketsLoaded(first, false),
+            Arc::clone(&client),
+            &tx,
+        );
+        assert_eq!(ids(&app), ["a", "b", "c"]);
+        assert_eq!(app.filtered_indices.len(), 3);
+
+        // A later batch repeating a listed market adds only the new one.
+        let more = vec![
+            test_market("c", "Market C", 100.0),
+            test_market("d", "Market D", 50.0),
+        ];
+        events::handle_event(&mut app, AppEvent::MarketsAppended(more, true), client, &tx);
+        assert_eq!(ids(&app), ["a", "b", "c", "d"]);
+    }
+
     // ── Positions focus toggle ───────────────────────────────────────────────
 
     #[test]

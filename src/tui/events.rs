@@ -142,8 +142,12 @@ pub(super) fn handle_event(
             return super::keys::handle_mouse(app, mouse, client, tx);
         }
 
-        AppEvent::MarketsLoaded(markets, is_final) => {
-            app.market_id_set = markets.iter().map(|m| m.condition_id.clone()).collect();
+        AppEvent::MarketsLoaded(mut markets, is_final) => {
+            // The first batch is several pages, and Gamma's volume24hr order
+            // shifts between the page requests, so one market can come back on
+            // two pages — dedup here as the append path does.
+            app.market_id_set.clear();
+            markets.retain(|m| app.market_id_set.insert(m.condition_id.clone()));
             app.markets = markets;
             app.rebuild_filter();
             app.loading = false;
