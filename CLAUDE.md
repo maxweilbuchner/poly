@@ -71,6 +71,7 @@ src/
 ## API Layers
 
 **Gamma API** (`https://gamma-api.polymarket.com`) — public, no auth:
+- `GET /markets/keyset?closed=<bool>&order=<field>&ascending=<bool>&limit=N&after_cursor=<c>` — market lists (TUI list and snapshots by `volume24hr`, resolutions by `closedTime`; `order=volume` sorts as a string, `volumeNum` numerically). Returns `{markets, next_cursor}`; pass `next_cursor` back as `after_cursor`, and the last page has no `next_cursor`. `limit` is capped at 100, pages are sequential, `offset` is rejected and `active` is ignored. Paging `/markets` by `offset` fails with 422 past 2000.
 - `GET /markets?search=<q>&active=true&limit=N` — keyword search
 - `GET /markets?condition_ids=<cid>&closed=<bool>` — market by condition ID (`/markets/<id>` only takes Gamma's numeric id; `closed` defaults to `false`, so closed markets need `closed=true`)
 - `GET /events?slug=<slug>` — event by slug (contains nested markets)

@@ -19,21 +19,232 @@ fn client(gamma: &str, clob: &str, data: &str) -> PolyClient {
 async fn test_get_markets_page_parses_response() {
     let server = MockServer::start().await;
 
+    // A trimmed live response: the `{markets, next_cursor}` envelope of
+    // `/markets/keyset`, not the bare array `/markets` returns.
     Mock::given(method("GET"))
-        .and(path("/markets"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("markets_page.json")))
+        .and(path("/markets/keyset"))
+        .and(query_param("closed", "false"))
+        .and(query_param("order", "volume24hr"))
+        .and(query_param("ascending", "false"))
+        .and(query_param("limit", "10"))
+        .and(query_param_is_missing("after_cursor"))
+        .and(query_param_is_missing("offset"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(fixture("markets_keyset_page.json")),
+        )
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let markets = c.get_markets_page(0, 10).await.unwrap();
+    let (markets, next) = c.get_markets_page(None, 10).await.unwrap();
 
     assert_eq!(markets.len(), 2);
-    assert_eq!(markets[0].condition_id, "0xabc123");
-    assert_eq!(markets[0].question, "Will the test pass?");
-    assert!((markets[0].volume - 50000.0).abs() < 1.0);
+    assert_eq!(
+        markets[0].condition_id,
+        "0x723822eb2b143cee54c0bd7c1efba322b21f0051984c266df8879c394f1011c0"
+    );
+    assert!(markets[0].question.starts_with("Will there be no change"));
+    assert!((markets[0].volume - 6_212_331.99).abs() < 1.0);
     assert_eq!(markets[0].outcomes.len(), 2);
-    assert!((markets[0].outcomes[0].price - 0.75).abs() < 0.01);
+    assert!((markets[0].outcomes[0].price - 0.0425).abs() < 1e-9);
+    assert!(next.is_some_and(|c| c.starts_with("i6qunLrRd1YNANLAQ88l")));
+}
+
+/// A keyset page of the markets `ids`, carrying `next_cursor` when given.
+fn keyset_page(ids: &[&str], next_cursor: Option<&str>) -> String {
+    let markets: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            format!(
+                r#"{{"conditionId":"{id}","question":"{id}?","active":true,
+                    "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]",
+                    "clobTokenIds":"[\"1\",\"2\"]"}}"#
+            )
+        })
+        .collect();
+    let cursor = next_cursor
+        .map(|c| format!(r#","next_cursor":"{c}""#))
+        .unwrap_or_default();
+    format!(r#"{{"markets":[{}]{}}}"#, markets.join(","), cursor)
+}
+
+fn ok_page(ids: &[&str], next_cursor: Option<&str>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_string(keyset_page(ids, next_cursor))
+}
+
+/// Mounts one keyset page: the first when `after` is `None`, else the page
+/// requested with that cursor.
+async fn mount_keyset_page(server: &MockServer, after: Option<&str>, response: ResponseTemplate) {
+    let mock = Mock::given(method("GET")).and(path("/markets/keyset"));
+    match after {
+        Some(cursor) => mock.and(query_param("after_cursor", cursor)),
+        None => mock.and(query_param_is_missing("after_cursor")),
+    }
+    .respond_with(response)
+    .mount(server)
+    .await;
+}
+
+#[tokio::test]
+async fn test_get_markets_page_sends_the_cursor_and_reports_the_end() {
+    let server = MockServer::start().await;
+    mount_keyset_page(&server, None, ok_page(&["0xa"], Some("c1"))).await;
+    // The last page has no `next_cursor` at all.
+    mount_keyset_page(&server, Some("c1"), ok_page(&["0xb"], None)).await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let (first, next) = c.get_markets_page(None, 100).await.unwrap();
+    assert_eq!(first[0].condition_id, "0xa");
+    assert_eq!(next.as_deref(), Some("c1"));
+
+    let (second, next) = c.get_markets_page(next.as_deref(), 100).await.unwrap();
+    assert_eq!(second[0].condition_id, "0xb");
+    assert_eq!(next, None);
+}
+
+#[tokio::test]
+async fn test_get_resolved_markets_page_follows_the_keyset_cursor() {
+    let server = MockServer::start().await;
+    let page = |id: &str, cursor: &str| {
+        ResponseTemplate::new(200).set_body_string(format!(
+            r#"{{"markets":[{{"conditionId":"{id}","question":"Q","slug":"s",
+                "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"1\",\"0\"]"}}]{cursor}}}"#
+        ))
+    };
+    Mock::given(method("GET"))
+        .and(path("/markets/keyset"))
+        .and(query_param("closed", "true"))
+        .and(query_param("order", "closedTime"))
+        .and(query_param_is_missing("after_cursor"))
+        .respond_with(page("0xr1", r#","next_cursor":"r2""#))
+        .mount(&server)
+        .await;
+    mount_keyset_page(&server, Some("r2"), page("0xr2", "")).await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let (first, next) = c.get_resolved_markets_page(None, 100).await.unwrap();
+    assert_eq!(first[0].condition_id, "0xr1");
+    assert_eq!(first[0].resolution, "Yes");
+    let (second, next) = c
+        .get_resolved_markets_page(next.as_deref(), 100)
+        .await
+        .unwrap();
+    assert_eq!(second[0].condition_id, "0xr2");
+    assert_eq!(next, None);
+}
+
+// ── spawn_load_markets (the TUI list pager) ───────────────────────────────────
+
+/// Runs the list load to its end and returns the events it sent.
+async fn load_markets(server: &MockServer, max: usize) -> Vec<poly::tui::AppEvent> {
+    let c = std::sync::Arc::new(client(&server.uri(), &server.uri(), &server.uri()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    poly::tui::tasks::spawn_load_markets(c, tx, max);
+    let mut events = Vec::new();
+    while let Some(e) = rx.recv().await {
+        events.push(e);
+    }
+    events
+}
+
+type Batch = (Vec<String>, bool);
+
+/// `(condition ids, is_final)` of each list event, and the error if one came.
+fn list_events(events: Vec<poly::tui::AppEvent>) -> (Vec<Batch>, Option<String>) {
+    use poly::tui::AppEvent;
+    let ids = |ms: Vec<poly::types::Market>| ms.into_iter().map(|m| m.condition_id).collect();
+    let mut batches = Vec::new();
+    let mut error = None;
+    for (i, e) in events.into_iter().enumerate() {
+        match e {
+            AppEvent::MarketsLoaded(ms, fin) => {
+                assert_eq!(i, 0, "only the first page replaces the list");
+                batches.push((ids(ms), fin));
+            }
+            AppEvent::MarketsAppended(ms, fin) => {
+                assert!(i > 0, "the first page must replace the list");
+                batches.push((ids(ms), fin));
+            }
+            AppEvent::Error(e) => error = Some(e.to_string()),
+            _ => panic!("unexpected event"),
+        }
+    }
+    (batches, error)
+}
+
+fn batch(ids: &[&str], is_final: bool) -> Batch {
+    (ids.iter().map(|s| s.to_string()).collect(), is_final)
+}
+
+#[tokio::test]
+async fn test_list_load_follows_the_cursor_to_the_last_page() {
+    let server = MockServer::start().await;
+    mount_keyset_page(&server, None, ok_page(&["0xa", "0xb"], Some("c1"))).await;
+    mount_keyset_page(&server, Some("c1"), ok_page(&["0xc", "0xd"], Some("c2"))).await;
+    mount_keyset_page(&server, Some("c2"), ok_page(&["0xe"], None)).await;
+
+    let (batches, error) = list_events(load_markets(&server, 2500).await);
+    assert_eq!(
+        batches,
+        [
+            batch(&["0xa", "0xb"], false),
+            batch(&["0xc", "0xd"], false),
+            batch(&["0xe"], true),
+        ]
+    );
+    assert_eq!(error, None);
+    // One request per page: nothing is asked for after the cursor-less page.
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn test_list_load_stops_at_max() {
+    let server = MockServer::start().await;
+    mount_keyset_page(&server, None, ok_page(&["0xa", "0xb"], Some("c1"))).await;
+    // The second request asks only for the one market still missing.
+    Mock::given(method("GET"))
+        .and(path("/markets/keyset"))
+        .and(query_param("after_cursor", "c1"))
+        .and(query_param("limit", "1"))
+        .respond_with(ok_page(&["0xc"], Some("c2")))
+        .mount(&server)
+        .await;
+
+    let (batches, error) = list_events(load_markets(&server, 3).await);
+    assert_eq!(
+        batches,
+        [batch(&["0xa", "0xb"], false), batch(&["0xc"], true)]
+    );
+    assert_eq!(error, None);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn test_list_load_keeps_loaded_pages_and_reports_a_failed_one() {
+    let server = MockServer::start().await;
+    mount_keyset_page(&server, None, ok_page(&["0xa"], Some("c1"))).await;
+    mount_keyset_page(
+        &server,
+        Some("c1"),
+        ResponseTemplate::new(422).set_body_string(r#"{"error":"invalid cursor"}"#),
+    )
+    .await;
+
+    // The first page stays on screen, loading ends, and the error is shown —
+    // the list is not passed off as complete.
+    let (batches, error) = list_events(load_markets(&server, 2500).await);
+    assert_eq!(batches, [batch(&["0xa"], false), batch(&[], true)]);
+    assert!(error.is_some_and(|e| e.contains("invalid cursor")));
+}
+
+#[tokio::test]
+async fn test_list_load_reports_a_failed_first_page() {
+    let server = MockServer::start().await;
+    mount_keyset_page(&server, None, ResponseTemplate::new(500)).await;
+
+    let (batches, error) = list_events(load_markets(&server, 2500).await);
+    assert!(batches.is_empty());
+    assert!(error.is_some());
 }
 
 #[tokio::test]
@@ -42,21 +253,21 @@ async fn test_get_markets_page_reads_top_of_book_and_24h_stats() {
 
     // Gamma sends these as numbers on some markets and strings on others;
     // the second market has none of them.
-    let body = r#"[
+    let body = r#"{"markets":[
         {"conditionId":"0xa","question":"Quoted?","active":true,
          "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.075\",\"0.925\"]","clobTokenIds":"[\"1\",\"2\"]",
          "bestBid":0.07,"bestAsk":"0.08","oneDayPriceChange":-0.15,"volume24hr":1027533.93},
         {"conditionId":"0xb","question":"Bare?","active":true,
          "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"3\",\"4\"]"}
-    ]"#;
+    ]}"#;
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let markets = c.get_markets_page(0, 100).await.unwrap();
+    let (markets, _) = c.get_markets_page(None, 100).await.unwrap();
 
     let quoted = &markets[0];
     assert_eq!(quoted.quote(0), Some((0.07, 0.08)));
@@ -78,7 +289,7 @@ async fn test_get_markets_page_reads_parent_event_and_group_title() {
 
     // Gamma sends the event id as a string; a number must not break the page.
     // The third market has no event at all.
-    let body = r#"[
+    let body = r#"{"markets":[
         {"conditionId":"0xa","question":"No change in Fed rates?","active":true,"negRisk":true,
          "groupItemTitle":"No change",
          "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.9\",\"0.1\"]","clobTokenIds":"[\"1\",\"2\"]",
@@ -89,15 +300,15 @@ async fn test_get_markets_page_reads_parent_event_and_group_title() {
          "events":[{"id":770450,"slug":"fed-decision-in-december","title":"Fed Decision in December?"}]},
         {"conditionId":"0xc","question":"Alone?","active":true,"events":null,
          "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"5\",\"6\"]"}
-    ]"#;
+    ]}"#;
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let markets = c.get_markets_page(0, 100).await.unwrap();
+    let (markets, _) = c.get_markets_page(None, 100).await.unwrap();
 
     assert_eq!(markets.len(), 3);
     for m in &markets[..2] {
@@ -153,20 +364,20 @@ async fn test_get_markets_page_skips_protocol_v2_markets() {
     let server = MockServer::start().await;
 
     // A v2 market trades on ExchangeV3, which orders here aren't signed for.
-    let body = r#"[
+    let body = r#"{"markets":[
         {"conditionId":"0xv1","question":"Old protocol?","version":"v1","active":true,
          "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"1\",\"2\"]"},
         {"conditionId":"0xv2","question":"New protocol?","version":"v2","active":true,
          "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"3\",\"4\"]"}
-    ]"#;
+    ]}"#;
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let markets = c.get_markets_page(0, 100).await.unwrap();
+    let (markets, _) = c.get_markets_page(None, 100).await.unwrap();
 
     let ids: Vec<&str> = markets.iter().map(|m| m.condition_id.as_str()).collect();
     assert_eq!(ids, vec!["0xv1"]);
@@ -197,19 +408,19 @@ async fn test_get_markets_page_skips_empty_condition_id() {
     let server = MockServer::start().await;
 
     // One valid market, one with empty conditionId (should be filtered by gamma_to_market)
-    let body = r#"[
+    let body = r#"{"markets":[
         {"conditionId":"0xvalid","question":"Valid","marketSlug":"valid","active":true,"closed":false},
         {"conditionId":"","question":"","marketSlug":"","active":false,"closed":false}
-    ]"#;
+    ]}"#;
 
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .respond_with(ResponseTemplate::new(200).set_body_string(body))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let markets = c.get_markets_page(0, 10).await.unwrap();
+    let (markets, _) = c.get_markets_page(None, 10).await.unwrap();
 
     // The empty market should be filtered out by gamma_to_market
     assert_eq!(markets.len(), 1);
@@ -308,13 +519,13 @@ async fn test_api_403_returns_api_error() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .respond_with(ResponseTemplate::new(403).set_body_string(r#"{"message":"Forbidden"}"#))
         .mount(&server)
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let err = c.get_markets_page(0, 5).await.unwrap_err();
+    let err = c.get_markets_page(None, 5).await.unwrap_err();
 
     match err {
         poly::error::AppError::Api { status, message } => {

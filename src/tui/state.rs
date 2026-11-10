@@ -687,7 +687,12 @@ pub struct App {
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
 /// prevents O(n²) dedup + repeated O(n log n) rebuilds from degrading over time.
+/// Gamma's keyset pages arrive one at a time, about 500 markets a second, so
+/// this is also a ten-second load.
 pub const MAX_MARKETS: usize = 5000;
+
+/// Markets loaded when `[tui] max_markets` is not set.
+pub const DEFAULT_MAX_MARKETS: usize = 2500;
 
 impl Default for App {
     fn default() -> Self {

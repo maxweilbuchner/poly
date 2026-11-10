@@ -329,6 +329,16 @@ struct GammaEvent {
     markets: Vec<GammaMarket>,
 }
 
+/// One page of Gamma's `/markets/keyset` listing.
+#[derive(Deserialize)]
+struct GammaKeysetPage<T> {
+    markets: Vec<T>,
+    /// Passed back as `after_cursor` to get the next page; Gamma omits it on
+    /// the last one.
+    #[serde(default)]
+    next_cursor: Option<String>,
+}
+
 /// Raw shape of a closed/resolved market from the Gamma API.
 /// The Gamma API does not expose a `resolution` string directly; the resolved
 /// outcome is instead indicated by the `outcomePrices` array: the winning
@@ -628,47 +638,54 @@ impl PolyClient {
         Ok(markets)
     }
 
-    /// Fetch one page of active markets sorted by volume descending.
-    /// `offset` is the number of markets to skip (for pagination).
-    pub async fn get_markets_page(&self, offset: usize, limit: usize) -> Result<Vec<Market>> {
-        // NOTE: Gamma's `order=volume` is broken — it string-sorts the volume
-        // field rather than numeric-sorts, so a $93 market lands on page 1 while
-        // a $43K market gets buried past offset 3000. `order=volume24hr` sorts
-        // correctly and is a better signal anyway (recent activity > lifetime
-        // cumulative for trader discovery).
-        let url = format!(
-            "{}/markets?active=true&closed=false&order=volume24hr&ascending=false&limit={}&offset={}",
-            self.gamma_url, limit, offset
+    /// Fetch one page of Gamma's keyset listing: `filter` is the query without
+    /// paging, `cursor` the previous page's `next_cursor` (`None` for the
+    /// first page). `/markets?offset=` answers 422 past offset 2000, and both
+    /// endpoints cap `limit` at 100.
+    async fn get_keyset_page<T: serde::de::DeserializeOwned>(
+        &self,
+        filter: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<GammaKeysetPage<T>> {
+        let mut url = format!(
+            "{}/markets/keyset?{}&limit={}",
+            self.gamma_url, filter, limit
         );
-
-        let raw: Vec<GammaMarket> = self.api_get(&url).await?;
-        let mut markets = Vec::new();
-        for gm in raw {
-            if let Some(m) = self.gamma_to_market(gm, false).await {
-                markets.push(m);
-            }
+        if let Some(cursor) = cursor {
+            url.push_str("&after_cursor=");
+            url.push_str(&urlencoded(cursor));
         }
-        Ok(markets)
+        self.api_get(&url).await
     }
 
-    /// Fetch one page of all active markets (no end-date filter) for snapshots.
-    pub async fn get_markets_page_snapshot(
+    /// Fetch one page of open markets sorted by 24h volume descending, and the
+    /// cursor for the page after it (`None` on the last page). Shared by the
+    /// TUI list and the snapshot pass.
+    pub async fn get_markets_page(
         &self,
-        offset: usize,
+        cursor: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<Market>> {
-        let url = format!(
-            "{}/markets?active=true&closed=false&order=volume&ascending=false&limit={}&offset={}",
-            self.gamma_url, limit, offset
-        );
-        let raw: Vec<GammaMarket> = self.api_get(&url).await?;
+    ) -> Result<(Vec<Market>, Option<String>)> {
+        // NOTE: Gamma's `order=volume` is broken — it string-sorts the volume
+        // field rather than numeric-sorts, so a $93 market lands on page 1 while
+        // a $43K market gets buried thousands of rows down. `order=volume24hr`
+        // sorts correctly and is a better signal anyway (recent activity >
+        // lifetime cumulative for trader discovery).
+        let page: GammaKeysetPage<GammaMarket> = self
+            .get_keyset_page(
+                "closed=false&order=volume24hr&ascending=false",
+                cursor,
+                limit,
+            )
+            .await?;
         let mut markets = Vec::new();
-        for gm in raw {
+        for gm in page.markets {
             if let Some(m) = self.gamma_to_market(gm, false).await {
                 markets.push(m);
             }
         }
-        Ok(markets)
+        Ok((markets, page.next_cursor))
     }
 
     /// Fetch one page of closed markets ordered by actual resolution time
@@ -679,18 +696,21 @@ impl PolyClient {
     /// `endDate` is deliberate: many closed markets carry placeholder *future*
     /// end dates (e.g. "FDV one day after launch" → 2028-01-01), so an
     /// `endDate`-descending sort buries genuinely-recent resolutions — notably
-    /// daily weather markets — far beyond Gamma's ~10k offset cap.
+    /// daily weather markets — far beyond the 10k rows the snapshot pass reads.
     pub async fn get_resolved_markets_page(
         &self,
-        offset: usize,
+        cursor: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<MarketResolution>> {
-        let url = format!(
-            "{}/markets?closed=true&order=closedTime&ascending=false&limit={}&offset={}",
-            self.gamma_url, limit, offset
-        );
-        let raw: Vec<GammaClosedMarket> = self.api_get(&url).await?;
-        let resolved = raw
+    ) -> Result<(Vec<MarketResolution>, Option<String>)> {
+        let page: GammaKeysetPage<GammaClosedMarket> = self
+            .get_keyset_page(
+                "closed=true&order=closedTime&ascending=false",
+                cursor,
+                limit,
+            )
+            .await?;
+        let resolved = page
+            .markets
             .into_iter()
             .filter_map(|m| {
                 let resolution =
@@ -719,7 +739,7 @@ impl PolyClient {
                 })
             })
             .collect();
-        Ok(resolved)
+        Ok((resolved, page.next_cursor))
     }
 
     /// Fetch a single market by condition ID and return its resolution if confirmed.

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://gamma-api.polymarket.com/schemas/MarketsKeysetListResponse.json",
+  "markets": [
+    {
+      "id": "3215007",
+      "question": "Will there be no change in Fed interest rates after the December 2026 meeting?",
+      "conditionId": "0x723822eb2b143cee54c0bd7c1efba322b21f0051984c266df8879c394f1011c0",
+      "slug": "will-there-be-no-change-in-fed-interest-rates-after-the-december-2026-meeting-20260729232808635",
+      "endDate": "2026-12-09T23:59:00Z",
+      "liquidity": "551444.38896",
+      "volume": "6212331.989193001",
+      "active": true,
+      "closed": false,
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.0425\", \"0.9575\"]",
+      "clobTokenIds": "[\"42865728742506860386768556888821101266630139112044622335353850919229585308601\", \"8077351031134730167836761678618167504307708651130165095377248922919635337796\"]",
+      "groupItemTitle": "No change",
+      "negRisk": true,
+      "bestBid": 0.041,
+      "bestAsk": 0.044,
+      "oneDayPriceChange": -0.1525,
+      "volume24hr": 2151215.6058960003,
+      "volumeNum": 6212331.989193001,
+      "version": "v1"
+    },
+    {
+      "id": "3215008",
+      "question": "Will the Fed increase interest rates by 25 bps after the December 2026 meeting?",
+      "conditionId": "0x8a4196617dcb703e49d9bb36d3847bf6a75fd364dbd19f8d408ac944bf1a03d8",
+      "slug": "will-the-fed-increase-interest-rates-by-25-bps-after-the-december-2026-meeting-20260729232808636",
+      "endDate": "2026-12-09T23:59:00Z",
+      "liquidity": "348278.2406",
+      "volume": "6568689.942636",
+      "active": true,
+      "closed": false,
+      "outcomes": "[\"Yes\", \"No\"]",
+      "outcomePrices": "[\"0.845\", \"0.155\"]",
+      "clobTokenIds": "[\"111662129652828266889360374468657435151479595863413519836161861837506140152890\", \"94483965432909797688470702512207472940215538148754820061518518664128018848687\"]",
+      "groupItemTitle": "25 bps increase",
+      "negRisk": true,
+      "bestBid": 0.84,
+      "bestAsk": 0.85,
+      "oneDayPriceChange": 0.04,
+      "volume24hr": 1457300.3469560002,
+      "volumeNum": 6568689.942636,
+      "version": "v1"
+    }
+  ],
+  "next_cursor": "i6qunLrRd1YNANLAQ88ljXKDvzu-FdYUcwbg7IFRPk97InYiOjEsImsiOiJtYXJrZXRzIiwib2giOiI1NjczMWE5N2U1YzY1ZTk2N2RjZjJkZWE4M2RhOWI4ZjU1ZGRhNTk0NTJmNTI5MDZlZmNiN2JmNDY2Njc1MDBjIiwia2V5cyI6W3sidCI6ImZsb2F0IiwidiI6MTMxODQ3MS40NzQwODh9LHsidCI6InN0cmluZyIsInYiOiIzMjE1MDA5In1dfQ"
+}

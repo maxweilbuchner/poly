@@ -29,7 +29,8 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 # Auto-refresh interval for positions/orders in seconds (default: 30)
 # refresh_interval_secs = 30
 
-# Maximum number of markets to load (default: 2500)
+# Maximum number of markets to load, busiest in the last 24h first
+# (default: 2500, at most 5000; about 2 seconds per 1000)
 # max_markets = 2500
 
 # Open order forms in dry-run mode by default (default: false)

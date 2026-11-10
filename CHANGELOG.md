@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The Markets list and the hourly snapshots reach past 2,000 markets again.** Polymarket stopped serving its market list beyond the first 2,000 rows the old way, so the list ended near 2,100 markets and every snapshot since mid-June 2026 recorded only those. The list now loads up to `max_markets` (2,500 unless set, at most 5,000): the 100 busiest markets appear at once and the rest follow within about five seconds. If a later page fails, the markets already loaded stay and the error is shown.
+- **A snapshot now records every open market that traded in the last 24 hours** (about 15,000, in under a minute), busiest first. A snapshot that fails part-way still writes nothing.
+- **New resolutions are collected beyond the latest 100.** Each snapshot read only the first page of recently resolved markets; it now reads on until it reaches ones it already has, up to 10,000.
 - **Nomination and election markets are categorised as Politics.** Markets such as "Will … win the 2028 Democratic presidential nomination?" were labelled Sports, so the category filter put them in the wrong group. Season and match winners ("win the 2026-27 UEFA Champions League", "win on 2026-11-10") stay Sports.
 - **A market no longer appears twice in the Markets list.** Polymarket sometimes returns the same market on two pages of its volume-ordered list, and repeats within the first batch of pages were not removed, so a market such as "Will China invade Taiwan by end of 2026?" could show on two adjacent rows.
 - **The net-worth chart no longer prints a stray `$` at the start of its top grid line.**

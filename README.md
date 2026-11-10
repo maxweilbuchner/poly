@@ -173,7 +173,7 @@ poly --log-file                            # enable structured logging
 
 ### Collecting snapshots in the background
 
-The hourly market snapshots behind the Analytics tab are normally taken while the TUI is open. `poly collect` takes them without it, into the same database, and prints one line per run:
+The hourly market snapshots behind the Analytics tab are normally taken while the TUI is open. Each one records every open market that traded in the last 24 hours. `poly collect` takes them without it, into the same database, and prints one line per run:
 
 ```
 2026-11-10 14:00:41  snapshot: 9812 markets, 14 new resolutions, 38.2s

@@ -1,6 +1,6 @@
-//! The market snapshot pass — one sweep of Gamma's active markets into the
-//! `snapshots` table plus the resolution update — shared by the TUI's hourly
-//! task and `poly collect`.
+//! The market snapshot pass — one sweep of Gamma's open markets that traded
+//! in the last 24 hours into the `snapshots` table plus the resolution update
+//! — shared by the TUI's hourly task and `poly collect`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -37,80 +37,60 @@ pub async fn snapshot_pass(
     use crate::db::{ResolutionRow, SnapshotRow};
     use futures_util::future::join_all;
 
+    // Gamma caps `limit` at 100.
     const PAGE: usize = 100;
-    const CONCURRENCY: usize = 8;
 
     let snapshot_at = chrono::Utc::now().to_rfc3339();
-    let mut offset = 0usize;
+    let mut cursor: Option<String> = None;
     let mut total_markets = 0usize;
     let mut snapshot_rows: Vec<SnapshotRow> = Vec::new();
 
     // ── Snapshot fetch loop ───────────────────────────────────────────────
+    // Keyset pages are sequential: each one needs the cursor the previous one
+    // returned, and the list ends with the page that carries no cursor. Any
+    // failed page fails the pass — a short snapshot would look complete.
+    //
+    // Pages come busiest-first by 24h volume and the pass stops at the first
+    // one that reaches markets with no trade in the last 24 hours: of ~190k
+    // open markets (2026-11) only ~15k trade in a day, and sweeping the rest
+    // would take over six minutes and write ~380k rows every hour.
     loop {
-        let futs: Vec<_> = (0..CONCURRENCY)
-            .map(|i| {
-                let c = Arc::clone(&client);
-                let off = offset + i * PAGE;
-                async move { c.get_markets_page_snapshot(off, PAGE).await }
-            })
-            .collect();
+        let (page, next) = client
+            .get_markets_page(cursor.as_deref(), PAGE)
+            .await
+            .map_err(|e| format!("Fetch error: {}", e))?;
+        let reached_untraded = page.last().is_some_and(|m| m.volume_24h <= 0.0);
 
-        let results = join_all(futs).await;
-        let mut reached_end = false;
-
-        for result in results {
-            match result {
-                Ok(page) => {
-                    let short = page.len() < PAGE;
-                    offset += page.len();
-
-                    for market in &page {
-                        let cat = market_category(market).unwrap_or("").to_string();
-                        let status = match market.status {
-                            MarketStatus::Active => "Active",
-                            MarketStatus::Closed => "Closed",
-                            MarketStatus::Unknown => "Unknown",
-                        };
-                        let end_date = market.end_date.as_deref().unwrap_or("").to_string();
-                        for outcome in &market.outcomes {
-                            snapshot_rows.push(SnapshotRow {
-                                snapshot_at: snapshot_at.clone(),
-                                condition_id: market.condition_id.clone(),
-                                question: market.question.clone(),
-                                slug: market.slug.clone(),
-                                category: cat.clone(),
-                                status: status.to_string(),
-                                end_date: end_date.clone(),
-                                volume: market.volume,
-                                liquidity: market.liquidity,
-                                outcome: outcome.name.clone(),
-                                price: outcome.price,
-                            });
-                        }
-                    }
-
-                    total_markets += page.len();
-                    on_progress(total_markets);
-
-                    if short {
-                        reached_end = true;
-                        break;
-                    }
-                }
-                Err(crate::error::AppError::Api { status: 422, .. }) => {
-                    // Gamma caps `offset` for markets list queries (~10k).
-                    // Past that it returns 422; treat as end-of-data so the
-                    // snapshot completes with whatever we've collected.
-                    reached_end = true;
-                    break;
-                }
-                Err(e) => {
-                    return Err(format!("Fetch error: {}", e));
-                }
+        for market in &page {
+            let cat = market_category(market).unwrap_or("").to_string();
+            let status = match market.status {
+                MarketStatus::Active => "Active",
+                MarketStatus::Closed => "Closed",
+                MarketStatus::Unknown => "Unknown",
+            };
+            let end_date = market.end_date.as_deref().unwrap_or("").to_string();
+            for outcome in &market.outcomes {
+                snapshot_rows.push(SnapshotRow {
+                    snapshot_at: snapshot_at.clone(),
+                    condition_id: market.condition_id.clone(),
+                    question: market.question.clone(),
+                    slug: market.slug.clone(),
+                    category: cat.clone(),
+                    status: status.to_string(),
+                    end_date: end_date.clone(),
+                    volume: market.volume,
+                    liquidity: market.liquidity,
+                    outcome: outcome.name.clone(),
+                    price: outcome.price,
+                });
             }
         }
 
-        if reached_end {
+        total_markets += page.len();
+        on_progress(total_markets);
+
+        cursor = next;
+        if cursor.is_none() || reached_untraded {
             break;
         }
     }
@@ -163,14 +143,19 @@ pub async fn snapshot_pass(
         .unwrap_or(false)
     };
 
-    const RES_PAGE: usize = 500;
-    const RES_MAX_PAGES: usize = 20; // up to 10 000 most-recently-resolved markets
+    // Gamma caps `limit` at 100.
+    const RES_PAGE: usize = 100;
+    const RES_MAX_PAGES: usize = 100; // up to 10 000 most-recently-resolved markets
+    let mut res_cursor: Option<String> = None;
 
-    'res_loop: for page_idx in 0..RES_MAX_PAGES {
-        let res_offset = page_idx * RES_PAGE;
-        match client.get_resolved_markets_page(res_offset, RES_PAGE).await {
-            Ok(page) => {
-                let is_last = page.len() < RES_PAGE;
+    'res_loop: for _ in 0..RES_MAX_PAGES {
+        match client
+            .get_resolved_markets_page(res_cursor.as_deref(), RES_PAGE)
+            .await
+        {
+            Ok((page, next)) => {
+                res_cursor = next;
+                let is_last = res_cursor.is_none();
                 let mut new_this_page = 0usize;
                 let mut backfill_this_page = 0usize;
                 for r in &page {

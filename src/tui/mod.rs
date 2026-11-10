@@ -173,7 +173,10 @@ async fn run_app(
 
     let mut app = App::new();
     app.refresh_interval_secs = tui_cfg.refresh_interval_secs.unwrap_or(30);
-    app.max_markets = tui_cfg.max_markets.unwrap_or(MAX_MARKETS);
+    app.max_markets = tui_cfg
+        .max_markets
+        .unwrap_or(DEFAULT_MAX_MARKETS)
+        .min(MAX_MARKETS);
     app.order_form.dry_run = tui_cfg.default_dry_run.unwrap_or(false);
     app.alerts.bell = tui_cfg.alert_bell.unwrap_or(true);
 

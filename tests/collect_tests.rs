@@ -9,7 +9,7 @@ use std::sync::Arc;
 use poly::client::PolyClient;
 use poly::collect::{collect_once, SNAPSHOT_INTERVAL_SECS};
 use poly::persist::{self, SnapshotMeta};
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -23,29 +23,48 @@ async fn temp_data_dir() -> (tokio::sync::MutexGuard<'static, ()>, tempfile::Tem
     (guard, dir)
 }
 
+/// The two active markets (two outcomes each) of `markets_page.json` as the
+/// only keyset page.
+fn active_page() -> ResponseTemplate {
+    let markets = std::fs::read_to_string("tests/fixtures/markets_page.json").unwrap();
+    ResponseTemplate::new(200).set_body_string(format!(r#"{{"markets":{markets}}}"#))
+}
+
+/// A one-market keyset page; `volume_24h` of 0 is a market nobody traded today.
+fn one_market_page(id: &str, volume_24h: f64, next_cursor: Option<&str>) -> ResponseTemplate {
+    let cursor = next_cursor
+        .map(|c| format!(r#","next_cursor":"{c}""#))
+        .unwrap_or_default();
+    ResponseTemplate::new(200).set_body_string(format!(
+        r#"{{"markets":[{{"conditionId":"{id}","question":"{id}?","slug":"{id}","active":true,
+             "volume24hr":{volume_24h},"outcomes":"[\"Yes\",\"No\"]",
+             "outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"5\",\"6\"]"}}]{cursor}}}"#
+    ))
+}
+
+async fn mount_resolved(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/markets/keyset"))
+        .and(query_param("closed", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"markets":[{"conditionId":"0xres1","question":"Resolved?","slug":"resolved",
+                 "endDate":"2026-11-01T00:00:00Z","outcomes":"[\"Yes\",\"No\"]",
+                 "outcomePrices":"[\"1\",\"0\"]","clobTokenIds":"[\"111\",\"222\"]"}]}"#,
+        ))
+        .mount(server)
+        .await;
+}
+
 /// Gamma with two active markets (two outcomes each) and one resolved market.
 async fn gamma() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .and(query_param("closed", "false"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_string(
-                std::fs::read_to_string("tests/fixtures/markets_page.json").unwrap(),
-            ),
-        )
+        .respond_with(active_page())
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/markets"))
-        .and(query_param("closed", "true"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(
-            r#"[{"conditionId":"0xres1","question":"Resolved?","slug":"resolved",
-                 "endDate":"2026-11-01T00:00:00Z","outcomes":"[\"Yes\",\"No\"]",
-                 "outcomePrices":"[\"1\",\"0\"]","clobTokenIds":"[\"111\",\"222\"]"}]"#,
-        ))
-        .mount(&server)
-        .await;
+    mount_resolved(&server).await;
     server
 }
 
@@ -131,7 +150,7 @@ async fn failed_pass_writes_nothing_and_stays_due() {
     let (_guard, _dir) = temp_data_dir().await;
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/markets"))
+        .and(path("/markets/keyset"))
         .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
         .mount(&server)
         .await;
@@ -147,4 +166,95 @@ async fn failed_pass_writes_nothing_and_stays_due() {
     assert!(meta.last_snapshot_at.is_none());
     assert!(meta.started_at.is_none());
     assert!(meta.due(SNAPSHOT_INTERVAL_SECS));
+}
+
+/// Gamma whose first keyset page is `first` (cursor `page2`); `second`
+/// answers the request that carries that cursor.
+async fn two_page_gamma(first: ResponseTemplate, second: ResponseTemplate) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/markets/keyset"))
+        .and(query_param("closed", "false"))
+        .and(query_param_is_missing("after_cursor"))
+        .respond_with(first)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/markets/keyset"))
+        .and(query_param("closed", "false"))
+        .and(query_param("after_cursor", "page2"))
+        .respond_with(second)
+        .mount(&server)
+        .await;
+    mount_resolved(&server).await;
+    server
+}
+
+/// Requests for a page after the first one.
+async fn later_page_requests(server: &MockServer) -> usize {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|r| {
+            r.url
+                .query()
+                .is_some_and(|q| q.contains("after_cursor=page2"))
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn pass_follows_the_cursor_until_a_page_has_none() {
+    let (_guard, _dir) = temp_data_dir().await;
+    let server = two_page_gamma(
+        one_market_page("0xpage1", 900.0, Some("page2")),
+        one_market_page("0xpage2", 12.5, None),
+    )
+    .await;
+
+    let pass = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS)
+        .await
+        .unwrap()
+        .expect("a pass is due");
+    assert_eq!(pass.markets, 2);
+    assert_eq!(count("snapshots"), 4);
+    assert_eq!(later_page_requests(&server).await, 1);
+}
+
+#[tokio::test]
+async fn pass_stops_at_the_first_page_that_reaches_untraded_markets() {
+    let (_guard, _dir) = temp_data_dir().await;
+    // Busiest first: once a page ends on a market with no 24h volume, every
+    // later page is untraded too and is not fetched.
+    let server = two_page_gamma(
+        one_market_page("0xquiet", 0.0, Some("page2")),
+        one_market_page("0xnever", 0.0, None),
+    )
+    .await;
+
+    let pass = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS)
+        .await
+        .unwrap()
+        .expect("a pass is due");
+    assert_eq!(pass.markets, 1);
+    assert_eq!(later_page_requests(&server).await, 0);
+}
+
+#[tokio::test]
+async fn pass_that_fails_on_a_later_page_writes_nothing() {
+    let (_guard, _dir) = temp_data_dir().await;
+    // The 422 the offset API used to end on is an error like any other now.
+    let server = two_page_gamma(
+        one_market_page("0xpage1", 900.0, Some("page2")),
+        ResponseTemplate::new(422).set_body_string(r#"{"error":"invalid cursor"}"#),
+    )
+    .await;
+
+    let err = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS)
+        .await
+        .err()
+        .expect("a page that fails mid-way fails the pass");
+    assert!(err.contains("invalid cursor"), "{err}");
+    assert_eq!(count("snapshots"), 0);
+    assert!(persist::load_snapshot_meta().due(SNAPSHOT_INTERVAL_SECS));
 }

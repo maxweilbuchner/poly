@@ -48,96 +48,48 @@ pub fn copy_to_clipboard(text: &str) {
 
 pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, max: usize) {
     tokio::spawn(async move {
-        use futures_util::future::join_all;
-
-        // Gamma caps `limit` at 100 server-side regardless of what we ask for,
-        // so PAGE must match — otherwise a full 100-item page reads as "short"
-        // and pagination terminates after one round.
+        // Gamma caps `limit` at 100 server-side regardless of what we ask for.
         const PAGE: usize = 100;
-        const CONCURRENCY: usize = 8;
-        let mut offset = 0usize;
+        // Keyset pages come one after another: each request needs the cursor
+        // the previous one returned. The first page goes out on its own so the
+        // list paints at once; the rest are merged in as they arrive.
+        let mut cursor: Option<String> = None;
+        let mut loaded = 0usize;
         let mut is_first = true;
-        let mut sent_final = false;
 
         loop {
-            let remaining = max.saturating_sub(offset);
-            if remaining == 0 {
-                break;
-            }
-
-            let n_pages = CONCURRENCY.min(remaining.div_ceil(PAGE));
-
-            // Launch up to CONCURRENCY page fetches in parallel.
-            let futs: Vec<_> = (0..n_pages)
-                .map(|i| {
-                    let c = Arc::clone(&client);
-                    let off = offset + i * PAGE;
-                    async move { c.get_markets_page(off, PAGE).await }
-                })
-                .collect();
-
-            let results = join_all(futs).await;
-
-            // Collect pages in order; stop at the first short page or error.
-            let mut pages: Vec<Vec<Market>> = Vec::new();
-            let mut reached_end = false;
-
-            for result in results {
-                match result {
-                    Ok(page) => {
-                        let short = page.len() < PAGE;
-                        offset += page.len();
-                        pages.push(page);
-                        if short {
-                            reached_end = true;
-                            break;
-                        }
-                    }
-                    Err(crate::error::AppError::Api { status: 422, .. }) => {
-                        // Gamma caps `offset` for markets list queries (~10k);
-                        // past that it returns 422. Treat as end-of-data.
-                        reached_end = true;
-                        break;
-                    }
-                    Err(e) => {
-                        if is_first {
-                            let _ = tx.send(AppEvent::Error(e));
-                            return;
-                        }
-                        reached_end = true;
-                        break;
-                    }
-                }
-            }
-
-            // Flatten and send.
-            let batch: Vec<Market> = pages.into_iter().flatten().collect();
-            let empty_batch = batch.is_empty();
-            if !empty_batch {
-                if is_first {
-                    let _ = tx.send(AppEvent::MarketsLoaded(batch, reached_end));
-                    is_first = false;
-                } else {
-                    let _ = tx.send(AppEvent::MarketsAppended(batch, reached_end));
-                }
-                if reached_end {
-                    sent_final = true;
-                }
-            }
-
-            if reached_end {
-                break;
-            }
-        }
-
-        // If pagination ended by hitting `max` (no short page seen), we never
-        // flagged any batch as final — emit an empty terminal append so the UI
-        // can clear `markets_loading_more`.
-        if !sent_final {
-            if is_first {
-                let _ = tx.send(AppEvent::MarketsLoaded(Vec::new(), true));
+            let limit = PAGE.min(max.saturating_sub(loaded));
+            let (page, is_final, error) = if limit == 0 {
+                (Vec::new(), true, None)
             } else {
-                let _ = tx.send(AppEvent::MarketsAppended(Vec::new(), true));
+                match client.get_markets_page(cursor.as_deref(), limit).await {
+                    Ok((page, next)) => {
+                        loaded += page.len();
+                        cursor = next;
+                        let is_final = cursor.is_none() || loaded >= max;
+                        (page, is_final, None)
+                    }
+                    Err(e) if is_first => {
+                        let _ = tx.send(AppEvent::Error(e));
+                        return;
+                    }
+                    // A later page failed: keep the markets already shown,
+                    // end the load and report why the list is short.
+                    Err(e) => (Vec::new(), true, Some(e)),
+                }
+            };
+
+            if is_first {
+                let _ = tx.send(AppEvent::MarketsLoaded(page, is_final));
+                is_first = false;
+            } else {
+                let _ = tx.send(AppEvent::MarketsAppended(page, is_final));
+            }
+            if let Some(e) = error {
+                let _ = tx.send(AppEvent::Error(e));
+            }
+            if is_final {
+                return;
             }
         }
     });
