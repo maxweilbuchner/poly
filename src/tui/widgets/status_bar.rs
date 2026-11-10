@@ -192,9 +192,12 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
     // Modal overlays take priority regardless of active tab.
     match app.current_screen() {
         Some(Screen::OrderEntry) => {
-            push_hint(&mut s, "Tab", "next field");
+            // Kept short so Enter and Esc still fit at 80 columns; the
+            // dry-run toggle is labelled on the form itself.
+            push_hint(&mut s, "Tab", "field");
+            push_hint(&mut s, "Space", "type");
+            push_hint(&mut s, "m", "max");
             push_hint(&mut s, "Enter", "submit");
-            push_hint(&mut s, "d", "dry-run");
             push_hint(&mut s, "Esc", "cancel");
             return s;
         }

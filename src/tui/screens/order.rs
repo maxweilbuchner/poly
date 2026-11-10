@@ -132,7 +132,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         Constraint::Length(1), // est. cost                  10
         Constraint::Length(1), // fee display                11
         Constraint::Length(1), // spacer                     12
-        Constraint::Min(0),    // footer                     13
+        Constraint::Min(0),    // unused                     13
     ])
     .split(inner);
 
@@ -367,13 +367,6 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         }
     };
     render_field(f, rows[11], "Fee", &fee_label, false, fee_color);
-
-    // Footer hint
-    let footer = Paragraph::new(Span::styled(
-        "  Tab/Shift+Tab fields   m max size   Enter submit   Esc cancel",
-        Style::default().fg(theme::VERY_DIM),
-    ));
-    f.render_widget(footer, rows[13]);
 }
 
 fn render_text_field(

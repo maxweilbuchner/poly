@@ -60,7 +60,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),
         Some(Screen::Help) => render_help(f, full),
-        Some(Screen::OrderEntry) => order::render(f, full, app),
+        // Inside the content area: the tab bar's feed indicators and the
+        // status bar's key hints stay visible while an order is being entered.
+        Some(Screen::OrderEntry) => order::render(f, content, app),
         Some(Screen::CloseConfirm) => render_close_confirm(f, full, app),
         Some(Screen::CancelAllConfirm) => render_cancel_all_confirm(f, full, app),
         Some(Screen::RedeemConfirm) => render_redeem_confirm(f, full, app),
@@ -761,6 +763,33 @@ mod tests {
             "Vol >1K/>10K/>100K",
         ] {
             assert!(text.contains(line), "help is missing {line:?}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn order_form_leaves_the_tab_bar_and_status_bar_visible() {
+        let mut app = test_app();
+        app.screen_stack.push(Screen::MarketDetail);
+        app.screen_stack.push(Screen::OrderEntry);
+        for (w, h) in [(140u16, 42u16), (80, 24)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|f| render(f, &mut app)).unwrap();
+            let buf = terminal.backend().buffer();
+            let text: String = (0..h)
+                .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                .collect();
+            assert!(
+                text.contains("2 Positions"),
+                "tab bar hidden at {w}x{h}:\n{text}"
+            );
+            assert!(
+                text.contains("Enter submit"),
+                "hints hidden at {w}x{h}:\n{text}"
+            );
+            assert!(
+                text.contains("Esc cancel"),
+                "hints clipped at {w}x{h}:\n{text}"
+            );
         }
     }
 
