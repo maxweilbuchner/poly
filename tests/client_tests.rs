@@ -1306,3 +1306,127 @@ async fn test_closed_realized_pnl_sums_every_page() {
     let realized = c.get_closed_realized_pnl_for_address(WALLET).await.unwrap();
     assert_eq!(realized, Some(10.0));
 }
+
+// ── replace_order (amend: cancel, then place) ─────────────────────────────────
+
+const OLD_ORDER: &str = "0xold";
+
+/// A CLOB answering `DELETE /order` with `cancel` and `POST /order` with `place`.
+async fn replace_server(cancel: ResponseTemplate, place: ResponseTemplate) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/order"))
+        .respond_with(cancel)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(place)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn cancelled_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(serde_json::json!({"canceled": [OLD_ORDER], "not_canceled": {}}))
+}
+
+fn placed_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(serde_json::json!({"success": true, "orderID": "0xnew"}))
+}
+
+fn replacement() -> PlaceOrderParams {
+    order_params(0.63, 60.0, Side::Buy, OrderType::Gtc)
+}
+
+/// The methods of the requests the server saw, in order.
+async fn request_methods(server: &MockServer) -> Vec<String> {
+    let reqs = server.received_requests().await.expect("requests recorded");
+    reqs.iter().map(|r| r.method.to_string()).collect()
+}
+
+#[tokio::test]
+async fn test_replace_order_cancels_then_places() {
+    let server = replace_server(cancelled_ok(), placed_ok()).await;
+    let c = authed_client(&server);
+    let id = c.replace_order(OLD_ORDER, &replacement()).await.unwrap();
+    assert_eq!(id, "0xnew");
+    assert_eq!(request_methods(&server).await, ["DELETE", "POST"]);
+    let reqs = server.received_requests().await.unwrap();
+    let cancel: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    assert_eq!(cancel["orderID"], OLD_ORDER);
+    let placed: serde_json::Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    assert_eq!(placed["order"]["takerAmount"], "60000000");
+}
+
+#[tokio::test]
+async fn test_replace_order_places_nothing_when_the_cancel_fails() {
+    let refused = ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "nope"}));
+    let server = replace_server(refused, placed_ok()).await;
+    let c = authed_client(&server);
+    let err = c
+        .replace_order(OLD_ORDER, &replacement())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            poly::client::ReplaceError::Cancel(AppError::Api { status: 400, .. })
+        ),
+        "{err:?}"
+    );
+    assert_eq!(request_methods(&server).await, ["DELETE"]);
+}
+
+#[tokio::test]
+async fn test_replace_order_places_nothing_when_the_order_was_not_cancelled() {
+    // HTTP 200, but the exchange did not cancel it — it filled meanwhile —
+    // or did not say that it had.
+    let already_matched =
+        serde_json::json!({"canceled": [], "not_canceled": {OLD_ORDER: "order already matched"}});
+    for body in [
+        already_matched.clone(),
+        serde_json::json!({"canceled": ["0xanother"], "not_canceled": {}}),
+        serde_json::json!({}),
+    ] {
+        let unconfirmed = ResponseTemplate::new(200).set_body_json(body.clone());
+        let server = replace_server(unconfirmed, placed_ok()).await;
+        let c = authed_client(&server);
+        let err = c
+            .replace_order(OLD_ORDER, &replacement())
+            .await
+            .unwrap_err();
+        let poly::client::ReplaceError::Cancel(err) = err else {
+            panic!("{body}: expected a cancel failure, got {err:?}");
+        };
+        if body == already_matched {
+            assert_eq!(
+                err.to_string(),
+                "order not cancelled: order already matched"
+            );
+        }
+        assert_eq!(request_methods(&server).await, ["DELETE"], "{body}");
+    }
+}
+
+#[tokio::test]
+async fn test_replace_order_reports_a_failed_placement_after_the_cancel() {
+    let rejected = ResponseTemplate::new(400)
+        .set_body_json(serde_json::json!({"error": "not enough balance"}));
+    let server = replace_server(cancelled_ok(), rejected).await;
+    let c = authed_client(&server);
+    let err = c
+        .replace_order(OLD_ORDER, &replacement())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            poly::client::ReplaceError::Place(AppError::Api { status: 400, .. })
+        ),
+        "{err:?}"
+    );
+    assert_eq!(request_methods(&server).await, ["DELETE", "POST"]);
+}

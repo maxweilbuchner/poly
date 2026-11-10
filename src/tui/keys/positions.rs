@@ -90,6 +90,10 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('C') if app.positions_focus_orders => {
             app.screen_stack.push(Screen::CancelAllConfirm);
         }
+        // e — amend the highlighted order (cancel it and place the edited one)
+        KeyCode::Char('e') if app.positions_focus_orders && !app.positions_show_history => {
+            open_amend_from_order(app, &client, tx);
+        }
         KeyCode::Char('b') if !app.positions_focus_orders => {
             if let Some(idx) = app.selected_position() {
                 open_order_from_position(app, &client, tx, idx, Side::Buy, false);
@@ -340,6 +344,57 @@ fn open_order_from_position(
         } else {
             None
         },
+        ..Default::default()
+    };
+    open_order_form(app, client, tx, form);
+}
+
+/// Open the order form on the highlighted resting order: same side, price
+/// and unfilled size, marked as an amendment of it.
+fn open_amend_from_order(app: &mut App, client: &Arc<PolyClient>, tx: &UnboundedSender<AppEvent>) {
+    let selected = app.orders_list_state.selected();
+    let Some(order) = selected.and_then(|i| app.orders.get(i)).cloned() else {
+        return;
+    };
+    let position = app.positions.iter().find(|p| p.token_id == order.asset_id);
+    if position.is_some_and(|p| p.protocol_v2) {
+        app.set_error_flash(V2_POSITION_REFUSED);
+        return;
+    }
+    // Which exchange signs the replacement, from the position or the loaded
+    // market as the other forms take it. Never a guess: signed for the wrong
+    // one, the old order would be cancelled and the new one rejected.
+    let token = |m: &&crate::types::Market| m.outcomes.iter().any(|o| o.token_id == order.asset_id);
+    let neg_risk = position.map(|p| p.neg_risk).or_else(|| {
+        let mut markets = app.selected_market.iter().chain(&app.markets);
+        markets.find(token).map(|m| m.neg_risk)
+    });
+    let Some(neg_risk) = neg_risk else {
+        app.set_error_flash(
+            "Can't amend: this order's market is not loaded — open the market once, then retry",
+        );
+        return;
+    };
+    let remaining = order.original_size - order.size_matched;
+    if remaining <= 0.0 {
+        app.set_flash("Order is fully filled — nothing to amend");
+        return;
+    }
+    let held = position.map(|p| p.size);
+
+    // As from a position: any book held for the token is from an earlier
+    // visit to its market, so the form fetches a current one.
+    app.order_books
+        .retain(|(_, b)| b.token_id != order.asset_id);
+    let form = OrderForm {
+        side: Some(order.side),
+        token_id: order.asset_id.clone(),
+        outcome_name: order.outcome.clone(),
+        size_input: format!("{:.2}", remaining),
+        price_input: crate::types::fmt_order_price(order.price),
+        neg_risk,
+        max_size: held.filter(|_| matches!(order.side, Side::Sell)),
+        amend: Some(order),
         ..Default::default()
     };
     open_order_form(app, client, tx, form);

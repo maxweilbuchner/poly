@@ -771,6 +771,14 @@ pub static COMMANDS: &[Command] = &[
         Group::Positions,
     ),
     cmd(
+        "orders.amend",
+        "Amend order (cancel + replace)",
+        "e",
+        ch('e'),
+        &[Orders],
+        Group::Positions,
+    ),
+    cmd(
         "orders.cancel",
         "Cancel highlighted order",
         "c",

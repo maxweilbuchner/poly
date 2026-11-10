@@ -400,6 +400,9 @@ pub struct OrderForm {
     pub prefill_pending: bool,
     /// The market order's limit shown on the confirmation the user last saw.
     pub confirm_price: Option<f64>,
+    /// The resting order this form amends, as it was when the form opened:
+    /// submitting cancels it and places the form's order in its place.
+    pub amend: Option<Order>,
 }
 
 impl OrderForm {
@@ -892,6 +895,13 @@ impl App {
 
     pub fn set_error_flash(&mut self, msg: impl Into<String>) {
         self.flash = Some((msg.into(), Instant::now(), true));
+    }
+
+    /// An error that must not scroll past unread: it stays in the status bar
+    /// for ten minutes, or until the next message replaces it.
+    pub fn set_sticky_error(&mut self, msg: impl Into<String>) {
+        let shown_at = Instant::now() + std::time::Duration::from_secs(600);
+        self.flash = Some((msg.into(), shown_at, true));
     }
 
     pub fn save_ui_state(&self) {
@@ -1847,6 +1857,16 @@ pub enum AppEvent {
     BalanceLoaded(f64, f64),
     OrderPlaced(String),
     OrderCancelled(String),
+    /// An amendment went through: (cancelled order id, new order id).
+    OrderReplaced(String, String),
+    /// An amendment failed. `cancelled` tells which half: false — the old
+    /// order was not cancelled and nothing was placed; true — the old order
+    /// is gone and nothing replaced it.
+    OrderReplaceFailed {
+        order_id: String,
+        cancelled: bool,
+        error: crate::error::AppError,
+    },
     /// On-chain redemption completed — payload is the tx hash.
     Redeemed(String),
     MarketPriceFetched(f64),

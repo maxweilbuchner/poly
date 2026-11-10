@@ -17,6 +17,15 @@ use crate::types::{
 
 pub type Result<T> = std::result::Result<T, AppError>;
 
+/// Which half of `PolyClient::replace_order` failed.
+#[derive(Debug)]
+pub enum ReplaceError {
+    /// The old order was not cancelled; nothing was placed.
+    Cancel(AppError),
+    /// The old order is cancelled and the new one was not placed.
+    Place(AppError),
+}
+
 fn net_err(e: reqwest::Error) -> AppError {
     AppError::from_reqwest(e)
 }
@@ -1738,6 +1747,37 @@ impl PolyClient {
     /// Cancel a single open order by its CLOB order ID.
     #[tracing::instrument(skip(self))]
     pub async fn cancel_order(&self, order_id: &str) -> Result<()> {
+        self.cancel_order_body(order_id).await.map(|_| ())
+    }
+
+    /// Amend a resting order: cancel `order_id`, then place `params`. The new
+    /// order is sent only once the exchange lists the old one as cancelled —
+    /// an order it could not cancel (already filled, say) is not replaced.
+    pub async fn replace_order(
+        &self,
+        order_id: &str,
+        params: &PlaceOrderParams,
+    ) -> std::result::Result<String, ReplaceError> {
+        let body = self
+            .cancel_order_body(order_id)
+            .await
+            .map_err(ReplaceError::Cancel)?;
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let cancelled = body["canceled"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(order_id)));
+        if !cancelled {
+            let why = match body["not_canceled"][order_id].as_str() {
+                Some(reason) => format!("order not cancelled: {}", reason),
+                None => "the exchange did not confirm the cancel".to_string(),
+            };
+            return Err(ReplaceError::Cancel(AppError::Other(why.into())));
+        }
+        self.place_order(params).await.map_err(ReplaceError::Place)
+    }
+
+    /// `DELETE /order`; the response body lists what was and was not cancelled.
+    async fn cancel_order_body(&self, order_id: &str) -> Result<String> {
         let (auth, wallet) = self.require_auth()?;
         let body = serde_json::json!({ "orderID": order_id });
         let body_str = body.to_string();
@@ -1762,7 +1802,7 @@ impl PolyClient {
         if !resp.status().is_success() {
             return Err(api_err(resp).await);
         }
-        Ok(())
+        Ok(resp.text().await.unwrap_or_default())
     }
 
     /// Cancel all open orders for the authenticated user.

@@ -35,6 +35,11 @@ pub(crate) fn form_book(app: &App) -> Option<&OrderBook> {
         .map(|(_, b)| b)
 }
 
+/// An order id cut to what identifies it on screen.
+pub(crate) fn short_id(id: &str) -> String {
+    id.chars().take(12).collect()
+}
+
 /// Decimals a price on `tick` is written with: 2, 3, or 4 for 0.0025.
 pub(crate) fn tick_decimals(tick: f64) -> usize {
     crate::types::price_decimals(tick).unwrap_or(4) as usize
@@ -338,7 +343,14 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         .map(|s| s.to_string())
         .unwrap_or_else(|| "—".to_string());
 
-    let title = if app.order_form.close_position {
+    let title = if let Some(old) = &app.order_form.amend {
+        format!(
+            " AMEND {} order {} — {} ",
+            side_label,
+            short_id(&old.id),
+            app.order_form.outcome_name
+        )
+    } else if app.order_form.close_position {
         format!(" CLOSE POSITION — {} ", app.order_form.outcome_name)
     } else {
         format!(" {} Order — {} ", side_label, app.order_form.outcome_name)
@@ -752,7 +764,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
 /// would fill it at, and what that costs.
 pub fn render_confirm(f: &mut Frame, area: Rect, app: &App) {
     let w = 56.min(area.width.saturating_sub(4));
-    let h = 16.min(area.height.saturating_sub(2));
+    let h = 17.min(area.height.saturating_sub(2));
     let modal = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -833,6 +845,19 @@ pub fn render_confirm(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
+    ];
+    if let Some(old) = &form.amend {
+        lines.push(row(
+            "Replaces",
+            format!(
+                "order {} ({} @ {})",
+                short_id(&old.id),
+                order_book::fmt_size(old.original_size - old.size_matched),
+                crate::types::fmt_order_price(old.price)
+            ),
+        ));
+    }
+    lines.extend([
         row("Order", format!("{} @ {}", kind, price_or_dash(limit))),
         row(
             "Avg fill",
@@ -847,7 +872,7 @@ pub fn render_confirm(f: &mut Frame, area: Rect, app: &App) {
             fill.as_ref()
                 .map_or("—".to_string(), |fp| fp.levels_used.to_string()),
         ),
-    ];
+    ]);
     // What fills now at the book's prices, the rest at the order's own price.
     let total = fill.as_ref().map_or(0.0, |fp| fp.total_cost)
         + (size - filled).max(0.0) * limit.unwrap_or(0.0);
@@ -912,6 +937,8 @@ pub fn render_confirm(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             if form.dry_run {
                 " simulate   "
+            } else if form.amend.is_some() {
+                " cancel and replace   "
             } else {
                 " send order   "
             },
@@ -1402,6 +1429,53 @@ mod tests {
             app.order_books.clear();
             let text = rows(&mut app, w, h).join("\n");
             let want = "At market  loading…";
+            assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn an_amendment_names_the_order_it_replaces_at_every_size() {
+        for (w, h) in SIZES {
+            // 100 at 0.40 with 40 filled, raised to the ask.
+            let mut app = form_app(Side::Buy, "60.00", "0.42");
+            app.order_form.amend = Some(crate::types::Order {
+                id: "0xfeedbeef00112233".into(),
+                asset_id: "tok".into(),
+                side: Side::Buy,
+                price: 0.40,
+                original_size: 100.0,
+                size_matched: 40.0,
+                status: crate::types::OrderStatus::Live,
+                outcome: "Yes".into(),
+                market: "0xabc".into(),
+                created_at: String::new(),
+            });
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [
+                " AMEND BUY order 0xfeedbeef00 — Yes ",
+                "Size (shares): 60.00",
+                "Price (0–1): 0.42",
+                "Placement: crosses: fills ~60.00 now",
+            ] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+
+            app.screen_stack.push(Screen::OrderConfirm);
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [
+                " Confirm Order ",
+                "BUY 60.00 Yes",
+                "Replaces     order 0xfeedbeef00 (60.00 @ 0.40)",
+                "Limit (GTC) @ 0.4200",
+                "Total cost   $25.2000",
+                "Executes immediately",
+                "y/Enter cancel and replace",
+            ] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+            app.order_form.dry_run = true;
+            let text = rows(&mut app, w, h).join("\n");
+            let want = "y/Enter simulate";
             assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
         }
     }

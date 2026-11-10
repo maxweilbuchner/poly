@@ -1320,6 +1320,48 @@ pub fn spawn_place_order(
     });
 }
 
+/// Amend a resting order: cancel `order_id`, then place `params`. Reports
+/// which half failed, so the user knows whether the old order still rests.
+pub fn spawn_replace_order(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    order_id: String,
+    params: PlaceOrderParams,
+) {
+    use crate::client::ReplaceError;
+    tokio::spawn(async move {
+        let (cancelled, error) = match client.replace_order(&order_id, &params).await {
+            Ok(id) => {
+                tracing::info!(old = %order_id, new = %id, "order replaced");
+                let _ = tx.send(AppEvent::OrderReplaced(order_id, id));
+                return;
+            }
+            Err(ReplaceError::Cancel(e)) => (false, e),
+            Err(ReplaceError::Place(e)) => {
+                // As in `spawn_place_order`: a 400 can hide an order that
+                // went through. The cancelled order itself is not a match.
+                tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                match client
+                    .find_recent_order(&params.token_id, &params.side, params.price, params.size)
+                    .await
+                {
+                    Ok(id) if id != order_id => {
+                        let _ = tx.send(AppEvent::OrderReplaced(order_id, id));
+                        return;
+                    }
+                    _ => (true, e),
+                }
+            }
+        };
+        tracing::error!(order_id = %order_id, cancelled, error = %error, "amend failed");
+        let _ = tx.send(AppEvent::OrderReplaceFailed {
+            order_id,
+            cancelled,
+            error,
+        });
+    });
+}
+
 pub fn spawn_cancel_order(
     client: Arc<PolyClient>,
     tx: UnboundedSender<AppEvent>,

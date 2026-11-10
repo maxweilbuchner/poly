@@ -315,6 +315,32 @@ fn validated_order(app: &mut App) -> Option<PlaceOrderParams> {
         }
     }
 
+    // An amendment replaces the order the form was opened on, as it was then.
+    if let Some(old) = app.order_form.amend.clone() {
+        let id = form::short_id(&old.id);
+        let Some(now) = app.orders.iter().find(|o| o.id == old.id) else {
+            app.set_flash(format!("Order {} is no longer open — nothing to amend", id));
+            return None;
+        };
+        // Filled further since: the size on the form is no longer what rests.
+        if (now.size_matched - old.size_matched).abs() > 1e-9 {
+            app.set_flash(format!(
+                "Order {} filled further ({:.2} left) — reopen it to amend",
+                id,
+                now.original_size - now.size_matched
+            ));
+            return None;
+        }
+        let unchanged = !app.order_form.market_order
+            && order_type == OrderType::Gtc
+            && (price - old.price).abs() < 5e-5
+            && (size - (old.original_size - old.size_matched)).abs() < 0.005;
+        if unchanged {
+            app.set_flash("Price and size unchanged — order left as it is");
+            return None;
+        }
+    }
+
     Some(PlaceOrderParams {
         token_id: app.order_form.token_id.clone(),
         price,
@@ -327,12 +353,14 @@ fn validated_order(app: &mut App) -> Option<PlaceOrderParams> {
 }
 
 /// Close the form and send `params` — or, on a dry run, only report them.
+/// An amendment cancels the order it replaces first; a dry run does neither.
 fn place_order(
     app: &mut App,
     params: PlaceOrderParams,
     client: Arc<PolyClient>,
     tx: &UnboundedSender<AppEvent>,
 ) {
+    let replaces = app.order_form.amend.as_ref().map(|old| old.id.clone());
     if app.order_form.dry_run {
         let PlaceOrderParams {
             size, price, side, ..
@@ -343,9 +371,13 @@ fn place_order(
         } else {
             ""
         };
+        let cancel = match &replaces {
+            Some(id) => format!("would cancel {} and place ", form::short_id(id)),
+            None => String::new(),
+        };
         app.set_flash(format!(
-            "DRY RUN — {}{} {} @ {:.4} (cost: ${:.4})",
-            mode, side, size, price, cost
+            "DRY RUN — {}{}{} {} @ {:.4} (cost: ${:.4})",
+            cancel, mode, side, size, price, cost
         ));
         app.screen_stack.pop();
         return;
@@ -353,7 +385,10 @@ fn place_order(
 
     app.loading = true;
     app.screen_stack.pop();
-    tasks::spawn_place_order(client, tx.clone(), params);
+    match replaces {
+        Some(order_id) => tasks::spawn_replace_order(client, tx.clone(), order_id, params),
+        None => tasks::spawn_place_order(client, tx.clone(), params),
+    }
 }
 
 /// Fill the size field with the maximum placeable order size.
@@ -998,6 +1033,273 @@ mod tests {
             assert_eq!(flash(&app), why);
             assert!(!app.loading && rx.try_recv().is_err());
         }
+    }
+
+    fn resting(id: &str, side: Side, price: f64, size: f64, matched: f64) -> crate::types::Order {
+        crate::types::Order {
+            id: id.into(),
+            asset_id: "tok".into(),
+            side,
+            price,
+            original_size: size,
+            size_matched: matched,
+            status: crate::types::OrderStatus::Live,
+            outcome: "Yes".into(),
+            market: "0xabc".into(),
+            created_at: String::new(),
+        }
+    }
+
+    /// The Positions tab with the orders panel focused on `order`, whose
+    /// token is held in a neg-risk market; `e` pressed, book arrived.
+    fn amending(order: crate::types::Order) -> App {
+        let mut app = test_app();
+        app.balance = Some(1_000.0);
+        app.active_tab = Tab::Positions;
+        app.positions_focus_orders = true;
+        app.positions = vec![crate::types::Position {
+            market_id: "0xabc".into(),
+            market_question: "q".into(),
+            outcome: "Yes".into(),
+            token_id: "tok".into(),
+            size: 300.0,
+            avg_price: 0.5,
+            current_price: 0.65,
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: true,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+            protocol_v2: false,
+        }];
+        app.orders = vec![resting("other", Side::Buy, 0.10, 5.0, 0.0), order];
+        app.orders_list_state.select(Some(1));
+        press(&mut app, &[KeyCode::Char('e')]);
+        if app.current_screen() == Some(&Screen::OrderEntry) {
+            app.order_books = vec![("Yes".into(), book(&[0.64, 0.63], &[0.66, 0.67]))];
+            app.order_form.tick_size = Some(0.01);
+        }
+        app
+    }
+
+    #[tokio::test]
+    async fn e_on_an_open_order_prefills_the_form_as_an_amendment() {
+        // 100 at 0.64, 40 of them filled: 60 rest.
+        let app = amending(resting("0xfeedbeef00112233", Side::Buy, 0.64, 100.0, 40.0));
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        let form = &app.order_form;
+        assert_eq!(form.side, Some(Side::Buy));
+        assert_eq!(form.token_id, "tok");
+        assert_eq!(form.outcome_name, "Yes");
+        assert_eq!(
+            (form.size_input.as_str(), form.price_input.as_str()),
+            ("60.00", "0.64")
+        );
+        assert_eq!(form.order_type, OrderType::Gtc);
+        assert!(form.neg_risk && !form.market_order && form.max_size.is_none());
+        assert_eq!(form.amend.as_ref().unwrap().id, "0xfeedbeef00112233");
+
+        // A sell is capped at the shares held; a finer price keeps its decimals.
+        let app = amending(resting("s", Side::Sell, 0.9975, 20.0, 0.0));
+        assert_eq!(app.order_form.price_input, "0.9975");
+        assert_eq!(app.order_form.max_size, Some(300.0));
+
+        // Not while History covers the orders.
+        let mut app = amending(resting("o", Side::Buy, 0.64, 100.0, 0.0));
+        app.screen_stack.pop();
+        app.positions_show_history = true;
+        press(&mut app, &[KeyCode::Char('e')]);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+    }
+
+    #[tokio::test]
+    async fn an_order_whose_exchange_is_unknown_is_not_amended() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.positions_focus_orders = true;
+        app.orders = vec![resting("o", Side::Buy, 0.64, 100.0, 0.0)];
+        app.orders_list_state.select(Some(0));
+        handle_key(&mut app, key(KeyCode::Char('e')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        let (msg, _, is_err) = app.flash.as_ref().expect("flash");
+        assert!(*is_err && msg.starts_with("Can't amend"), "{msg}");
+
+        // The loaded market answers it when no position does.
+        let mut market = crate::tui::test_market("0xabc", "Will it happen?", 1000.0);
+        market.outcomes[0].token_id = "tok".into();
+        market.neg_risk = true;
+        app.markets = vec![market];
+        handle_key(&mut app, key(KeyCode::Char('e')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert!(app.order_form.neg_risk);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_amendment_does_nothing_and_says_so() {
+        let mut app = amending(resting("o", Side::Buy, 0.64, 100.0, 40.0));
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert_eq!(
+            flash(&app),
+            "Price and size unchanged — order left as it is"
+        );
+        assert!(!app.loading && rx.try_recv().is_err());
+        // The same numbers written differently are still unchanged.
+        app.order_form.price_input = "0.640".into();
+        app.order_form.size_input = "60".into();
+        app.order_form.dry_run = true;
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_amendment_cancels_and_places_nothing() {
+        let mut app = amending(resting("0xfeedbeef00112233", Side::Buy, 0.64, 100.0, 40.0));
+        app.order_form.dry_run = true;
+        app.order_form.price_input = "0.63".into();
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        assert_eq!(
+            flash(&app),
+            "DRY RUN — would cancel 0xfeedbeef00 and place BUY 60 @ 0.6300 (cost: $37.8000)"
+        );
+        assert!(!app.loading && rx.try_recv().is_err());
+        assert_eq!(app.orders.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_amendment_that_would_fill_at_once_asks_first() {
+        // Raised to the ask.
+        let mut app = amending(resting("o", Side::Buy, 0.64, 100.0, 40.0));
+        app.order_form.price_input = "0.66".into();
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderConfirm));
+        assert!(!app.loading && rx.try_recv().is_err());
+        // Declined: the form is back and the order untouched.
+        let mut rx = press(&mut app, &[KeyCode::Esc]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert!(app.order_form.amend.is_some() && rx.try_recv().is_err());
+
+        // Turned into a market order.
+        app.order_form.price_input = "0.64".into();
+        press(&mut app, &[KeyCode::Char(' ')]);
+        assert!(app.order_form.market_order);
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderConfirm));
+        while let Ok(ev) = rx.try_recv() {
+            assert!(!matches!(ev, AppEvent::OrderReplaced(..)));
+        }
+        assert!(!app.loading);
+    }
+
+    #[tokio::test]
+    async fn an_order_that_changed_under_the_form_is_not_replaced() {
+        // It filled further: 60 no longer rest.
+        let mut app = amending(resting("o", Side::Buy, 0.64, 100.0, 40.0));
+        app.order_form.price_input = "0.63".into();
+        app.orders[1].size_matched = 70.0;
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert_eq!(
+            flash(&app),
+            "Order o filled further (30.00 left) — reopen it to amend"
+        );
+        assert!(!app.loading && rx.try_recv().is_err());
+
+        // It is gone — filled or cancelled elsewhere — when the confirmation
+        // of a crossing amendment is answered.
+        let mut app = amending(resting("o", Side::Buy, 0.64, 100.0, 40.0));
+        app.order_form.price_input = "0.66".into();
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderConfirm));
+        app.orders.truncate(1);
+        let mut rx = press(&mut app, &[KeyCode::Char('y')]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert_eq!(flash(&app), "Order o is no longer open — nothing to amend");
+        assert!(!app.loading && rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_cancel_places_nothing_and_leaves_a_plain_error() {
+        // Without credentials the cancel is refused before any request.
+        let mut app = amending(resting("0xfeedbeef00112233", Side::Buy, 0.64, 100.0, 40.0));
+        app.prev_live_order_ids.insert("0xfeedbeef00112233".into());
+        app.order_form.price_input = "0.63".into();
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        assert!(app.loading);
+        let event = rx.recv().await.expect("the amend task reports back");
+        assert!(
+            matches!(
+                &event,
+                AppEvent::OrderReplaceFailed { order_id, cancelled: false, error }
+                    if order_id == "0xfeedbeef00112233" && error.is_auth()
+            ),
+            "the cancel did not fail first"
+        );
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::tui::events::handle_event(&mut app, event, test_client(), &tx);
+        assert!(!app.loading);
+        let (msg, shown_at, is_err) = app.flash.as_ref().expect("flash");
+        assert!(*is_err, "{msg}");
+        assert!(
+            msg.starts_with("Amend failed, nothing placed — order 0xfeedbeef00 was not cancelled"),
+            "{msg}"
+        );
+        // An ordinary error flash: the order is still there.
+        assert!(*shown_at <= std::time::Instant::now());
+        assert!(app.prev_live_order_ids.contains("0xfeedbeef00112233"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_placement_after_the_cancel_stays_on_screen() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = test_app();
+        app.loading = true;
+        app.prev_live_order_ids.insert("0xfeedbeef00112233".into());
+        crate::tui::events::handle_event(
+            &mut app,
+            AppEvent::OrderReplaceFailed {
+                order_id: "0xfeedbeef00112233".into(),
+                cancelled: true,
+                error: crate::error::AppError::Api {
+                    status: 400,
+                    message: "not enough balance".into(),
+                },
+            },
+            test_client(),
+            &tx,
+        );
+        assert!(!app.loading);
+        let (msg, shown_at, is_err) = app.flash.clone().expect("flash");
+        assert!(is_err, "{msg}");
+        assert!(
+            msg.starts_with(
+                "Order 0xfeedbeef00 is CANCELLED and nothing replaced it — placing failed:"
+            ) && msg.contains("not enough balance"),
+            "{msg}"
+        );
+        // Not gone after the five seconds of an ordinary error: neither the
+        // tick nor the status bar expire it.
+        assert!(shown_at > std::time::Instant::now() + std::time::Duration::from_secs(300));
+        crate::tui::events::handle_event(&mut app, AppEvent::Tick, test_client(), &tx);
+        assert_eq!(app.flash.as_ref().map(|f| f.0.as_str()), Some(msg.as_str()));
+        // Its disappearance from the open orders is not reported as a fill.
+        assert!(!app.prev_live_order_ids.contains("0xfeedbeef00112233"));
+
+        // And the amendment that went through.
+        app.prev_live_order_ids.insert("old".into());
+        crate::tui::events::handle_event(
+            &mut app,
+            AppEvent::OrderReplaced("old".into(), "0xnew".into()),
+            test_client(),
+            &tx,
+        );
+        assert_eq!(flash(&app), "Order old replaced by 0xnew");
+        assert!(!app.prev_live_order_ids.contains("old"));
     }
 
     #[tokio::test]

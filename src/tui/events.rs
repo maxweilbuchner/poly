@@ -6,6 +6,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::client::PolyClient;
 
+use super::screens::order as form;
 use super::state::{App, AppEvent, RemoteSearch, Screen, Tab};
 use super::tasks;
 
@@ -372,6 +373,44 @@ pub(super) fn handle_event(
                 app.prev_live_order_ids.remove(&order_id);
             }
             app.set_flash(format!("Cancelled: {}", order_id));
+            tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
+        }
+
+        AppEvent::OrderReplaced(old_id, new_id) => {
+            app.loading = false;
+            app.last_error = None;
+            // The old order was cancelled, not filled.
+            app.prev_live_order_ids.remove(&old_id);
+            app.set_flash(format!(
+                "Order {} replaced by {}",
+                form::short_id(&old_id),
+                new_id
+            ));
+            tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
+        }
+
+        AppEvent::OrderReplaceFailed {
+            order_id,
+            cancelled,
+            error,
+        } => {
+            app.loading = false;
+            let id = form::short_id(&order_id);
+            if cancelled {
+                app.prev_live_order_ids.remove(&order_id);
+                // The user now has no order where they expect one: this stays
+                // up until they have seen it.
+                app.set_sticky_error(format!(
+                    "Order {} is CANCELLED and nothing replaced it — placing failed: {}",
+                    id, error
+                ));
+            } else {
+                app.set_error_flash(format!(
+                    "Amend failed, nothing placed — order {} was not cancelled: {}",
+                    id, error
+                ));
+            }
+            app.last_error = Some(error);
             tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
         }
 

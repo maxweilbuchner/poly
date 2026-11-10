@@ -111,6 +111,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 **Positions**
 - `b`/`s` buy more / sell, `x` close at market — priced like a market order: the whole position, fill-or-kill, down to the deepest bid it needs and within `market_max_slippage`
 - `c` cancel the highlighted order, `C` cancel all orders — both ask for confirmation
+- `e` amend the highlighted open order: the order form opens with its side, price and unfilled size, and `Enter` cancels the order and places the edited one. If the cancel fails nothing is placed; if the new order fails after the cancel, the status bar keeps saying that the order is cancelled and nothing replaced it. An amendment that would fill at once asks for confirmation like any other order, unchanged price and size do nothing, and a dry run only says what it would do
 - `R` redeem resolved position, `A` redeem all redeemable
 - `h` switch the bottom panel between open orders and trade history (latest 200 fills)
 - `l` show or hide settled losses (resolved against you, nothing to redeem); hidden by default, the panel title counts them, and the choice is remembered
