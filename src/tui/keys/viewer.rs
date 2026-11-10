@@ -121,7 +121,6 @@ pub(super) fn handle_viewer_key(
                     app.order_book_updated_at = None;
                     app.loading = true;
                     app.detail_outcome_index = 0;
-                    app.description_expanded = false;
                     app.screen_stack.push(Screen::MarketDetail);
 
                     let market = app

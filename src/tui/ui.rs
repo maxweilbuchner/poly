@@ -41,7 +41,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // MarketDetail can be pushed from any tab, so check the screen stack first.
     let content = chunks[1];
     match app.current_screen().cloned() {
-        Some(Screen::MarketDetail) | Some(Screen::OrderEntry) => {
+        Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry) => {
             detail::render(f, content, app);
         }
         _ => match &app.active_tab {
@@ -56,6 +56,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // Render global modal overlays on top of everything.
     // OrderEntry and CloseConfirm are drawn here so they work from any tab.
     let full = f.area();
+    // Apart from the match below: clamping its scroll needs `app` mutably.
+    if matches!(app.current_screen(), Some(Screen::MarketRules)) {
+        detail::render_rules(f, content, app);
+    }
     match app.current_screen() {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),
@@ -74,7 +78,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 fn render_markets_content(f: &mut Frame, area: Rect, app: &mut App) {
     match app.current_screen().cloned() {
         // Detail is always shown as the background; overlays are drawn globally above.
-        Some(Screen::MarketDetail) | Some(Screen::OrderEntry) => {
+        Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry) => {
             detail::render(f, area, app);
         }
         _ => {
@@ -358,10 +362,11 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
     left.push(Line::from(Span::styled("  Market Detail", h)));
     for (key, desc) in [
         ("← →  /  Tab", "Cycle outcomes"),
-        ("t", "Chart range: 1h/6h/1d/1w/1m/all"),
+        ("t", "Chart range (1h … all)"),
         ("b / s", "Buy / sell"),
         ("c", "Copy condition ID"),
-        ("e", "Expand description"),
+        ("e", "Rules (scrollable)"),
+        ("o", "Open in browser"),
         ("v", "Select mode (native text selection)"),
         ("r", "Refresh"),
     ] {

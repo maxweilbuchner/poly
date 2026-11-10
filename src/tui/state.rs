@@ -38,6 +38,7 @@ pub const CHART_RANGES: [&str; 6] = ["1h", "6h", "1d", "1w", "1m", "all"];
 pub enum Screen {
     MarketList,
     MarketDetail,
+    MarketRules, // scrollable full description over market detail
     OrderEntry,
     CloseConfirm, // fast-path: confirm closing a full position without the order form
     CancelAllConfirm, // confirm cancelling all open orders
@@ -516,6 +517,11 @@ pub struct App {
     // Price history for the detail chart — keyed by condition_id + range
     // Value: Vec<(outcome_name, prices)>
     pub price_history: HashMap<String, Vec<OutcomeSeries>>,
+    /// Recent public trades per condition id, newest first, for the detail
+    /// tape: loaded when a market opens, then extended by the live feed.
+    pub trades: HashMap<String, Vec<crate::types::Trade>>,
+    /// Condition ids whose last trades load failed.
+    pub trades_failed: HashSet<String>,
     /// Keys of `price_history` whose last load failed.
     pub price_history_failed: HashSet<String>,
     /// Current range of the detail price chart: one of `CHART_RANGES`.
@@ -548,8 +554,8 @@ pub struct App {
 
     // Selected outcome index in the detail screen
     pub detail_outcome_index: usize,
-    /// Whether the description panel in market detail is expanded
-    pub description_expanded: bool,
+    /// First visible line of the rules overlay on market detail.
+    pub rules_scroll: u16,
     /// Select mode on the market detail screen: while true, the run loop
     /// releases terminal mouse reporting so the terminal's own text selection
     /// and copy work (e.g. over the description). Any navigation away from the
@@ -710,6 +716,8 @@ impl App {
             watchlist_only: false,
 
             price_history: HashMap::new(),
+            trades: HashMap::new(),
+            trades_failed: HashSet::new(),
             price_history_failed: HashSet::new(),
             sparkline_interval: "1d",
 
@@ -729,7 +737,7 @@ impl App {
             close_confirm_pos_idx: None,
             redeem_confirm_pos_idx: None,
             detail_outcome_index: 0,
-            description_expanded: false,
+            rules_scroll: 0,
             mouse_select_mode: false,
             tick: 0,
             positions_refreshed_at: None,
@@ -1487,6 +1495,11 @@ pub enum AppEvent {
     /// Price history loaded: (condition_id, interval_label, prices_per_outcome)
     /// Each outcome entry is (outcome_name, Vec<(timestamp, price)>)
     PriceHistoryLoaded(String, String, Vec<OutcomeSeries>),
+    /// A market's recent public trades, newest first: condition_id, trades.
+    TradesLoaded(String, Vec<crate::types::Trade>),
+    TradesFailed(String),
+    /// One live fill from the market WebSocket: condition_id, trade.
+    TradeReceived(String, crate::types::Trade),
     /// Price history could not be loaded: condition_id, range.
     PriceHistoryFailed(String, String),
 

@@ -88,7 +88,10 @@ src/
 - `GET /v2/positions?user=<address>` — held positions (`current_size` is the holding; `total_size` is lifetime buys; `status=CLOSED` lists positions no longer held, each with its cumulative `realized_pnl`)
 - `GET /v2/tokens?token_id=<ids>` — per-token resolution (`resolved`, `final_price`, `module`; ≤50 ids)
 - `GET /v2/trades?user=<address>&taker_only=false` — the wallet's fills, newest first (`taker_only` defaults to `true`, which hides fills of its resting orders)
-- `GET /v2/prices-history?token_id=<id>&interval=<i>&bucket_seconds=<s>` — price history (token ids only; `as_of=<unix>` returns the last price at or before that time)
+- `GET /v2/prices-history?token_id=<id>&interval=<i>&bucket_seconds=<s>` — price history (token ids only; `as_of=<unix>` returns the last price at or before that time; `interval` is one of `1h`, `6h`, `1d`, `1w`, `1m`, `all`/`max`, `bucket_seconds` 60–86400)
+- `GET /v2/trades?condition=<cid>&limit=<n>` — recent public trades, newest first, one row per fill on its taker side (no token filter: rows cover every outcome of the market; unknown query params are ignored, not rejected)
+
+**Market WebSocket** (`wss://ws-subscriptions-clob.polymarket.com/ws/market`) — public. Messages carry `event_type`: `book` (full snapshot, also sent after each trade), `price_change` (`price_changes[]`: new resting `size` at a level, `side` BUY = bid / SELL = ask, `0` removes it) and `last_trade_price` (one fill; `timestamp` in milliseconds).
 
 ## Authentication
 

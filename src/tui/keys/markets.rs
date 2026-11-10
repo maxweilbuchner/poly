@@ -207,7 +207,6 @@ pub(super) fn handle_markets_key(
                     app.order_book_updated_at = None;
                     app.loading = true;
                     app.detail_outcome_index = 0;
-                    app.description_expanded = false;
                     app.screen_stack.push(Screen::MarketDetail);
                     let interval = app.sparkline_interval;
                     tasks::spawn_load_price_history(

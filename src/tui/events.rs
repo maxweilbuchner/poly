@@ -230,6 +230,9 @@ pub(super) fn handle_event(
                     );
                 }
             }
+            // Every open and refresh of a market ends up here.
+            app.trades_failed.remove(&market.condition_id);
+            tasks::spawn_load_trades(Arc::clone(&client), tx.clone(), market.condition_id.clone());
             app.selected_market = Some(*market);
             app.order_books = books;
             app.order_book_updated_at = Some(Instant::now());
@@ -241,7 +244,7 @@ pub(super) fn handle_event(
             // Only apply if we're still on the detail/order screen
             if matches!(
                 app.current_screen(),
-                Some(Screen::MarketDetail) | Some(Screen::OrderEntry)
+                Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry)
             ) {
                 app.order_books = books;
                 app.order_book_updated_at = Some(Instant::now());
@@ -378,6 +381,31 @@ pub(super) fn handle_event(
             let key = format!("{}:{}", condition_id, interval);
             app.price_history_failed.remove(&key);
             app.price_history.insert(key, data);
+        }
+
+        AppEvent::TradesLoaded(condition_id, mut trades) => {
+            // Fills the live feed delivered while the page was in flight are
+            // newer than anything on it.
+            let newest = trades.first().map(|t| t.timestamp).unwrap_or(0);
+            if let Some(live) = app.trades.get(&condition_id) {
+                let fresh = live.iter().filter(|t| t.timestamp > newest).cloned();
+                trades.splice(0..0, fresh);
+            }
+            app.trades_failed.remove(&condition_id);
+            app.trades.insert(condition_id, trades);
+        }
+
+        AppEvent::TradesFailed(condition_id) => {
+            app.trades_failed.insert(condition_id);
+        }
+
+        AppEvent::TradeReceived(condition_id, trade) => {
+            // Until the first page lands the tape reads "loading": a lone
+            // live fill must not pass for the market's whole recent history.
+            if let Some(trades) = app.trades.get_mut(&condition_id) {
+                trades.insert(0, trade);
+                trades.truncate(tasks::TAPE_TRADES);
+            }
         }
 
         AppEvent::PriceHistoryFailed(condition_id, interval) => {

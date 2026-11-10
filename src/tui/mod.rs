@@ -367,6 +367,8 @@ pub fn test_app() -> App {
         watchlist: HashSet::new(),
         watchlist_only: false,
         price_history: std::collections::HashMap::new(),
+        trades: std::collections::HashMap::new(),
+        trades_failed: std::collections::HashSet::new(),
         price_history_failed: std::collections::HashSet::new(),
         sparkline_interval: "1d",
         ws_cancel: None,
@@ -383,7 +385,7 @@ pub fn test_app() -> App {
         close_confirm_pos_idx: None,
         redeem_confirm_pos_idx: None,
         detail_outcome_index: 0,
-        description_expanded: false,
+        rules_scroll: 0,
         mouse_select_mode: false,
         tick: 0,
         positions_refreshed_at: None,
@@ -1215,16 +1217,55 @@ mod tests {
         assert!(!app.positions_focus_orders);
     }
 
-    // ── Description expanded toggle ──────────────────────────────────────────
+    // ── Trades tape ──────────────────────────────────────────────────────────
 
-    #[test]
-    fn description_expanded_toggle() {
+    #[tokio::test]
+    async fn live_trades_extend_a_loaded_tape_and_survive_a_reload() {
+        use crate::types::Trade;
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let trade = |timestamp: u64| Trade {
+            token_id: "t".into(),
+            timestamp,
+            price: 0.5,
+            size: 10.0,
+            side: None,
+        };
+        let send = |app: &mut App, event: AppEvent| {
+            events::handle_event(app, event, Arc::clone(&client), &tx);
+        };
+        let stamps = |app: &App| -> Vec<u64> {
+            let trades = app.trades.get("0xabc").map(|t| t.as_slice()).unwrap_or(&[]);
+            trades.iter().map(|t| t.timestamp).collect()
+        };
         let mut app = test_app();
-        assert!(!app.description_expanded);
-        app.description_expanded = !app.description_expanded;
-        assert!(app.description_expanded);
-        app.description_expanded = !app.description_expanded;
-        assert!(!app.description_expanded);
+
+        // Before the first page lands a live fill is not the tape.
+        send(&mut app, AppEvent::TradeReceived("0xabc".into(), trade(90)));
+        assert!(!app.trades.contains_key("0xabc"));
+
+        let page = AppEvent::TradesLoaded("0xabc".into(), vec![trade(100), trade(80)]);
+        send(&mut app, page);
+        send(
+            &mut app,
+            AppEvent::TradeReceived("0xabc".into(), trade(120)),
+        );
+        assert_eq!(stamps(&app), [120, 100, 80]);
+
+        // A reload that predates the live fill keeps it on top.
+        app.trades_failed.insert("0xabc".into());
+        let page = AppEvent::TradesLoaded("0xabc".into(), vec![trade(110), trade(100)]);
+        send(&mut app, page);
+        assert_eq!(stamps(&app), [120, 110, 100]);
+        assert!(app.trades_failed.is_empty());
+
+        for i in 0..tasks::TAPE_TRADES as u64 + 5 {
+            send(
+                &mut app,
+                AppEvent::TradeReceived("0xabc".into(), trade(200 + i)),
+            );
+        }
+        assert_eq!(app.trades["0xabc"].len(), tasks::TAPE_TRADES);
     }
 
     // ── Detail outcome index ─────────────────────────────────────────────────

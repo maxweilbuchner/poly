@@ -19,7 +19,31 @@ pub(super) fn handle_detail_key(
             app.screen_stack.push(Screen::Help);
         }
         KeyCode::Char('e') => {
-            app.description_expanded = !app.description_expanded;
+            let has_rules = app
+                .selected_market
+                .as_ref()
+                .and_then(|m| m.description.as_deref())
+                .is_some_and(|d| !d.is_empty());
+            if has_rules {
+                app.rules_scroll = 0;
+                app.screen_stack.push(Screen::MarketRules);
+            } else {
+                app.set_flash("This market has no rules text");
+            }
+        }
+        KeyCode::Char('o') => {
+            if let Some(market) = &app.selected_market {
+                let url = market_url(market);
+                tokio::spawn(async move {
+                    #[cfg(target_os = "macos")]
+                    let _ = tokio::process::Command::new("open").arg(&url).spawn();
+                    #[cfg(target_os = "linux")]
+                    let _ = tokio::process::Command::new("xdg-open").arg(&url).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = tokio::process::Command::new("explorer").arg(&url).spawn();
+                });
+                app.set_flash("Opened on polymarket.com");
+            }
         }
         KeyCode::Char('v') => {
             // Select mode: the run loop releases terminal mouse reporting so
@@ -137,15 +161,7 @@ pub(super) fn handle_detail_key(
         }
         KeyCode::Char('c') => {
             if let Some(market) = &app.selected_market {
-                let url = if !market.group_slug.is_empty() {
-                    // Event group market: append market slug for direct link
-                    format!(
-                        "https://polymarket.com/event/{}/{}",
-                        market.group_slug, market.slug
-                    )
-                } else {
-                    format!("https://polymarket.com/event/{}", market.slug)
-                };
+                let url = market_url(market);
                 tasks::copy_to_clipboard(&url);
                 app.set_flash("Link copied to clipboard");
             }
@@ -155,6 +171,45 @@ pub(super) fn handle_detail_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        _ => {}
+    }
+}
+
+/// The market's page on polymarket.com: what `c` copies and `o` opens.
+pub(super) fn market_url(market: &crate::types::Market) -> String {
+    if !market.group_slug.is_empty() {
+        // Event group market: append market slug for direct link
+        format!(
+            "https://polymarket.com/event/{}/{}",
+            market.group_slug, market.slug
+        )
+    } else {
+        format!("https://polymarket.com/event/{}", market.slug)
+    }
+}
+
+/// Lines `PgUp`/`PgDn` move the rules overlay by.
+const RULES_PAGE: u16 = 10;
+
+/// Keys of the rules overlay. Scrolling past the end is clamped when the
+/// overlay renders, which knows how many lines fit.
+pub(super) fn handle_rules_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => {
+            app.screen_stack.pop();
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.rules_scroll = app.rules_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.rules_scroll = app.rules_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            app.rules_scroll = app.rules_scroll.saturating_sub(RULES_PAGE);
+        }
+        KeyCode::PageDown => {
+            app.rules_scroll = app.rules_scroll.saturating_add(RULES_PAGE);
+        }
         _ => {}
     }
 }

@@ -12,7 +12,7 @@ use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
     Fill, Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
-    PlaceOrderParams, Position, PriceLevel, PricePoint, Side,
+    PlaceOrderParams, Position, PriceLevel, PricePoint, Side, Trade,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -1874,6 +1874,57 @@ impl PolyClient {
             }
         }
         Ok(points)
+    }
+
+    /// The most recent public trades on a market from Data API v2, newest
+    /// first, at most `limit` (the API caps a page at 1000). Each fill is
+    /// served once, on its taker side. The endpoint filters by condition id
+    /// only, so the rows cover every outcome token of the market.
+    pub async fn get_trades(&self, condition_id: &str, limit: u32) -> Result<Vec<Trade>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Vec<RawTrade>,
+        }
+        #[derive(Deserialize)]
+        struct RawTrade {
+            #[serde(default)]
+            side: String,
+            token_id: String,
+            #[serde(default)]
+            condition_id: String,
+            size: f64,
+            price: f64,
+            timestamp: u64,
+        }
+
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/v2/trades", self.data_url),
+            &[
+                ("condition", condition_id.to_string()),
+                ("limit", limit.to_string()),
+            ],
+        )
+        .map_err(AppError::other)?;
+        let page: Page = self.api_get(url.as_str()).await?;
+        Ok(page
+            .data
+            .into_iter()
+            // An unknown query parameter is ignored and serves the global
+            // feed: never show another market's trades as this one's.
+            .filter(|t| t.condition_id.eq_ignore_ascii_case(condition_id))
+            .map(|t| Trade {
+                token_id: t.token_id,
+                timestamp: t.timestamp,
+                price: t.price,
+                size: t.size,
+                side: match t.side.as_str() {
+                    "BUY" => Some(Side::Buy),
+                    "SELL" => Some(Side::Sell),
+                    _ => None,
+                },
+            })
+            .collect())
     }
 
     /// Calculate the taker fee in USDC for an order using Polymarket's bell-curve formula:

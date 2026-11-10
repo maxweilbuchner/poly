@@ -3,14 +3,14 @@ use ratatui::{
     style::{Modifier, Style},
     symbols,
     text::{Line, Span},
-    widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph},
+    widgets::{Axis, Block, Chart, Clear, Dataset, GraphType, Paragraph},
     Frame,
 };
 
 use super::balance::{make_gridline_values, make_time_labels};
 use crate::tui::widgets::order_book;
 use crate::tui::{theme, App, CHART_RANGES};
-use crate::types::PricePoint;
+use crate::types::{OrderStatus, PricePoint, Side};
 use ratatui::style::Color;
 
 /// Rows the order-book ladders keep before the chart is allowed its panel:
@@ -19,20 +19,26 @@ const MIN_BOOKS_HEIGHT: u16 = 12;
 /// Rows a chart panel needs to be worth drawing: borders, the time axis and
 /// its labels, and four rows of plot.
 const MIN_CHART_HEIGHT: u16 = 8;
+/// Narrowest ladder panel left beside the trades tape: whole prices, sizes
+/// and the user's own resting size.
+const MIN_LADDER_WIDTH: u16 = 26;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
-    // Split into header + price chart + order books
+    // Split into header + price chart + order books and trades
 
-    // Compute header height: borders + stats row + description rows. Description is capped at 20% of available height
-    // unless 'e' was pressed to expand.
-    let desc_lines = description_line_count(app, area.width, area.height);
+    // Compute header height: borders + stats row + position strip +
+    // description rows. The description is a preview capped at 20% of the
+    // available height; 'e' opens the full text.
+    let strip = position_strip(app, area.width);
+    let desc_lines = description_line_count(app, area.width, area.height, strip.len());
     let desc_rows: u16 = if desc_lines > 0 {
         1 + desc_lines as u16 // blank + lines
     } else {
         0
     };
     let select_rows: u16 = if app.mouse_select_mode { 1 } else { 0 };
-    let header_height = 2 /* borders */ + 1 /* stats */ + desc_rows + select_rows;
+    let header_height =
+        2 /* borders */ + 1 /* stats */ + strip.len() as u16 + desc_rows + select_rows;
 
     // The chart gets a panel only when the ladders keep a readable height
     // below it; shorter terminals collapse it to a one-line summary.
@@ -50,14 +56,19 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     ])
     .split(area);
 
-    render_header(f, chunks[0], app, desc_lines);
+    render_header(f, chunks[0], app, strip, desc_lines);
     render_chart(f, chunks[1], app);
     render_books(f, chunks[2], app);
 }
 
 /// Count how many lines the description will occupy in the header
 /// (including the "..." indicator when truncated).
-fn description_line_count(app: &App, area_width: u16, area_height: u16) -> usize {
+fn description_line_count(
+    app: &App,
+    area_width: u16,
+    area_height: u16,
+    strip_rows: usize,
+) -> usize {
     let desc = match &app.selected_market {
         Some(m) => m.description.as_deref().unwrap_or(""),
         None => "",
@@ -67,14 +78,115 @@ fn description_line_count(app: &App, area_width: u16, area_height: u16) -> usize
     }
     let usable = (area_width as usize).saturating_sub(4).max(1);
     let total = wrap_text(desc, usable).len();
-    if app.description_expanded {
-        total
-    } else {
-        let fifth = (area_height as usize).saturating_sub(7) / 5;
-        // The truncation indicator is now appended to the last visible line,
-        // so it no longer needs its own row.
-        total.min(fifth.max(2).saturating_sub(1))
+    let fifth = (area_height as usize).saturating_sub(7) / 5;
+    // The truncation indicator is now appended to the last visible line,
+    // so it no longer needs its own row. The position strip takes its rows
+    // from the preview, all of them on a short terminal: the full text is
+    // one key away, and the chart and ladders below keep their height.
+    let cap = fifth.max(2).saturating_sub(1);
+    total.min(cap.saturating_sub(strip_rows))
+}
+
+/// The user's stake in this market, for the header: what they hold (outcome,
+/// size, average and current price, P&L) and their resting orders (count and
+/// size per side). One line when both fit `area_width`, two otherwise, none
+/// when there is nothing to show.
+fn position_strip(app: &App, area_width: u16) -> Vec<Line<'static>> {
+    let Some(market) = app.selected_market.as_ref() else {
+        return Vec::new();
+    };
+    let in_market =
+        |token: &str| !token.is_empty() && market.outcomes.iter().any(|o| o.token_id == token);
+    let dim = Style::default().fg(theme::DIM);
+    let text = Style::default().fg(theme::TEXT);
+    let sep = || Span::styled("  ·  ", Style::default().fg(theme::VERY_DIM));
+
+    let mut held: Vec<Span<'static>> = Vec::new();
+    for p in app
+        .positions
+        .iter()
+        .filter(|p| p.size > 0.0 && in_market(&p.token_id))
+    {
+        if !held.is_empty() {
+            held.push(sep());
+        }
+        let pnl = p.unrealized_pnl;
+        let cost = p.size * p.avg_price;
+        let pct = if cost > 0.0 {
+            format!(" ({:+.1}%)", pnl / cost * 100.0)
+        } else {
+            String::new()
+        };
+        held.push(Span::styled(
+            format!("{} ", truncate(&p.outcome, 12)),
+            text.add_modifier(Modifier::BOLD),
+        ));
+        held.push(Span::styled(
+            format!(
+                "{:.2} @ {:.4} → {:.4}  ",
+                p.size, p.avg_price, p.current_price
+            ),
+            text,
+        ));
+        held.push(Span::styled("P&L ", dim));
+        held.push(Span::styled(
+            format!(
+                "{}${:.2}{}",
+                if pnl < 0.0 { "-" } else { "+" },
+                pnl.abs(),
+                pct
+            ),
+            Style::default()
+                .fg(change_color(pnl))
+                .add_modifier(Modifier::BOLD),
+        ));
     }
+
+    let (mut count, mut buy, mut sell) = (0usize, 0.0, 0.0);
+    for o in app
+        .orders
+        .iter()
+        .filter(|o| o.status == OrderStatus::Live && in_market(&o.asset_id))
+    {
+        count += 1;
+        match o.side {
+            Side::Buy => buy += o.original_size - o.size_matched,
+            Side::Sell => sell += o.original_size - o.size_matched,
+        }
+    }
+    let mut resting: Vec<Span<'static>> = Vec::new();
+    if count > 0 {
+        let mut label = format!("{} resting", count);
+        if buy > 0.0 {
+            label.push_str(&format!(" · buy {:.2}", buy));
+        }
+        if sell > 0.0 {
+            label.push_str(&format!(" · sell {:.2}", sell));
+        }
+        resting.push(Span::styled("Orders ", dim));
+        resting.push(Span::styled(label, Style::default().fg(theme::BLUE)));
+    }
+
+    let width = |spans: &[Span]| -> usize { spans.iter().map(|s| s.content.chars().count()).sum() };
+    let mut lines = Vec::new();
+    if !held.is_empty() {
+        let mut spans = vec![Span::raw("  "), Span::styled("Position ", dim)];
+        spans.extend(held);
+        // Both on one line when the orders fit after the position.
+        if !resting.is_empty()
+            && width(&spans) + 5 + width(&resting) <= (area_width as usize).saturating_sub(4)
+        {
+            spans.push(sep());
+            spans.append(&mut resting);
+        }
+        lines.push(Line::from(spans));
+    }
+    if !resting.is_empty() {
+        let mut spans = vec![Span::raw("  ")];
+        spans.extend(resting);
+        lines.push(Line::from(spans));
+    }
+    lines
 }
 
 /// Truncate a string with an ellipsis to fit within `max` chars.
@@ -92,7 +204,15 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// `desc_lines` is the number of description lines the caller reserved rows
 /// for (from `description_line_count`), so the header draws exactly that many.
-fn render_header(f: &mut Frame, area: Rect, app: &App, desc_lines: usize) {
+/// `strip` is the position strip (from `position_strip`), drawn under the
+/// stats row.
+fn render_header(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    strip: Vec<Line<'static>>,
+    desc_lines: usize,
+) {
     // Title text: the market question itself (the page identity), truncated
     // to fit. Falls back to "Market Detail" while loading.
     let title_text = match &app.selected_market {
@@ -153,8 +273,9 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, desc_lines: usize) {
             stats.push(Span::styled("Liq ", dim));
             stats.push(Span::styled(format_volume(m.liquidity), yellow));
             lines.push(Line::from(stats));
+            lines.extend(strip);
 
-            // Description, capped unless expanded
+            // Description preview; `e` opens the full text
             let desc = m.description.as_deref().unwrap_or("");
             if !desc.is_empty() {
                 lines.push(Line::from(""));
@@ -162,7 +283,7 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, desc_lines: usize) {
                 let wrapped = wrap_text(desc, usable);
                 let total = wrapped.len();
                 let max_desc = desc_lines.min(total);
-                let truncated = !app.description_expanded && max_desc < total;
+                let truncated = max_desc < total;
                 let visible: Vec<String> = wrapped.into_iter().take(max_desc).collect();
                 let last_idx = visible.len().saturating_sub(1);
                 for (i, line) in visible.into_iter().enumerate() {
@@ -450,6 +571,19 @@ fn render_books(f: &mut Frame, area: Rect, app: &mut App) {
         );
     }
 
+    // The trades tape takes a column on the right while every ladder keeps
+    // a usable width beside it.
+    let n = app.order_books.len().clamp(1, 4) as u16;
+    let tape_width: u16 = if books_area.width >= 96 { 34 } else { 24 };
+    let books_area = if books_area.width.saturating_sub(tape_width) / n >= MIN_LADDER_WIDTH {
+        let cols = Layout::horizontal([Constraint::Min(0), Constraint::Length(tape_width)])
+            .split(books_area);
+        render_tape(f, cols[1], app);
+        cols[0]
+    } else {
+        books_area
+    };
+
     if app.order_books.is_empty() {
         let block = Block::bordered()
             .title(Span::styled(
@@ -480,6 +614,183 @@ fn render_books(f: &mut Frame, area: Rect, app: &mut App) {
         let selected = i == app.detail_outcome_index;
         order_book::render_with_selection(f, cols[i], Some(book), label, &app.orders, selected);
     }
+}
+
+/// Recent public trades on the selected outcome, newest first: time, taker
+/// side, price and size. Loaded with the market, then fed by the WebSocket.
+fn render_tape(f: &mut Frame, area: Rect, app: &App) {
+    use chrono::{Local, TimeZone};
+
+    let market = app.selected_market.as_ref();
+    let outcome = market.and_then(|m| {
+        m.outcomes.get(
+            app.detail_outcome_index
+                .min(m.outcomes.len().saturating_sub(1)),
+        )
+    });
+    let condition_id = market.map(|m| m.condition_id.as_str()).unwrap_or("");
+    let all = app.trades.get(condition_id);
+    let failed = app.trades_failed.contains(condition_id);
+
+    let mut title = vec![Span::styled(
+        match outcome {
+            Some(o) => format!(" Trades · {} ", truncate(&o.name, 8)),
+            None => " Trades ".to_string(),
+        },
+        Style::default().fg(theme::CYAN),
+    )];
+    // A failed reload keeps the trades already on screen, marked.
+    let stale = failed && all.is_some();
+    if stale {
+        title.push(Span::styled(
+            "⚠ ",
+            Style::default().fg(theme::BORDER_WARNING),
+        ));
+    }
+    let block = Block::bordered()
+        .title(Line::from(title))
+        .border_style(Style::default().fg(if stale {
+            theme::BORDER_WARNING
+        } else {
+            theme::BORDER
+        }))
+        .style(Style::default().bg(theme::PANEL_BG));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let token_id = outcome.map(|o| o.token_id.as_str()).unwrap_or("");
+    let trades: Vec<&crate::types::Trade> = all
+        .map(|t| t.iter().filter(|t| t.token_id == token_id).collect())
+        .unwrap_or_default();
+    if trades.is_empty() {
+        // Two short lines: the narrow panel is 22 columns.
+        let (msg, color) = match (all, failed) {
+            (Some(_), _) => ("No recent trades", theme::DIM),
+            (None, true) => ("Trades failed to load\nr to retry", theme::YELLOW),
+            (None, false) => ("Loading trades…", theme::DIM),
+        };
+        let lines: Vec<Line> = msg
+            .lines()
+            .map(|l| Line::from(Span::styled(l, Style::default().fg(color))))
+            .collect();
+        f.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+
+    // Narrow panels shorten the time and show the side as an arrow.
+    let wide = inner.width >= 32;
+    let head = Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::from(Span::styled(
+        if wide {
+            format!(
+                " {:<8}  {:<4}  {:<6}  {:>7}",
+                "Time", "Side", "Price", "Size"
+            )
+        } else {
+            format!("{:<5}   {:<6} {:>7}", "Time", "Price", "Size")
+        },
+        head,
+    ))];
+    let now = chrono::Utc::now().timestamp();
+    for t in trades
+        .iter()
+        .take((inner.height as usize).saturating_sub(1))
+    {
+        let ts = t.timestamp as i64;
+        // Clock time for the last day, the date for anything older.
+        let fmt = match (now - ts < 86_400, wide) {
+            (true, true) => "%H:%M:%S",
+            (true, false) => "%H:%M",
+            (false, true) => "%b %d",
+            (false, false) => "%m-%d",
+        };
+        let time = Local
+            .timestamp_opt(ts, 0)
+            .single()
+            .map(|dt| dt.format(fmt).to_string())
+            .unwrap_or_default();
+        let (label, arrow, color) = match t.side {
+            Some(Side::Buy) => ("BUY", "▲", theme::GREEN),
+            Some(Side::Sell) => ("SELL", "▼", theme::RED),
+            None => ("—", "·", theme::TEXT),
+        };
+        let size = crate::tui::widgets::order_book::fmt_size(t.size);
+        let dim = Style::default().fg(theme::DIM);
+        let side = Style::default().fg(color);
+        let text = Style::default().fg(theme::TEXT);
+        lines.push(Line::from(if wide {
+            vec![
+                Span::styled(format!(" {:<8}  ", time), dim),
+                Span::styled(format!("{:<4}  {:.4}", label, t.price), side),
+                Span::styled(format!("  {:>7}", size), text),
+            ]
+        } else {
+            vec![
+                Span::styled(format!("{:<5} ", time), dim),
+                Span::styled(format!("{} {:.4}", arrow, t.price), side),
+                Span::styled(format!(" {:>7}", size), text),
+            ]
+        }));
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The market's full rules/description as a scrollable overlay on top of the
+/// detail screen. Clamps `app.rules_scroll` to the text.
+pub fn render_rules(f: &mut Frame, area: Rect, app: &mut App) {
+    let popup = crate::tui::ui::centered_rect(90, 90, area);
+    f.render_widget(Clear, popup);
+
+    let desc = app
+        .selected_market
+        .as_ref()
+        .and_then(|m| m.description.as_deref())
+        .unwrap_or("");
+    let wrapped = wrap_text(desc, (popup.width as usize).saturating_sub(6).max(1));
+    // Borders and the key-hint row.
+    let visible = (popup.height as usize).saturating_sub(3);
+    let max_scroll = wrapped.len().saturating_sub(visible);
+    app.rules_scroll = app.rules_scroll.min(max_scroll as u16);
+    let first = app.rules_scroll as usize;
+    let last = (first + visible).min(wrapped.len());
+
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Rules ",
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title(
+            Line::from(Span::styled(
+                format!(" {}–{} of {} ", first + 1, last, wrapped.len()),
+                Style::default().fg(theme::DIM),
+            ))
+            .right_aligned(),
+        )
+        .border_style(Style::default().fg(theme::CYAN))
+        .style(Style::default().bg(theme::PANEL_BG));
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+
+    let lines: Vec<Line> = wrapped[first..last]
+        .iter()
+        .map(|l| {
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(l.clone(), Style::default().fg(theme::TEXT)),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), rows[0]);
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "  ↑↓ scroll  ·  PgUp/PgDn page  ·  Esc close",
+            Style::default().fg(theme::HINT),
+        )),
+        rows[1],
+    );
 }
 
 /// Returns `(label, color)` for the time remaining until `end_date`.
@@ -567,6 +878,7 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::tui::{test_app, test_market};
+    use crate::types::Trade;
     use ratatui::{backend::TestBackend, Terminal};
 
     fn screen_text(app: &mut App, w: u16, h: u16) -> String {
@@ -673,7 +985,9 @@ mod tests {
             // Size, cumulative size and a depth bar on the second bid level.
             let second_bid = rows[bid + 1];
             assert!(second_bid.contains("200.00"), "{w}x{h}:\n{text}");
-            assert!(second_bid.contains("300.00"), "cum at {w}x{h}:\n{text}");
+            // Beside the trades tape an 80-column ladder has no room for the
+            // cumulative column; the bar still shows the depth.
+            assert_eq!(second_bid.contains("300.00"), w > 80, "{w}x{h}:\n{text}");
             assert!(second_bid.contains(is_bar), "bar at {w}x{h}:\n{text}");
         }
     }
@@ -847,7 +1161,7 @@ mod tests {
         assert!(levels >= 8, "{levels} levels:\n{text}");
         // The key hints end whole at 80 columns.
         let hints = text.lines().find(|r| r.contains("t range")).unwrap();
-        assert!(hints.contains("? help"), "{text}");
+        assert!(hints.contains("e rules  o open  ? help"), "{text}");
     }
 
     #[test]
@@ -885,6 +1199,205 @@ mod tests {
                 text.contains("No price history for this range"),
                 "{w}x{h}:\n{text}"
             );
+        }
+    }
+
+    fn trade(token: &str, age_secs: u64, side: Option<Side>, price: f64, size: f64) -> Trade {
+        Trade {
+            token_id: token.to_string(),
+            timestamp: chrono::Utc::now().timestamp() as u64 - age_secs,
+            price,
+            size,
+            side,
+        }
+    }
+
+    /// `app_with_history` plus a Yes position, two resting orders and a
+    /// loaded trade feed with fills on both outcomes.
+    fn app_with_stake() -> App {
+        let mut app = app_with_history();
+        app.positions = vec![crate::types::Position {
+            market_id: "0xabc".into(),
+            market_question: "Will it happen?".into(),
+            outcome: "Yes".into(),
+            token_id: "0xabc-yes".into(),
+            size: 120.0,
+            avg_price: 0.45,
+            current_price: 0.52,
+            realized_pnl: 0.0,
+            unrealized_pnl: 8.4,
+            end_date: None,
+            neg_risk: false,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+            protocol_v2: false,
+        }];
+        let order = |side, price, size, matched| crate::types::Order {
+            id: "o".into(),
+            asset_id: "0xabc-yes".into(),
+            side,
+            price,
+            original_size: size,
+            size_matched: matched,
+            status: OrderStatus::Live,
+            outcome: "Yes".into(),
+            market: "0xabc".into(),
+            created_at: String::new(),
+        };
+        app.orders = vec![
+            order(Side::Buy, 0.63, 50.0, 12.5),
+            order(Side::Sell, 0.70, 20.0, 0.0),
+        ];
+        app.trades.insert(
+            "0xabc".to_string(),
+            vec![
+                trade("0xabc-yes", 5, Some(Side::Buy), 0.6512, 250.0),
+                trade("0xabc-no", 30, Some(Side::Buy), 0.3511, 77.0),
+                trade("0xabc-yes", 65, Some(Side::Sell), 0.6487, 1234.5),
+                trade("0xabc-yes", 600, None, 0.6433, 15_000.0),
+            ],
+        );
+        app
+    }
+
+    #[test]
+    fn tape_lists_the_selected_outcomes_trades_at_every_size() {
+        let mut app = app_with_stake();
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            app.detail_outcome_index = 0;
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("Trades · Yes"), "{w}x{h}:\n{text}");
+            let row = |price: &str| {
+                text.lines()
+                    .find(|r| r.contains(price))
+                    .unwrap_or_else(|| panic!("{price} missing at {w}x{h}:\n{text}"))
+            };
+            // Side, price and a whole size up against the panel border.
+            let (buy, sell) = if w >= 100 {
+                ("BUY", "SELL")
+            } else {
+                ("▲", "▼")
+            };
+            assert!(row("0.6512").contains(buy), "{w}x{h}:\n{text}");
+            assert!(row("0.6512").contains(" 250.00│"), "{w}x{h}:\n{text}");
+            assert!(row("0.6487").contains(sell), "{w}x{h}:\n{text}");
+            assert!(row("0.6487").contains("1234.50│"), "{w}x{h}:\n{text}");
+            assert!(row("0.6433").contains("15.0K│"), "{w}x{h}:\n{text}");
+            // Newest first, and only this outcome's fills.
+            let pos = |price: &str| text.find(price).unwrap();
+            assert!(pos("0.6512") < pos("0.6487") && pos("0.6487") < pos("0.6433"));
+            assert!(!text.contains("0.3511"), "{w}x{h}:\n{text}");
+            // The ladders beside it keep whole prices and the spread row.
+            assert_eq!(
+                row("0.6600").matches("0.6600").count(),
+                2,
+                "{w}x{h}:\n{text}"
+            );
+            assert!(text.contains("0.0200"), "{w}x{h}:\n{text}");
+
+            app.detail_outcome_index = 1;
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("Trades · No"), "{w}x{h}:\n{text}");
+            assert!(text.contains("0.3511"), "{w}x{h}:\n{text}");
+            assert!(!text.contains("0.6512"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn tape_states_loading_failed_and_empty_at_every_size() {
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let mut app = app_with_history();
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("Loading trades…"), "{w}x{h}:\n{text}");
+
+            app.trades_failed.insert("0xabc".to_string());
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("│Trades failed to load "), "{w}x{h}:\n{text}");
+            assert!(text.contains("│r to retry"), "{w}x{h}:\n{text}");
+
+            app.trades_failed.clear();
+            app.trades.insert("0xabc".to_string(), Vec::new());
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("No recent trades"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn position_strip_shows_holding_and_resting_orders() {
+        const HELD: &str = "Position Yes 120.00 @ 0.4500 → 0.5200  P&L +$8.40 (+15.6%)";
+        const RESTING: &str = "Orders 2 resting · buy 37.50 · sell 20.00";
+        let mut app = app_with_stake();
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = terminal_text(&mut app, w, h);
+            let held = text.lines().position(|r| r.contains(HELD));
+            let held = held.unwrap_or_else(|| panic!("position missing at {w}x{h}:\n{text}"));
+            let resting = text.lines().position(|r| r.contains(RESTING));
+            let resting = resting.unwrap_or_else(|| panic!("orders missing at {w}x{h}:\n{text}"));
+            // One line where both fit, two otherwise.
+            assert_eq!(resting - held, usize::from(w < 140), "{w}x{h}:\n{text}");
+            // The chart keeps its panel at the two larger sizes.
+            assert_eq!(text.contains(is_braille), w > 80, "{w}x{h}:\n{text}");
+            assert!(text.lines().filter(|r| r.contains("0.6600")).count() == 1);
+        }
+    }
+
+    #[test]
+    fn position_strip_is_hidden_without_a_stake_in_this_market() {
+        let mut app = app_with_stake();
+        // A stake in some other market is not this market's.
+        app.positions[0].token_id = "0xother-yes".into();
+        for o in &mut app.orders {
+            o.asset_id = "0xother-yes".into();
+        }
+        for (w, h) in [(140, 42), (80, 24)] {
+            let text = terminal_text(&mut app, w, h);
+            assert!(!text.contains("Position Yes"), "{w}x{h}:\n{text}");
+            assert!(!text.contains("resting"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn rules_overlay_scrolls_the_full_text_and_clamps() {
+        let mut app = app_with_stake();
+        let rules: Vec<String> = (1..=60).map(|i| format!("Rule line {i}.")).collect();
+        if let Some(m) = app.selected_market.as_mut() {
+            m.description = Some(rules.join("\n"));
+        }
+        let overlay = |app: &mut App, w: u16, h: u16| {
+            app.screen_stack.push(crate::tui::Screen::MarketDetail);
+            app.screen_stack.push(crate::tui::Screen::MarketRules);
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::tui::ui::render(f, app)).unwrap();
+            app.screen_stack.truncate(1);
+            let buf = t.backend().buffer();
+            (0..h)
+                .map(|y| {
+                    (0..w)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            app.rules_scroll = 0;
+            let text = overlay(&mut app, w, h);
+            assert!(text.contains(" Rules "), "{w}x{h}:\n{text}");
+            assert!(text.contains(" 1–"), "{w}x{h}:\n{text}");
+            assert!(text.contains(" of 60 "), "{w}x{h}:\n{text}");
+            assert!(text.contains("Rule line 1."), "{w}x{h}:\n{text}");
+            assert!(!text.contains("Rule line 60."), "{w}x{h}:\n{text}");
+            assert!(text.contains("Esc close"), "{w}x{h}:\n{text}");
+            assert!(text.contains("PgUp/PgDn page"), "{w}x{h}:\n{text}");
+
+            // Scrolling far past the end stops with the last line in view.
+            app.rules_scroll = 999;
+            let text = overlay(&mut app, w, h);
+            assert!(text.contains("Rule line 60."), "{w}x{h}:\n{text}");
+            assert!(!text.contains("Rule line 1."), "{w}x{h}:\n{text}");
+            assert!(text.contains("–60 of 60 "), "{w}x{h}:\n{text}");
+            assert!((1..60).contains(&app.rules_scroll), "{}", app.rules_scroll);
         }
     }
 

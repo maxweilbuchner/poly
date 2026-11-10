@@ -27,7 +27,7 @@ pub use modals::root_menu_items;
 
 use analytics::handle_analytics_key;
 use balance::handle_balance_key;
-use detail::handle_detail_key;
+use detail::{handle_detail_key, handle_rules_key};
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
 use order::handle_order_key;
@@ -67,6 +67,10 @@ pub(super) fn handle_key(
     }
     if let Some(Screen::Help) = app.current_screen() {
         return handle_help_key(app, key);
+    }
+    if let Some(Screen::MarketRules) = app.current_screen() {
+        handle_rules_key(app, key);
+        return false;
     }
     // OrderEntry and CloseConfirm can be pushed from any tab.
     if let Some(Screen::OrderEntry) = app.current_screen() {
@@ -287,6 +291,64 @@ mod tests {
             &tx,
         );
         assert!(quit);
+    }
+
+    #[tokio::test]
+    async fn e_opens_scrollable_rules_and_esc_returns_to_detail() {
+        let mut app = test_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.screen_stack.push(Screen::MarketDetail);
+        let mut market = crate::tui::test_market("0xabc", "Q?", 1.0);
+        app.selected_market = Some(market.clone());
+        let press = |app: &mut App, code| handle_key(app, key(code), test_client(), &tx);
+
+        // Nothing to show: stay on detail and say so.
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.current_screen(), Some(&Screen::MarketDetail));
+        assert!(app.flash.is_some());
+
+        market.description = Some("Resolves Yes if it happens.".into());
+        app.selected_market = Some(market);
+        app.rules_scroll = 7;
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.current_screen(), Some(&Screen::MarketRules));
+        assert_eq!(app.rules_scroll, 0, "opens at the top");
+
+        for (code, want) in [
+            (KeyCode::Down, 1),
+            (KeyCode::Char('j'), 2),
+            (KeyCode::PageDown, 12),
+            (KeyCode::Up, 11),
+            (KeyCode::Char('k'), 10),
+            (KeyCode::PageUp, 0),
+            (KeyCode::Up, 0),
+        ] {
+            press(&mut app, code);
+            assert_eq!(app.rules_scroll, want, "after {code:?}");
+        }
+        // Keys of the screen underneath do nothing here.
+        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketRules));
+        assert_eq!(app.detail_outcome_index, 0);
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketDetail));
+    }
+
+    #[test]
+    fn market_url_points_at_the_event_page() {
+        let mut market = crate::tui::test_market("0xabc", "Q?", 1.0);
+        market.slug = "will-it-happen".into();
+        assert_eq!(
+            detail::market_url(&market),
+            "https://polymarket.com/event/will-it-happen"
+        );
+        market.group_slug = "the-event".into();
+        assert_eq!(
+            detail::market_url(&market),
+            "https://polymarket.com/event/the-event/will-it-happen"
+        );
     }
 
     #[tokio::test]

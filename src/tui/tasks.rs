@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
 use crate::client::PolyClient;
-use crate::types::{Market, MarketStatus, OrderBook, PlaceOrderParams, PricePoint, Side};
+use crate::types::{Market, MarketStatus, OrderBook, PlaceOrderParams, PricePoint, Side, Trade};
 
 use super::state::{AnalyticsStats, App, AppEvent, CALIBRATION_HOURS};
 
@@ -354,6 +354,26 @@ fn chart_fidelity_minutes(range: &str) -> u32 {
         "1m" => 180,
         _ => 1440,
     }
+}
+
+/// Trades kept per market for the detail tape: what one page of the public
+/// feed serves, and the cap on what the live feed then adds to.
+pub const TAPE_TRADES: usize = 200;
+
+/// Load a market's recent public trades for the detail tape.
+pub fn spawn_load_trades(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    condition_id: String,
+) {
+    tokio::spawn(async move {
+        let event = match client.get_trades(&condition_id, TAPE_TRADES as u32).await {
+            Ok(trades) => AppEvent::TradesLoaded(condition_id, trades),
+            // The tape says so; `r` retries.
+            Err(_) => AppEvent::TradesFailed(condition_id),
+        };
+        let _ = tx.send(event);
+    });
 }
 
 pub fn spawn_load_positions(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
@@ -746,7 +766,9 @@ pub fn spawn_snapshot_markets(
 }
 
 /// Connects to the Polymarket WebSocket order book feed for the given token IDs.
-/// Sends `AppEvent::OrderBookUpdated` whenever a `book` snapshot arrives.
+/// Sends `AppEvent::OrderBookUpdated` whenever a `book` snapshot or a
+/// `price_change` (new resting size at one level) arrives, and
+/// `AppEvent::TradeReceived` for every `last_trade_price`.
 /// Disconnects when the cancel receiver fires (or on error), then falls back to HTTP polling.
 pub fn spawn_ws_order_book(
     client: Arc<PolyClient>,
@@ -783,9 +805,20 @@ pub fn spawn_ws_order_book_at_url(
             size: String,
         }
 
+        /// One level's new resting size inside a `price_change`.
+        #[derive(Deserialize)]
+        struct WsPriceChange {
+            asset_id: String,
+            price: String,
+            size: String,
+            side: String,
+        }
+
+        /// Any market-channel message; which fields are set depends on the
+        /// type. The live feed names it `event_type`.
         #[derive(Deserialize)]
         struct WsBookMsg {
-            #[serde(rename = "type")]
+            #[serde(rename = "type", alias = "event_type")]
             msg_type: String,
             #[serde(default)]
             asset_id: String,
@@ -793,6 +826,19 @@ pub fn spawn_ws_order_book_at_url(
             bids: Vec<WsBookEntry>,
             #[serde(default)]
             asks: Vec<WsBookEntry>,
+            #[serde(default)]
+            price_changes: Vec<WsPriceChange>,
+            // `last_trade_price`: condition id, fill and time in milliseconds.
+            #[serde(default)]
+            market: String,
+            #[serde(default)]
+            price: String,
+            #[serde(default)]
+            size: String,
+            #[serde(default)]
+            side: String,
+            #[serde(default)]
+            timestamp: String,
         }
 
         // Keep a cached version of each book so we can send the full list on each update.
@@ -858,6 +904,39 @@ pub fn spawn_ws_order_book_at_url(
                                             Err(_) => break 'ws, // unrecognised frame → HTTP fallback
                                         };
                                     for m in msgs {
+                                        if m.msg_type == "last_trade_price" {
+                                            if let (Ok(price), Ok(size), Ok(ms)) = (m.price.parse(), m.size.parse(), m.timestamp.parse::<u64>()) {
+                                                let trade = Trade {
+                                                    token_id: m.asset_id,
+                                                    timestamp: ms / 1000,
+                                                    price,
+                                                    size,
+                                                    side: match m.side.as_str() {
+                                                        "BUY" => Some(Side::Buy),
+                                                        "SELL" => Some(Side::Sell),
+                                                        _ => None,
+                                                    },
+                                                };
+                                                let _ = tx.send(AppEvent::TradeReceived(m.market, trade));
+                                            }
+                                            continue;
+                                        }
+                                        if m.msg_type == "price_change" {
+                                            for c in m.price_changes {
+                                                let (Ok(price), Ok(size)) = (c.price.parse::<f64>(), c.size.parse::<f64>()) else { continue };
+                                                let Some((_, book)) = book_cache.iter_mut().find(|(_, b)| b.token_id == c.asset_id) else { continue };
+                                                // BUY levels are bids (highest first), SELL levels asks (lowest first).
+                                                let bid = c.side == "BUY";
+                                                let levels = if bid { &mut book.bids } else { &mut book.asks };
+                                                levels.retain(|l| (l.price - price).abs() > 1e-9);
+                                                if size > 0.0 {
+                                                    let at = levels.partition_point(|l| if bid { l.price > price } else { l.price < price });
+                                                    levels.insert(at, crate::types::PriceLevel { price, size });
+                                                }
+                                            }
+                                            let _ = tx.send(AppEvent::OrderBookUpdated(book_cache.clone()));
+                                            continue;
+                                        }
                                         if m.msg_type != "book" { continue; }
                                         let parse_levels = |entries: Vec<WsBookEntry>| -> Vec<crate::types::PriceLevel> {
                                             let mut levels: Vec<crate::types::PriceLevel> = entries

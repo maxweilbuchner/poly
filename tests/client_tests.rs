@@ -230,6 +230,54 @@ async fn test_api_403_returns_api_error() {
     }
 }
 
+// ── get_trades ────────────────────────────────────────────────────────────────
+
+/// `data_v2_trades.json` is a live `/v2/trades?condition=…&limit=4` response
+/// (2026-11-10) with the wallet and profile fields blanked.
+#[tokio::test]
+async fn test_get_trades_parses_the_live_shape() {
+    let server = MockServer::start().await;
+    let cid = "0x723822eb2b143cee54c0bd7c1efba322b21f0051984c266df8879c394f1011c0";
+
+    Mock::given(method("GET"))
+        .and(path("/v2/trades"))
+        .and(query_param("condition", cid))
+        .and(query_param("limit", "4"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("data_v2_trades.json")))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let trades = c.get_trades(cid, 4).await.unwrap();
+
+    assert_eq!(trades.len(), 4);
+    // Newest first, as served.
+    assert!(trades.windows(2).all(|w| w[0].timestamp >= w[1].timestamp));
+    let first = &trades[0];
+    assert_eq!(
+        first.token_id,
+        "42865728742506860386768556888821101266630139112044622335353850919229585308601"
+    );
+    assert_eq!(first.timestamp, 1794329473);
+    assert!((first.price - 0.041).abs() < 1e-9);
+    assert!((first.size - 963.414635).abs() < 1e-9);
+    assert_eq!(first.side, Some(poly::types::Side::Buy));
+}
+
+#[tokio::test]
+async fn test_get_trades_drops_rows_of_other_markets() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v2/trades"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("data_v2_trades.json")))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    assert!(c.get_trades("0xother", 4).await.unwrap().is_empty());
+}
+
 // ── get_price_history ─────────────────────────────────────────────────────────
 
 #[tokio::test]

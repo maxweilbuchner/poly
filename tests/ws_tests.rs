@@ -156,6 +156,112 @@ async fn ws_order_book_emits_event_on_book_frame() {
     assert!((book.asks[0].price - 0.75).abs() < 1e-6);
 }
 
+/// Frames in the shape the live market channel sends (captured 2026-11-10):
+/// the type is `event_type`, the initial books come as one array, deltas as
+/// `price_change`, and fills as `last_trade_price` with a millisecond stamp.
+#[tokio::test]
+async fn ws_order_book_follows_live_frames_and_reports_trades() {
+    let (listener, url) = bind_ws_server().await;
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    spawn_ws_order_book_at_url(
+        dummy_client(),
+        tx,
+        vec![("Yes".into(), "111111".into())],
+        cancel_rx,
+        url,
+    );
+
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+
+    let snapshot = serde_json::json!([{
+        "market": "0xabc",
+        "asset_id": "111111",
+        "timestamp": "1794328721029",
+        "hash": "f0941543d10eaf4c503bf72e75121c757f9c965d",
+        "bids": [{ "price": "0.041", "size": "100" }, { "price": "0.042", "size": "200" }],
+        "asks": [{ "price": "0.046", "size": "300" }, { "price": "0.045", "size": "400" }],
+        "tick_size": "0.001",
+        "event_type": "book",
+        "last_trade_price": "0.045"
+    }]);
+    ws.send(Message::Text(snapshot.to_string().into()))
+        .await
+        .unwrap();
+    let books = |ev| match ev {
+        AppEvent::OrderBookUpdated(b) => b,
+        _ => unreachable!(),
+    };
+    let first = books(next_matching(&mut rx, |e| matches!(e, AppEvent::OrderBookUpdated(_))).await);
+    assert!((first[0].1.bids[0].price - 0.042).abs() < 1e-9);
+    assert!((first[0].1.asks[0].price - 0.045).abs() < 1e-9);
+
+    // A new best bid, a resized ask and a cancelled bid; the other token's
+    // half of the message is not ours.
+    let change = |asset: &str, price: &str, size: &str, side: &str| {
+        serde_json::json!({
+            "asset_id": asset, "price": price, "size": size, "side": side,
+            "hash": "7b331084962fed9ca31bbacdba06e5b8beb0d8cb",
+            "best_bid": "0.043", "best_ask": "0.045"
+        })
+    };
+    let delta = serde_json::json!({
+        "market": "0xabc",
+        "price_changes": [
+            change("111111", "0.043", "50", "BUY"),
+            change("111111", "0.045", "150.5", "SELL"),
+            change("111111", "0.041", "0", "BUY"),
+            change("222222", "0.957", "50", "SELL"),
+        ],
+        "timestamp": "1794328736862",
+        "event_type": "price_change"
+    });
+    ws.send(Message::Text(delta.to_string().into()))
+        .await
+        .unwrap();
+    let next = books(next_matching(&mut rx, |e| matches!(e, AppEvent::OrderBookUpdated(_))).await);
+    let levels = |l: &[poly::types::PriceLevel]| -> Vec<(f64, f64)> {
+        l.iter().map(|l| (l.price, l.size)).collect()
+    };
+    assert_eq!(levels(&next[0].1.bids), [(0.043, 50.0), (0.042, 200.0)]);
+    assert_eq!(levels(&next[0].1.asks), [(0.045, 150.5), (0.046, 300.0)]);
+
+    let fill = serde_json::json!({
+        "market": "0xabc",
+        "asset_id": "111111",
+        "price": "0.959",
+        "size": "402.45",
+        "fee_rate_bps": "0",
+        "side": "BUY",
+        "timestamp": "1794328793550",
+        "event_type": "last_trade_price",
+        "transaction_hash": "0x01"
+    });
+    ws.send(Message::Text(fill.to_string().into()))
+        .await
+        .unwrap();
+    match next_matching(&mut rx, |e| matches!(e, AppEvent::TradeReceived(..))).await {
+        AppEvent::TradeReceived(condition_id, trade) => {
+            assert_eq!(condition_id, "0xabc");
+            assert_eq!(
+                trade,
+                poly::types::Trade {
+                    token_id: "111111".into(),
+                    timestamp: 1794328793,
+                    price: 0.959,
+                    size: 402.45,
+                    side: Some(poly::types::Side::Buy),
+                }
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[tokio::test]
 async fn ws_order_book_falls_back_to_http_on_connect_failure() {
     // WireMock serves the order-book HTTP endpoint that the fallback loop hits.

@@ -20,7 +20,7 @@ const CUM_W: usize = 8;
 const MIN_BAR_W: usize = 4;
 
 /// A share count in at most seven characters.
-fn fmt_size(v: f64) -> String {
+pub fn fmt_size(v: f64) -> String {
     if v < 9_999.995 {
         format!("{:.2}", v)
     } else if v < 999_950.0 {
@@ -162,7 +162,7 @@ pub fn render_with_selection(
     if show_cum {
         header.push(Span::styled(format!("{:>CUM_W$}", "Cum"), head));
     }
-    if bar_w > 0 {
+    if bar_w >= " Depth".len() - 1 {
         header.push(Span::styled(" Depth", head));
     }
 

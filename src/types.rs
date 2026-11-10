@@ -256,6 +256,18 @@ pub type PricePoint = (u64, f64);
 /// One named outcome series: `(outcome_name, data_points)`.
 pub type OutcomeSeries = (String, Vec<PricePoint>);
 
+/// One fill on a market's public trade feed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trade {
+    pub token_id: String,
+    /// Unix seconds.
+    pub timestamp: u64,
+    pub price: f64,
+    pub size: f64,
+    /// The taker's side; `None` when the feed did not say.
+    pub side: Option<Side>,
+}
+
 /// Parameters for placing a single order, passed to `PolyClient::place_order`
 /// and `spawn_place_order`.
 #[derive(Debug, Clone)]
