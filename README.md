@@ -76,7 +76,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
 **Markets**
-- `/` search, `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter, `v` volume filter, `c` category filter
+- `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter, `v` volume filter, `c` category filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
 - `r` refresh
 

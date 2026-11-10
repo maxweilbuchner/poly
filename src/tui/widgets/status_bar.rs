@@ -249,7 +249,7 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             _ => {
                 if app.search_mode {
                     push_hint(&mut s, "Esc", "cancel");
-                    push_hint(&mut s, "Enter", "confirm");
+                    push_hint(&mut s, "Enter", "search Polymarket");
                 } else {
                     push_hint(&mut s, "/", "search");
                     push_hint(&mut s, "↑↓", "navigate");

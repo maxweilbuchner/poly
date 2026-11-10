@@ -322,6 +322,8 @@ pub fn test_app() -> App {
         markets: Vec::new(),
         search_query: String::new(),
         search_mode: false,
+        remote_search: RemoteSearch::default(),
+        search_extra: Vec::new(),
         market_list_state: ratatui::widgets::ListState::default(),
         sort_mode: SortMode::default(),
         date_filter: DateFilter::default(),
@@ -1238,6 +1240,132 @@ mod tests {
     fn unreadable_database_is_an_error_not_an_empty_dataset() {
         // A directory can't be opened as a database.
         assert!(tasks::read_analytics_stats(&std::env::temp_dir()).is_err());
+    }
+
+    // ── Remote market search ─────────────────────────────────────────────────
+
+    /// An app showing one loaded market, with a remote search for `query` running.
+    fn app_searching(query: &str) -> App {
+        let mut app = test_app();
+        app.markets = vec![test_market("0x1", "Bitcoin above 100k?", 1000.0)];
+        app.market_id_set.insert("0x1".into());
+        app.search_query = query.into();
+        app.remote_search = RemoteSearch::Searching;
+        app.rebuild_filter();
+        app
+    }
+
+    fn send(app: &mut App, event: AppEvent) {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        events::handle_event(app, event, client, &tx);
+    }
+
+    #[test]
+    fn search_results_are_merged_without_duplicates() {
+        let mut app = app_searching("bitcoin");
+        let found = vec![
+            test_market("0x1", "Bitcoin above 100k?", 1000.0),
+            test_market("0x2", "Bitcoin above 200k?", 10.0),
+            test_market("0x2", "Bitcoin above 200k?", 10.0),
+        ];
+        send(
+            &mut app,
+            AppEvent::MarketSearchLoaded("bitcoin".into(), found),
+        );
+        assert_eq!(app.markets.len(), 2);
+        assert_eq!(app.filtered_markets().len(), 2);
+        assert_eq!(app.remote_search, RemoteSearch::Added(1));
+    }
+
+    #[test]
+    fn search_that_finds_only_loaded_markets_adds_nothing() {
+        let mut app = app_searching("bitcoin");
+        let found = vec![test_market("0x1", "Bitcoin above 100k?", 1000.0)];
+        send(
+            &mut app,
+            AppEvent::MarketSearchLoaded("bitcoin".into(), found),
+        );
+        assert_eq!(app.markets.len(), 1);
+        assert_eq!(app.remote_search, RemoteSearch::Added(0));
+    }
+
+    #[test]
+    fn stale_search_response_is_ignored() {
+        let mut app = app_searching("bitcoin");
+        let found = vec![test_market("0x9", "Ethereum above 10k?", 10.0)];
+        send(
+            &mut app,
+            AppEvent::MarketSearchLoaded("ethereum".into(), found),
+        );
+        assert_eq!(app.markets.len(), 1);
+        assert_eq!(app.remote_search, RemoteSearch::Searching);
+
+        send(
+            &mut app,
+            AppEvent::MarketSearchFailed("ethereum".into(), AppError::Network("x".into())),
+        );
+        assert_eq!(app.remote_search, RemoteSearch::Searching);
+        assert!(app.flash.is_none());
+
+        // An answer that arrives after the search was restarted is dropped too.
+        app.begin_search();
+        let found = vec![test_market("0x2", "Bitcoin above 200k?", 10.0)];
+        send(
+            &mut app,
+            AppEvent::MarketSearchLoaded("bitcoin".into(), found),
+        );
+        assert_eq!(app.markets.len(), 1);
+        assert_eq!(app.remote_search, RemoteSearch::Idle);
+    }
+
+    #[test]
+    fn failed_search_is_reported() {
+        let mut app = app_searching("bitcoin");
+        send(
+            &mut app,
+            AppEvent::MarketSearchFailed("bitcoin".into(), AppError::Network("offline".into())),
+        );
+        assert_eq!(app.remote_search, RemoteSearch::Failed);
+        assert!(matches!(&app.flash, Some((msg, _, true)) if msg.contains("offline")));
+    }
+
+    #[test]
+    fn list_reload_keeps_search_results_until_the_query_is_cleared() {
+        let mut app = app_searching("bitcoin");
+        let found = vec![test_market("0x2", "Bitcoin above 200k?", 10.0)];
+        send(
+            &mut app,
+            AppEvent::MarketSearchLoaded("bitcoin".into(), found),
+        );
+
+        let page = || vec![test_market("0x1", "Bitcoin above 100k?", 1000.0)];
+        send(&mut app, AppEvent::MarketsLoaded(page(), true));
+        assert_eq!(app.markets.len(), 2);
+        assert_eq!(app.filtered_markets().len(), 2);
+
+        app.begin_search();
+        send(&mut app, AppEvent::MarketsLoaded(page(), true));
+        assert_eq!(app.markets.len(), 1);
+        assert!(app.market_id_set.contains("0x1") && !app.market_id_set.contains("0x2"));
+    }
+
+    #[test]
+    fn search_matches_outcome_names_but_not_yes_or_no() {
+        let mut app = test_app();
+        let mut teams = test_market("0x1", "Who wins the final?", 1000.0);
+        teams.outcomes[0].name = "Lakers".into();
+        teams.outcomes[1].name = "Celtics".into();
+        app.markets = vec![teams, test_market("0x2", "Will it rain?", 500.0)];
+
+        app.search_query = "celtics".into();
+        app.rebuild_filter();
+        assert_eq!(app.filtered_markets().len(), 1);
+        assert_eq!(app.filtered_markets()[0].condition_id, "0x1");
+
+        app.search_query = "yes".into();
+        app.rebuild_filter();
+        assert!(app.filtered_markets().is_empty());
     }
 
     #[test]

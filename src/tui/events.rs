@@ -6,7 +6,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::client::PolyClient;
 
-use super::state::{App, AppEvent, Screen, Tab};
+use super::state::{App, AppEvent, RemoteSearch, Screen, Tab};
 use super::tasks;
 
 /// How long the scheduler waits after a failed snapshot before trying again.
@@ -150,6 +150,11 @@ pub(super) fn handle_event(
             app.market_id_set.clear();
             markets.retain(|m| app.market_id_set.insert(m.condition_id.clone()));
             app.markets = markets;
+            // A reload replaces the list; markets found by the search that is
+            // still showing are not part of it and would vanish.
+            if !app.search_query.is_empty() {
+                app.merge_markets(app.search_extra.clone());
+            }
             app.rebuild_filter();
             app.loading = false;
             app.markets_loading_more = !is_final;
@@ -163,18 +168,35 @@ pub(super) fn handle_event(
         }
 
         AppEvent::MarketsAppended(more, is_final) => {
-            for m in more {
-                // O(1) dedup via HashSet instead of O(n) linear scan.
-                if app.market_id_set.insert(m.condition_id.clone()) {
-                    app.markets.push(m);
-                }
-            }
+            app.merge_markets(more);
             // Only pay the O(n log n) rebuild cost once per final batch,
             // not on every intermediate 100-market page.
             if is_final {
                 app.rebuild_filter();
                 app.markets_loading_more = false;
                 app.markets_refreshed_at = Some(Instant::now());
+            }
+        }
+
+        AppEvent::MarketSearchLoaded(query, found) => {
+            // Ignore the answer to a query the user has since changed or cleared.
+            if app.remote_search == RemoteSearch::Searching && query == app.search_query {
+                let shown = app.filtered_indices.len();
+                app.search_extra = found
+                    .into_iter()
+                    .filter(|m| !app.market_id_set.contains(&m.condition_id))
+                    .collect();
+                app.merge_markets(app.search_extra.clone());
+                app.rebuild_filter();
+                app.remote_search =
+                    RemoteSearch::Added(app.filtered_indices.len().saturating_sub(shown));
+            }
+        }
+
+        AppEvent::MarketSearchFailed(query, err) => {
+            if app.remote_search == RemoteSearch::Searching && query == app.search_query {
+                app.remote_search = RemoteSearch::Failed;
+                app.set_error_flash(format!("Error: {}", err));
             }
         }
 

@@ -411,7 +411,7 @@ fn render_help(f: &mut Frame, area: Rect) {
         cycle_labels(VolumeFilter::next, VolumeFilter::label, false)
     );
     for (key, desc) in [
-        ("/", "Search"),
+        ("/", "Search (Enter: all of Polymarket)"),
         ("s", sort_help.as_str()),
         ("d", date_help.as_str()),
         ("p", prob_help.as_str()),

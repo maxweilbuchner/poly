@@ -16,6 +16,11 @@ pub(super) fn handle_markets_key(
             KeyCode::Enter => {
                 app.search_mode = false;
                 app.market_list_state.select(Some(0));
+                // The local filter only sees loaded markets; ask Polymarket too.
+                if !app.search_query.is_empty() {
+                    app.remote_search = RemoteSearch::Searching;
+                    tasks::spawn_search_markets(client, tx.clone(), app.search_query.clone());
+                }
             }
             KeyCode::Backspace => {
                 app.search_query.pop();
@@ -46,8 +51,7 @@ pub(super) fn handle_markets_key(
             app.screen_stack.push(Screen::Help);
         }
         KeyCode::Char('/') => {
-            app.search_mode = true;
-            app.search_query.clear();
+            app.begin_search();
             app.rebuild_filter();
         }
         KeyCode::Char('r') => {

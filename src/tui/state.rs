@@ -182,6 +182,17 @@ impl VolumeFilter {
     }
 }
 
+/// Progress of the Polymarket-wide search that Enter starts from the search bar.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum RemoteSearch {
+    #[default]
+    Idle,
+    Searching,
+    /// Finished — how many more markets the list shows because of it.
+    Added(usize),
+    Failed,
+}
+
 // ── Order form ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
@@ -256,6 +267,10 @@ pub struct App {
     pub markets: Vec<Market>,
     pub search_query: String,
     pub search_mode: bool,
+    pub remote_search: RemoteSearch,
+    /// Markets a remote search added for the current query. They sit outside
+    /// the paged list, so a list reload puts them back until the query is cleared.
+    pub search_extra: Vec<Market>,
     pub market_list_state: ratatui::widgets::ListState,
     pub sort_mode: SortMode,
     pub date_filter: DateFilter,
@@ -456,6 +471,8 @@ impl App {
             markets: Vec::new(),
             search_query: String::new(),
             search_mode: false,
+            remote_search: RemoteSearch::default(),
+            search_extra: Vec::new(),
             market_list_state: ratatui::widgets::ListState::default(),
             sort_mode: SortMode::default(),
             date_filter: DateFilter::default(),
@@ -591,6 +608,24 @@ impl App {
         }
     }
 
+    /// Start a fresh search: empty query, nothing carried over from the last one.
+    pub fn begin_search(&mut self) {
+        self.search_mode = true;
+        self.search_query.clear();
+        self.remote_search = RemoteSearch::Idle;
+        self.search_extra.clear();
+    }
+
+    /// Add markets that are not in `markets` yet (dedup via `market_id_set`).
+    pub fn merge_markets(&mut self, more: Vec<Market>) {
+        for m in more {
+            // O(1) dedup via HashSet instead of O(n) linear scan.
+            if self.market_id_set.insert(m.condition_id.clone()) {
+                self.markets.push(m);
+            }
+        }
+    }
+
     /// Rebuild `filtered_indices` from the current markets + filter state.
     /// Call this whenever `markets`, `search_query`, `sort_mode`, `date_filter`,
     /// `prob_filter`, or `category_filter` changes.
@@ -626,7 +661,7 @@ impl App {
                     }
                 }
                 // text search
-                if !q_lower.is_empty() && !m.question.to_lowercase().contains(&q_lower) {
+                if !q_lower.is_empty() && !matches_search(m, &q_lower) {
                     return None;
                 }
                 // date filter
@@ -1105,6 +1140,16 @@ pub(crate) fn market_category_from_parts(question: &str, slug: &str) -> Option<&
     None
 }
 
+/// Whether `m` matches the lowercased search text, in its question or in an
+/// outcome name. "Yes"/"No" are skipped: they would match nearly every market.
+fn matches_search(m: &Market, q_lower: &str) -> bool {
+    m.question.to_lowercase().contains(q_lower)
+        || m.outcomes.iter().any(|o| {
+            let name = o.name.to_lowercase();
+            name != "yes" && name != "no" && name.contains(q_lower)
+        })
+}
+
 // ── TUI event enum ───────────────────────────────────────────────────────────
 
 pub enum AppEvent {
@@ -1113,6 +1158,9 @@ pub enum AppEvent {
     Tick,
     MarketsLoaded(Vec<Market>, bool),   // (markets, is_final_page)
     MarketsAppended(Vec<Market>, bool), // (markets, is_final_page)
+    /// Remote keyword search finished: (query it ran for, matching markets).
+    MarketSearchLoaded(String, Vec<Market>),
+    MarketSearchFailed(String, crate::error::AppError),
     MarketDetailLoaded(Box<Market>, Vec<(String, OrderBook)>),
     OrderBookUpdated(Vec<(String, OrderBook)>),
     PositionsLoaded(Vec<Position>),

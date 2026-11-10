@@ -8,7 +8,7 @@ use crate::client::PolyClient;
 use crate::types::{OrderType, PlaceOrderParams, Side};
 
 use super::screens;
-use super::state::{App, AppEvent, OrderForm, Screen, Tab};
+use super::state::{App, AppEvent, OrderForm, RemoteSearch, Screen, Tab};
 use super::tasks;
 use super::theme;
 
@@ -94,8 +94,7 @@ pub(super) fn handle_key(
         && app.active_tab != Tab::Viewer
     {
         switch_tab(app, Tab::Markets, Arc::clone(&client), tx);
-        app.search_mode = true;
-        app.search_query.clear();
+        app.begin_search();
         return false;
     }
 
@@ -385,6 +384,22 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Char('q')), test_client(), &tx);
         assert_eq!(app.search_query, "xq");
         assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+    }
+
+    #[tokio::test]
+    async fn enter_in_search_starts_a_remote_search_unless_the_query_is_empty() {
+        let mut app = test_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        handle_key(&mut app, key(KeyCode::Char('/')), test_client(), &tx);
+        handle_key(&mut app, key(KeyCode::Enter), test_client(), &tx);
+        assert!(!app.search_mode);
+        assert_eq!(app.remote_search, RemoteSearch::Idle);
+
+        handle_key(&mut app, key(KeyCode::Char('/')), test_client(), &tx);
+        handle_key(&mut app, key(KeyCode::Char('x')), test_client(), &tx);
+        handle_key(&mut app, key(KeyCode::Enter), test_client(), &tx);
+        assert!(!app.search_mode);
+        assert_eq!(app.remote_search, RemoteSearch::Searching);
     }
 
     #[tokio::test]

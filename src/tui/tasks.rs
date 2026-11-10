@@ -143,6 +143,20 @@ pub fn spawn_load_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
     });
 }
 
+/// How many remote matches a search merges into the list.
+const SEARCH_LIMIT: usize = 50;
+
+/// Search all of Polymarket for `query`, beyond the markets already loaded.
+pub fn spawn_search_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, query: String) {
+    tokio::spawn(async move {
+        let event = match client.search_markets(&query, true, SEARCH_LIMIT).await {
+            Ok(found) => AppEvent::MarketSearchLoaded(query, found),
+            Err(e) => AppEvent::MarketSearchFailed(query, e),
+        };
+        let _ = tx.send(event);
+    });
+}
+
 pub fn spawn_load_detail(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, market: Market) {
     tokio::spawn(async move {
         let mut books = Vec::new();

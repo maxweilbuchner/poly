@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use super::util::{pad_left, pad_right, truncate};
-use crate::tui::{market_category, theme, App};
+use crate::tui::{market_category, theme, App, RemoteSearch};
 use crate::types::Market;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
@@ -27,8 +27,18 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
 
 fn render_search_bar(f: &mut Frame, area: Rect, app: &App) {
     let cursor = if app.search_mode { "▏" } else { "" };
+    let (status, status_color) = match app.remote_search {
+        RemoteSearch::Idle => (String::new(), theme::DIM),
+        RemoteSearch::Searching => ("searching Polymarket… ".to_string(), theme::YELLOW),
+        RemoteSearch::Added(0) => ("nothing more found ".to_string(), theme::DIM),
+        RemoteSearch::Added(n) => (format!("+{} from Polymarket ", n), theme::GREEN),
+        RemoteSearch::Failed => ("Polymarket search failed ".to_string(), theme::RED),
+    };
     let block = Block::bordered()
-        .title(Span::styled(" Search ", Style::default().fg(theme::CYAN)))
+        .title(Line::from(vec![
+            Span::styled(" Search ", Style::default().fg(theme::CYAN)),
+            Span::styled(status, Style::default().fg(status_color)),
+        ]))
         .border_style(Style::default().fg(if app.search_mode {
             theme::BORDER_ACTIVE
         } else {
@@ -737,6 +747,25 @@ mod tests {
             text.contains("$50.0K") && !text.contains("24h Vol"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn search_bar_shows_the_remote_search_state() {
+        for (w, h) in [(80, 24), (140, 42)] {
+            let mut app = app_with_quoted_market();
+            app.search_query = "happen".into();
+            app.rebuild_filter();
+            for (state, shown) in [
+                (RemoteSearch::Searching, " Search searching Polymarket… "),
+                (RemoteSearch::Added(3), " Search +3 from Polymarket "),
+                (RemoteSearch::Added(0), " Search nothing more found "),
+                (RemoteSearch::Failed, " Search Polymarket search failed "),
+            ] {
+                app.remote_search = state;
+                let text = screen_text(&mut app, w, h);
+                assert!(text.contains(shown), "{w}x{h}:\n{text}");
+            }
+        }
     }
 
     #[test]
