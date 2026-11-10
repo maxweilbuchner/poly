@@ -423,6 +423,10 @@ fn test_market(id: &str, question: &str, volume: f64) -> Market {
         category: None,
         tags: vec![],
         neg_risk: false,
+        best_bid: None,
+        best_ask: None,
+        day_change: None,
+        volume_24h: 0.0,
     }
 }
 
@@ -539,9 +543,11 @@ mod tests {
     #[test]
     fn sort_mode_cycles() {
         let s = SortMode::Volume;
-        assert_eq!(s.next(), SortMode::EndDate);
-        assert_eq!(s.next().next(), SortMode::Probability);
-        assert_eq!(s.next().next().next(), SortMode::Volume);
+        assert_eq!(s.next(), SortMode::Volume24h);
+        assert_eq!(s.next().next(), SortMode::Change24h);
+        assert_eq!(s.next().next().next(), SortMode::EndDate);
+        assert_eq!(s.next().next().next().next(), SortMode::Probability);
+        assert_eq!(s.next().next().next().next().next(), SortMode::Volume);
     }
 
     #[test]
@@ -773,6 +779,36 @@ mod tests {
             .map(|&i| app.markets[i].condition_id.as_str())
             .collect();
         assert_eq!(ids, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn rebuild_filter_sorts_by_24h_volume_and_24h_move() {
+        let mut app = test_app();
+        let mut m1 = test_market("a", "Quiet", 100.0);
+        m1.volume_24h = 10.0;
+        m1.day_change = Some(0.01);
+        let mut m2 = test_market("b", "Busy", 100.0);
+        m2.volume_24h = 900.0;
+        m2.day_change = None;
+        let mut m3 = test_market("c", "Falling", 100.0);
+        m3.volume_24h = 50.0;
+        m3.day_change = Some(-0.20);
+        app.markets = vec![m1, m2, m3];
+        let ids = |app: &App| -> Vec<String> {
+            app.filtered_indices
+                .iter()
+                .map(|&i| app.markets[i].condition_id.clone())
+                .collect()
+        };
+
+        app.sort_mode = SortMode::Volume24h;
+        app.rebuild_filter();
+        assert_eq!(ids(&app), ["b", "c", "a"]);
+
+        // Biggest move first, whichever direction; no data sorts last.
+        app.sort_mode = SortMode::Change24h;
+        app.rebuild_filter();
+        assert_eq!(ids(&app), ["c", "a", "b"]);
     }
 
     #[test]

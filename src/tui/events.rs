@@ -186,7 +186,7 @@ pub(super) fn handle_event(
                     );
                 }
             }
-            app.selected_market = Some(market);
+            app.selected_market = Some(*market);
             app.order_books = books;
             app.order_book_updated_at = Some(Instant::now());
             app.loading = false;

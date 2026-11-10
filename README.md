@@ -74,7 +74,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
 **Markets**
-- `/` search, `s` sort (volume/date/prob), `d` date filter, `p` probability filter, `v` volume filter, `c` category filter
+- `/` search, `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter, `v` volume filter, `c` category filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
 - `r` refresh
 

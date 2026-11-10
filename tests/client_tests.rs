@@ -37,6 +37,42 @@ async fn test_get_markets_page_parses_response() {
 }
 
 #[tokio::test]
+async fn test_get_markets_page_reads_top_of_book_and_24h_stats() {
+    let server = MockServer::start().await;
+
+    // Gamma sends these as numbers on some markets and strings on others;
+    // the second market has none of them.
+    let body = r#"[
+        {"conditionId":"0xa","question":"Quoted?","active":true,
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.075\",\"0.925\"]","clobTokenIds":"[\"1\",\"2\"]",
+         "bestBid":0.07,"bestAsk":"0.08","oneDayPriceChange":-0.15,"volume24hr":1027533.93},
+        {"conditionId":"0xb","question":"Bare?","active":true,
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"3\",\"4\"]"}
+    ]"#;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let markets = c.get_markets_page(0, 100).await.unwrap();
+
+    let quoted = &markets[0];
+    assert_eq!(quoted.quote(0), Some((0.07, 0.08)));
+    let (no_bid, no_ask) = quoted.quote(1).unwrap();
+    assert!((no_bid - 0.92).abs() < 1e-9 && (no_ask - 0.93).abs() < 1e-9);
+    assert_eq!(quoted.day_change_for(0), Some(-0.15));
+    assert_eq!(quoted.day_change_for(1), Some(0.15));
+    assert!((quoted.volume_24h - 1_027_533.93).abs() < 0.01);
+
+    let bare = &markets[1];
+    assert_eq!(bare.quote(0), None);
+    assert_eq!(bare.day_change_for(0), None);
+    assert_eq!(bare.volume_24h, 0.0);
+}
+
+#[tokio::test]
 async fn test_get_markets_page_skips_protocol_v2_markets() {
     let server = MockServer::start().await;
 

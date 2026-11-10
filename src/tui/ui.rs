@@ -294,7 +294,7 @@ fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_help(f: &mut Frame, area: Rect) {
-    let modal = centered_rect(70, 90, area);
+    let modal = centered_rect(80, 90, area);
     f.render_widget(Clear, modal);
 
     let block = Block::bordered()
@@ -757,7 +757,7 @@ mod tests {
             })
             .collect();
         for line in [
-            "Sort vol/end date/prob",
+            "Sort vol/24h vol/24h chg/end date/prob",
             "Ends in 3h/6h/9h/12h/24h/7d/30d",
             "Prob 90-98%/85-98%/80-98%",
             "Vol >1K/>10K/>100K",

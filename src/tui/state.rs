@@ -50,6 +50,9 @@ pub enum Screen {
 pub enum SortMode {
     #[default]
     Volume,
+    Volume24h,
+    /// Largest 24h price move first, in either direction.
+    Change24h,
     EndDate,
     Probability,
 }
@@ -57,7 +60,9 @@ pub enum SortMode {
 impl SortMode {
     pub fn next(&self) -> Self {
         match self {
-            SortMode::Volume => SortMode::EndDate,
+            SortMode::Volume => SortMode::Volume24h,
+            SortMode::Volume24h => SortMode::Change24h,
+            SortMode::Change24h => SortMode::EndDate,
             SortMode::EndDate => SortMode::Probability,
             SortMode::Probability => SortMode::Volume,
         }
@@ -65,6 +70,8 @@ impl SortMode {
     pub fn label(&self) -> &'static str {
         match self {
             SortMode::Volume => "vol",
+            SortMode::Volume24h => "24h vol",
+            SortMode::Change24h => "24h chg",
             SortMode::EndDate => "end date",
             SortMode::Probability => "prob",
         }
@@ -687,6 +694,17 @@ impl App {
             SortMode::Volume => {
                 indices.sort_by(|&a, &b| self.markets[b].volume.total_cmp(&self.markets[a].volume));
             }
+            SortMode::Volume24h => {
+                indices.sort_by(|&a, &b| {
+                    self.markets[b]
+                        .volume_24h
+                        .total_cmp(&self.markets[a].volume_24h)
+                });
+            }
+            SortMode::Change24h => {
+                let mv = |i: usize| self.markets[i].day_change.map_or(0.0, f64::abs);
+                indices.sort_by(|&a, &b| mv(b).total_cmp(&mv(a)));
+            }
             SortMode::EndDate => {
                 indices.sort_by(|&a, &b| {
                     let a_d = self.markets[a].end_date.as_deref().unwrap_or("9999");
@@ -987,7 +1005,7 @@ pub enum AppEvent {
     Tick,
     MarketsLoaded(Vec<Market>, bool),   // (markets, is_final_page)
     MarketsAppended(Vec<Market>, bool), // (markets, is_final_page)
-    MarketDetailLoaded(Market, Vec<(String, OrderBook)>),
+    MarketDetailLoaded(Box<Market>, Vec<(String, OrderBook)>),
     OrderBookUpdated(Vec<(String, OrderBook)>),
     PositionsLoaded(Vec<Position>),
     OrdersLoaded(Vec<Order>),

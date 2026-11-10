@@ -18,6 +18,36 @@ pub struct Market {
     pub category: Option<String>,
     pub tags: Vec<String>,
     pub neg_risk: bool,
+    /// Gamma's top of book for the first outcome. `None` when Gamma sent none.
+    pub best_bid: Option<f64>,
+    pub best_ask: Option<f64>,
+    /// 24h price change of the first outcome, in price units (0.03 = 3 points).
+    pub day_change: Option<f64>,
+    pub volume_24h: f64,
+}
+
+impl Market {
+    /// Gamma's best bid and ask for outcome `idx`. Gamma quotes the first
+    /// outcome only; in a two-outcome market the second is its complement
+    /// (buying No at 1 − p is the other side of selling Yes at p).
+    pub fn quote(&self, idx: usize) -> Option<(f64, f64)> {
+        let (bid, ask) = (self.best_bid?, self.best_ask?);
+        match (idx, self.outcomes.len()) {
+            (0, _) => Some((bid, ask)),
+            (1, 2) => Some((1.0 - ask, 1.0 - bid)),
+            _ => None,
+        }
+    }
+
+    /// 24h price change for outcome `idx`, same complement rule as `quote`.
+    pub fn day_change_for(&self, idx: usize) -> Option<f64> {
+        let change = self.day_change?;
+        match (idx, self.outcomes.len()) {
+            (0, _) => Some(change),
+            (1, 2) => Some(-change),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -158,7 +158,7 @@ pub fn spawn_load_detail(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>,
                 }
             }
         }
-        let _ = tx.send(AppEvent::MarketDetailLoaded(market, books));
+        let _ = tx.send(AppEvent::MarketDetailLoaded(Box::new(market), books));
     });
 }
 
@@ -241,6 +241,10 @@ pub fn spawn_load_detail_by_id(
                             category: None,
                             tags: vec![],
                             neg_risk: true,
+                            best_bid: None,
+                            best_ask: None,
+                            day_change: None,
+                            volume_24h: 0.0,
                         }
                     }
                 }
@@ -259,7 +263,7 @@ pub fn spawn_load_detail_by_id(
                 }
             }
         }
-        let _ = tx.send(AppEvent::MarketDetailLoaded(market, books));
+        let _ = tx.send(AppEvent::MarketDetailLoaded(Box::new(market), books));
     });
 }
 

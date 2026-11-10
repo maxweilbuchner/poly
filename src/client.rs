@@ -248,6 +248,16 @@ struct GammaMarket {
     tags: Option<Vec<TagEntry>>,
     #[serde(rename = "negRisk", default)]
     neg_risk: bool,
+    // Top of book and 24h stats for the first outcome. Kept as raw values:
+    // Gamma mixes numbers and numeric strings across fields.
+    #[serde(rename = "bestBid", default)]
+    best_bid: Option<serde_json::Value>,
+    #[serde(rename = "bestAsk", default)]
+    best_ask: Option<serde_json::Value>,
+    #[serde(rename = "oneDayPriceChange", default)]
+    one_day_price_change: Option<serde_json::Value>,
+    #[serde(rename = "volume24hr", default)]
+    volume_24hr: Option<serde_json::Value>,
     /// Polymarket protocol: `"v1"` (CTF Exchange V2, what we sign for) or
     /// `"v2"` (ExchangeV3 — different EIP-712 domain, approvals, redemption).
     #[serde(default)]
@@ -1836,6 +1846,10 @@ impl PolyClient {
             category: gm.category,
             tags,
             neg_risk: gm.neg_risk,
+            best_bid: parse_value_f64(&gm.best_bid),
+            best_ask: parse_value_f64(&gm.best_ask),
+            day_change: parse_value_f64(&gm.one_day_price_change),
+            volume_24h: value_to_f64_str(&gm.volume_24hr),
         })
     }
 

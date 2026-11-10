@@ -178,12 +178,23 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     // ── Pre-pass: format every row's columns and measure widths ──────────────
     // Skip markets whose close time has already passed — they're awaiting
     // resolution and don't belong in a "live markets" list.
+    // The volume column follows the sort: lifetime volume when sorting by it,
+    // 24h volume otherwise.
+    let total_vol = app.sort_mode == crate::tui::SortMode::Volume;
+    let vol_hdr = if total_vol { "Vol" } else { "24h Vol" };
     let mrows: Vec<MRow> = filtered
         .iter()
         .filter_map(|m| {
-            let lead = lead_cell(m);
-            let vol_str = format_volume(m.volume);
-            let vol_color = volume_color(m.volume);
+            let lead_idx = lead_index(m);
+            let lead = lead_idx.map(|i| lead_cell(&m.outcomes[i]));
+            let quote_str = lead_idx
+                .and_then(|i| m.quote(i))
+                .map(|(bid, ask)| format!("{:.3}/{:.3}", bid, ask))
+                .unwrap_or_else(|| "—".to_string());
+            let (chg_str, chg_color) = format_change(lead_idx.and_then(|i| m.day_change_for(i)));
+            let vol = if total_vol { m.volume } else { m.volume_24h };
+            let vol_str = format_volume(vol);
+            let vol_color = volume_color(vol);
             let end = format_end(m.end_date.as_deref());
             if matches!(end.as_ref(), Some((s, _)) if s == "ended") {
                 return None;
@@ -199,6 +210,9 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
                 question: m.question.clone(),
                 starred: app.watchlist.contains(&m.condition_id),
                 lead,
+                quote_str,
+                chg_str,
+                chg_color,
                 vol_str,
                 vol_color,
                 end_str,
@@ -211,6 +225,14 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .collect();
 
     const LABEL_CAP: usize = 10;
+    let width_of = |f: fn(&MRow) -> &str, hdr: &str| -> usize {
+        mrows
+            .iter()
+            .map(|r| f(r).chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(hdr.len())
+    };
     let max_label = mrows
         .iter()
         .filter_map(|r| r.lead.as_ref().map(|l| l.label.chars().count()))
@@ -219,34 +241,23 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .min(LABEL_CAP)
         .max("Yes".len());
     let max_pct = 4; // "100%" / " 95%"
-    let max_vol = mrows
-        .iter()
-        .map(|r| r.vol_str.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Vol".len());
-    let max_ends = mrows
-        .iter()
-        .map(|r| r.end_str.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Ends".len());
-    let max_cat = mrows
-        .iter()
-        .map(|r| r.cat_str.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("Category".len());
+    let w = Widths {
+        label: max_label,
+        quote: width_of(|r| &r.quote_str, "Bid/Ask"),
+        chg: width_of(|r| &r.chg_str, "24h"),
+        vol: width_of(|r| &r.vol_str, vol_hdr),
+        ends: width_of(|r| &r.end_str, "Ends"),
+        cat: width_of(|r| &r.cat_str, "Category"),
+    };
     // ── Responsive layout ────────────────────────────────────────────────────
     // Row left side: highlight "▸ "(2) + gutter "★●"(2) + " "(1) + q_width
-    // Right cluster (flush-right against panel border):
-    //   "    " prices_block "  · " vol "  · " [Ends "  · "] cat
-    // Degradation order as window shrinks: question truncates → drop Ends →
-    // drop probability bar (label + % only).
+    // Right cluster (flush-right against panel border), each column led by a
+    // 4-char separator:
+    //   prices_block  bid/ask  24h  vol  ends  category
+    // As the window narrows the question truncates first, then columns go in
+    // this order: probability bar, Ends, Category, 24h change, Bid/Ask.
     const Q_MIN: usize = 20;
     const Q_MAX: usize = 70;
-    let prices_full = (max_label + 2 + BAR_W + 2 + max_pct).max("Prices".len());
-    let prices_compact = (max_label + 2 + max_pct).max("Prices".len());
     let max_q_content = mrows
         .iter()
         .map(|r| r.question.chars().count())
@@ -256,23 +267,71 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let fixed_left = 2 /* borders */ + 2 /* highlight */ + 2 /* gutter */ + 1 /* gap */;
     let area_w = area.width as usize;
 
-    // Tier table: (show_ends, prices_w)
-    let tiers: [(bool, usize); 3] = [
-        (true, prices_full),
-        (false, prices_full),
-        (false, prices_compact),
+    let tiers = [
+        Cols {
+            bar: true,
+            ends: true,
+            cat: true,
+            chg: true,
+            quote: true,
+        },
+        Cols {
+            bar: false,
+            ends: true,
+            cat: true,
+            chg: true,
+            quote: true,
+        },
+        Cols {
+            bar: false,
+            ends: false,
+            cat: true,
+            chg: true,
+            quote: true,
+        },
+        Cols {
+            bar: false,
+            ends: false,
+            cat: false,
+            chg: true,
+            quote: true,
+        },
+        Cols {
+            bar: false,
+            ends: false,
+            cat: false,
+            chg: false,
+            quote: true,
+        },
+        Cols {
+            bar: false,
+            ends: false,
+            cat: false,
+            chg: false,
+            quote: false,
+        },
     ];
-    let right_width = |show_ends: bool, prices_w: usize| -> usize {
-        let ends_block = if show_ends { 4 + max_ends } else { 0 };
-        4 + prices_w + 4 + max_vol + ends_block + 4 + max_cat
+    let prices_w = |c: &Cols| -> usize {
+        let bar = if c.bar { BAR_W + 2 } else { 0 };
+        (w.label + 2 + bar + max_pct).max("Prices".len())
     };
-    let (show_ends, prices_col_w) = tiers
+    let right_width = |c: &Cols| -> usize {
+        let col = |on: bool, width: usize| if on { 4 + width } else { 0 };
+        4 + prices_w(c)
+            + col(c.quote, w.quote)
+            + col(c.chg, w.chg)
+            + 4
+            + w.vol
+            + col(c.ends, w.ends)
+            + col(c.cat, w.cat)
+    };
+    let cols = tiers
         .iter()
         .copied()
-        .find(|&(e, p)| fixed_left + Q_MIN + right_width(e, p) <= area_w)
-        .unwrap_or((false, prices_compact));
-    let show_bar = prices_col_w == prices_full;
-    let right_w = right_width(show_ends, prices_col_w);
+        .find(|c| fixed_left + Q_MIN + right_width(c) <= area_w)
+        .unwrap_or(tiers[tiers.len() - 1]);
+    let prices_col_w = prices_w(&cols);
+    let right_w = right_width(&cols);
 
     let avail_for_q = area_w.saturating_sub(fixed_left + right_w);
     let q_width = avail_for_q
@@ -282,53 +341,39 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
 
     // ── Header row ────────────────────────────────────────────────────────────
     // Indent = highlight(2) + gutter(2) + gap(1) = 5 chars to align with question.
+    let dim = Style::default().fg(theme::DIM);
     let mut header_spans = vec![
         Span::raw("     "),
-        Span::styled(
-            pad_right("Market".to_string(), q_width),
-            Style::default().fg(theme::DIM),
-        ),
+        Span::styled(pad_right("Market".to_string(), q_width), dim),
     ];
     if spacer > 0 {
         header_spans.push(Span::raw(" ".repeat(spacer)));
     }
-    header_spans.extend(vec![
-        Span::raw("    "),
-        Span::styled(
-            pad_right("Prices".to_string(), prices_col_w),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
-            pad_left("Vol".to_string(), max_vol),
-            Style::default().fg(theme::DIM),
-        ),
-    ]);
-    if show_ends {
+    let mut hdr = |text: String| {
         header_spans.push(Span::raw("    "));
-        header_spans.push(Span::styled(
-            pad_left("Ends".to_string(), max_ends),
-            Style::default().fg(theme::DIM),
-        ));
+        header_spans.push(Span::styled(text, dim));
+    };
+    hdr(pad_right("Prices".to_string(), prices_col_w));
+    if cols.quote {
+        hdr(pad_left("Bid/Ask".to_string(), w.quote));
     }
-    header_spans.extend(vec![
-        Span::raw("    "),
-        Span::styled(
-            pad_right("Category".to_string(), max_cat),
-            Style::default().fg(theme::DIM),
-        ),
-    ]);
+    if cols.chg {
+        hdr(pad_left("24h".to_string(), w.chg));
+    }
+    hdr(pad_left(vol_hdr.to_string(), w.vol));
+    if cols.ends {
+        hdr(pad_left("Ends".to_string(), w.ends));
+    }
+    if cols.cat {
+        hdr(pad_right("Category".to_string(), w.cat));
+    }
     let header = Line::from(header_spans);
 
     f.render_widget(ratatui::widgets::Paragraph::new(header), content_chunks[1]);
 
     let items: Vec<ListItem> = mrows
         .into_iter()
-        .map(|r| {
-            build_row(
-                r, q_width, spacer, show_ends, show_bar, max_label, max_vol, max_ends, max_cat,
-            )
-        })
+        .map(|r| build_row(r, q_width, spacer, cols, &w, prices_col_w))
         .collect();
 
     let list = List::new(items)
@@ -356,6 +401,9 @@ struct MRow {
     question: String,
     starred: bool,
     lead: Option<LeadCell>,
+    quote_str: String,
+    chg_str: String,
+    chg_color: Color,
     vol_str: String,
     vol_color: Color,
     end_str: String,
@@ -365,41 +413,44 @@ struct MRow {
     held: Option<Color>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Which optional columns the current width has room for.
+#[derive(Clone, Copy)]
+struct Cols {
+    bar: bool,
+    ends: bool,
+    cat: bool,
+    chg: bool,
+    quote: bool,
+}
+
+/// Measured column widths (widest cell or the header, whichever is longer).
+struct Widths {
+    label: usize,
+    quote: usize,
+    chg: usize,
+    vol: usize,
+    ends: usize,
+    cat: usize,
+}
+
 fn build_row(
     r: MRow,
     q_width: usize,
     spacer: usize,
-    show_ends: bool,
-    show_bar: bool,
-    max_label: usize,
-    max_vol: usize,
-    max_ends: usize,
-    max_cat: usize,
+    cols: Cols,
+    w: &Widths,
+    prices_col_w: usize,
 ) -> ListItem<'static> {
-    let MRow {
-        question,
-        starred,
-        lead,
-        vol_str,
-        vol_color,
-        end_str,
-        end_color,
-        cat_str,
-        cat_color,
-        held,
-    } = r;
-
-    let q_truncated = truncate(&question, q_width);
+    let q_truncated = truncate(&r.question, q_width);
     let q_pad = q_width.saturating_sub(q_truncated.chars().count());
 
     // ── Gutter: ★ for starred, ● colored by held P&L direction ──────────────
-    let star_span = if starred {
+    let star_span = if r.starred {
         Span::styled("★", Style::default().fg(theme::YELLOW))
     } else {
         Span::raw(" ")
     };
-    let held_span = match held {
+    let held_span = match r.held {
         Some(c) => Span::styled("●", Style::default().fg(c)),
         None => Span::raw(" "),
     };
@@ -412,27 +463,19 @@ fn build_row(
             .fg(theme::TEXT)
             .add_modifier(Modifier::BOLD),
     ));
-    if q_pad > 0 {
-        spans.push(Span::raw(" ".repeat(q_pad)));
-    }
-    if spacer > 0 {
-        spans.push(Span::raw(" ".repeat(spacer)));
+    if q_pad + spacer > 0 {
+        spans.push(Span::raw(" ".repeat(q_pad + spacer)));
     }
 
     // Plain spacer (no orphan bullet) between Market and Prices.
     spans.push(Span::raw("    "));
-    let prices_col_w = if show_bar {
-        max_label + 2 + BAR_W + 2 + 4
-    } else {
-        max_label + 2 + 4
-    };
-    match lead {
+    match r.lead {
         Some(l) => {
-            let label = pad_right(truncate(&l.label, max_label), max_label);
+            let label = pad_right(truncate(&l.label, w.label), w.label);
             let pct = pad_left(l.pct.clone(), 4);
             spans.push(Span::styled(label, Style::default().fg(l.color)));
             spans.push(Span::raw("  "));
-            if show_bar {
+            if cols.bar {
                 let (filled, empty) = bar_parts(l.prob, BAR_W);
                 spans.push(Span::styled(filled, Style::default().fg(l.color)));
                 spans.push(Span::styled(empty, Style::default().fg(theme::VERY_DIM)));
@@ -448,25 +491,40 @@ fn build_row(
         }
     }
 
-    spans.push(Span::styled("  · ", Style::default().fg(theme::VERY_DIM)));
-    spans.push(Span::styled(
-        pad_left(vol_str, max_vol),
-        Style::default().fg(vol_color),
-    ));
-
-    if show_ends {
-        spans.push(Span::styled("  · ", Style::default().fg(theme::VERY_DIM)));
+    let sep = || Span::styled("  · ", Style::default().fg(theme::VERY_DIM));
+    if cols.quote {
+        spans.push(sep());
         spans.push(Span::styled(
-            pad_left(end_str, max_ends),
-            Style::default().fg(end_color),
+            pad_left(r.quote_str, w.quote),
+            Style::default().fg(theme::TEXT),
         ));
     }
-
-    spans.push(Span::styled("  · ", Style::default().fg(theme::VERY_DIM)));
+    if cols.chg {
+        spans.push(sep());
+        spans.push(Span::styled(
+            pad_left(r.chg_str, w.chg),
+            Style::default().fg(r.chg_color),
+        ));
+    }
+    spans.push(sep());
     spans.push(Span::styled(
-        pad_right(cat_str, max_cat),
-        Style::default().fg(cat_color),
+        pad_left(r.vol_str, w.vol),
+        Style::default().fg(r.vol_color),
     ));
+    if cols.ends {
+        spans.push(sep());
+        spans.push(Span::styled(
+            pad_left(r.end_str, w.ends),
+            Style::default().fg(r.end_color),
+        ));
+    }
+    if cols.cat {
+        spans.push(sep());
+        spans.push(Span::styled(
+            pad_right(r.cat_str, w.cat),
+            Style::default().fg(r.cat_color),
+        ));
+    }
 
     ListItem::new(Line::from(spans))
 }
@@ -483,18 +541,38 @@ fn format_volume(v: f64) -> String {
     }
 }
 
-fn lead_cell(m: &Market) -> Option<LeadCell> {
-    let leader = m.outcomes.iter().max_by(|a, b| {
-        a.price
-            .partial_cmp(&b.price)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    })?;
-    Some(LeadCell {
+/// Index of the outcome the row leads with: the highest-priced one.
+fn lead_index(m: &Market) -> Option<usize> {
+    m.outcomes
+        .iter()
+        .enumerate()
+        .max_by(|a, b| {
+            a.1.price
+                .partial_cmp(&b.1.price)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(i, _)| i)
+}
+
+fn lead_cell(leader: &crate::types::Outcome) -> LeadCell {
+    LeadCell {
         label: leader.name.clone(),
         pct: format!("{:.0}%", leader.price * 100.0),
         prob: leader.price,
         color: prob_color(leader.price),
-    })
+    }
+}
+
+/// 24h price change in points ("+3.1", "-15.0"); "—" when Gamma sent none.
+fn format_change(change: Option<f64>) -> (String, Color) {
+    match change {
+        None => ("—".to_string(), theme::VERY_DIM),
+        Some(c) if c.abs() < 0.0005 => ("0.0".to_string(), theme::DIM),
+        Some(c) => (
+            format!("{:+.1}", c * 100.0),
+            if c > 0.0 { theme::GREEN } else { theme::RED },
+        ),
+    }
 }
 
 /// Horizontal probability bar with eighth-cell precision.
@@ -599,4 +677,78 @@ fn format_end(end_date: Option<&str>) -> Option<(String, Color)> {
     };
 
     Some((label, color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::{test_app, test_market, SortMode};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| render(f, f.area(), app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
+    /// One market led by "No" at 0.65: Gamma quotes Yes, so the row must show
+    /// the complement.
+    fn app_with_quoted_market() -> App {
+        let mut m = test_market("0xabc", "Will it happen?", 50_000.0);
+        m.outcomes[0].price = 0.35;
+        m.outcomes[1].price = 0.65;
+        m.best_bid = Some(0.34);
+        m.best_ask = Some(0.36);
+        m.day_change = Some(0.031);
+        m.volume_24h = 1_234.0;
+        let mut app = test_app();
+        app.markets = vec![m];
+        app.rebuild_filter();
+        app
+    }
+
+    #[test]
+    fn row_shows_the_leading_outcomes_quote_and_change() {
+        let text = screen_text(&mut app_with_quoted_market(), 140, 20);
+        assert!(text.contains("Bid/Ask") && text.contains("24h"), "{text}");
+        // No is the complement of the Yes quote, and moves the other way.
+        assert!(text.contains("0.640/0.660"), "{text}");
+        assert!(text.contains("-3.1"), "{text}");
+        // Sorted by lifetime volume by default, so that is the volume shown.
+        assert!(
+            text.contains("$50.0K") && !text.contains("24h Vol"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn volume_column_follows_the_sort() {
+        let mut app = app_with_quoted_market();
+        app.sort_mode = SortMode::Volume24h;
+        let text = screen_text(&mut app, 140, 20);
+        assert!(text.contains("24h Vol") && text.contains("$1.2K"), "{text}");
+    }
+
+    #[test]
+    fn narrow_window_keeps_the_quote_and_drops_the_rest() {
+        let text = screen_text(&mut app_with_quoted_market(), 80, 20);
+        assert!(text.contains("0.640/0.660"), "{text}");
+        assert!(text.contains("$50.0K"), "{text}");
+        assert!(
+            !text.contains("Category") && !text.contains("Ends"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn market_without_gamma_quote_shows_a_dash() {
+        let mut app = app_with_quoted_market();
+        app.markets[0].best_bid = None;
+        app.markets[0].day_change = None;
+        let text = screen_text(&mut app, 140, 20);
+        assert!(!text.contains("0.640"), "{text}");
+    }
 }

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Bid/ask, 24h change and 24h volume in the Markets list.** Each row now shows the leading outcome's best bid and ask and its price move over the last 24 hours, in points. `s` gains two sort orders: 24h volume and 24h change (biggest move first, in either direction). The volume column shows 24h volume unless the list is sorted by lifetime volume. Narrow windows drop the probability bar, Ends, Category and the 24h change, in that order, before the bid/ask. These figures come from Gamma with each list refresh, so they are as fresh as the list itself.
 - **Select mode on the market detail screen** (`v`) — releases terminal mouse reporting so the terminal's own text selection and copy work over the whole screen; mouse reporting is what made text unselectable in the TUI. The screen stops updating while select mode is on so live prices and countdowns don't wipe a selection, and scrolling (which terminals send as arrow keys) doesn't change the selected outcome. A yellow indicator line at the bottom of the header shows while it is active, on every market, and any navigation away — back, a tab switch, a modal — ends the mode and re-arms the mouse automatically.
 
 ### Changed
