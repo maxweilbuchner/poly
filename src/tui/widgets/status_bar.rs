@@ -194,11 +194,16 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
         Some(Screen::OrderEntry) => {
             // Kept short so Enter and Esc still fit at 80 columns; the
             // dry-run toggle is labelled on the form itself.
-            push_hint(&mut s, "Tab", "field");
             push_hint(&mut s, "Space", "type");
+            push_hint(&mut s, "↑↓[]", "price");
             push_hint(&mut s, "m", "max");
             push_hint(&mut s, "Enter", "submit");
             push_hint(&mut s, "Esc", "cancel");
+            return s;
+        }
+        Some(Screen::OrderConfirm) => {
+            push_hint(&mut s, "y", "confirm");
+            push_hint(&mut s, "Esc", "back to form");
             return s;
         }
         Some(Screen::CloseConfirm) => {

@@ -41,7 +41,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // MarketDetail can be pushed from any tab, so check the screen stack first.
     let content = alerts::render_prompt(f, chunks[1], app);
     match app.current_screen().cloned() {
-        Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry) => {
+        Some(Screen::MarketDetail)
+        | Some(Screen::MarketRules)
+        | Some(Screen::OrderEntry)
+        | Some(Screen::OrderConfirm) => {
             detail::render(f, content, app);
         }
         _ => match &app.active_tab {
@@ -68,6 +71,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
         // Inside the content area: the tab bar's feed indicators and the
         // status bar's key hints stay visible while an order is being entered.
         Some(Screen::OrderEntry) => order::render(f, content, app),
+        Some(Screen::OrderConfirm) => {
+            order::render(f, content, app);
+            order::render_confirm(f, full, app);
+        }
         Some(Screen::CloseConfirm) => render_close_confirm(f, full, app),
         Some(Screen::CancelAllConfirm) => render_cancel_all_confirm(f, full, app),
         Some(Screen::RedeemConfirm) => render_redeem_confirm(f, full, app),
@@ -381,11 +388,12 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
     left.push(Line::from(Span::styled("  Order Entry", h)));
     for (key, desc) in [
         ("Tab", "Next field"),
-        ("Space", "Cycle order type"),
+        ("Space", "Order type: limit / market / FOK / IOC"),
+        ("↑ ↓  /  ] [", "Price ± 1 tick / to next book level"),
         ("m", "Fill max size (balance/held)"),
         ("d", "Toggle dry-run"),
-        ("r", "Refresh market price"),
-        ("Enter", "Submit"),
+        ("r", "Refresh book and market price"),
+        ("Enter", "Submit (confirms immediate fills)"),
         ("Esc", "Cancel"),
     ] {
         left.push(Line::from(vec![

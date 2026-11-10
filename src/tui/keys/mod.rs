@@ -32,7 +32,7 @@ use balance::handle_balance_key;
 use detail::{handle_detail_key, handle_rules_key};
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
-use order::handle_order_key;
+use order::{handle_order_confirm_key, handle_order_key, open_order_form};
 use positions::{
     handle_cancel_all_confirm_key, handle_close_confirm_key, handle_positions_key,
     handle_redeem_all_confirm_key, handle_redeem_confirm_key,
@@ -77,6 +77,10 @@ pub(super) fn handle_key(
     // OrderEntry and CloseConfirm can be pushed from any tab.
     if let Some(Screen::OrderEntry) = app.current_screen() {
         handle_order_key(app, key, client, tx);
+        return false;
+    }
+    if let Some(Screen::OrderConfirm) = app.current_screen() {
+        handle_order_confirm_key(app, key, client, tx);
         return false;
     }
     if let Some(Screen::CloseConfirm) = app.current_screen() {

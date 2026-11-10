@@ -249,6 +249,12 @@ pub fn price_decimals(price: f64) -> Option<u32> {
     })
 }
 
+/// `price` written with the decimals it has on the CLOB grid: 0.64, 0.043,
+/// 0.9975.
+pub fn fmt_order_price(price: f64) -> String {
+    format!("{:.*}", price_decimals(price).unwrap_or(4) as usize, price)
+}
+
 /// Whether `price` can be sent as an order price: strictly between 0 and 1
 /// and on the 0.0001 grid. Whether it sits on the market's own tick is left
 /// to the CLOB, which rejects off-tick prices.

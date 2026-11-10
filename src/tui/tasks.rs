@@ -1400,6 +1400,38 @@ pub(super) fn spawn_fetch_fee_rate(
     });
 }
 
+pub(super) fn spawn_fetch_tick_size(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    token_id: String,
+) {
+    tokio::spawn(async move {
+        // No answer leaves the form on its 0.01 fallback, which every market accepts.
+        if let Some(tick) = client.get_tick_size(&token_id).await {
+            let _ = tx.send(AppEvent::TickSizeFetched(token_id, tick));
+        }
+    });
+}
+
+/// Fetch the book an order form needs when none is on screen for its token
+/// (opened from Positions, or before the detail's books arrived).
+pub(super) fn spawn_fetch_form_book(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    token_id: String,
+) {
+    tokio::spawn(async move {
+        match client.get_order_book(&token_id).await {
+            Ok(book) => {
+                let _ = tx.send(AppEvent::OrderFormBookLoaded(book));
+            }
+            Err(e) => {
+                let _ = tx.send(AppEvent::Error(e));
+            }
+        }
+    });
+}
+
 pub(super) fn spawn_fetch_market_price(
     client: Arc<PolyClient>,
     tx: UnboundedSender<AppEvent>,

@@ -81,7 +81,10 @@ pub(super) fn handle_event(
                 && !app.markets_loading_more
                 && !matches!(
                     app.current_screen(),
-                    Some(Screen::QuitConfirm) | Some(Screen::Help) | Some(Screen::OrderEntry)
+                    Some(Screen::QuitConfirm)
+                        | Some(Screen::Help)
+                        | Some(Screen::OrderEntry)
+                        | Some(Screen::OrderConfirm)
                 )
             {
                 app.loading = true;
@@ -257,10 +260,20 @@ pub(super) fn handle_event(
             // Only apply if we're still on the detail/order screen
             if matches!(
                 app.current_screen(),
-                Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry)
+                Some(Screen::MarketDetail)
+                    | Some(Screen::MarketRules)
+                    | Some(Screen::OrderEntry)
+                    | Some(Screen::OrderConfirm)
             ) {
                 app.order_books = books;
                 app.order_book_updated_at = Some(Instant::now());
+                if let Some((_, book)) = app
+                    .order_books
+                    .iter()
+                    .find(|(_, b)| b.token_id == app.order_form.token_id)
+                {
+                    app.order_form.prefill_price(book);
+                }
             }
         }
 
@@ -369,6 +382,33 @@ pub(super) fn handle_event(
 
         AppEvent::FeeRateFetched(bps) => {
             app.order_form.fee_rate_bps = Some(bps);
+        }
+
+        AppEvent::TickSizeFetched(token_id, tick) => {
+            if token_id == app.order_form.token_id {
+                app.order_form.tick_size = Some(tick);
+            }
+        }
+
+        AppEvent::OrderFormBookLoaded(book) => {
+            if book.token_id == app.order_form.token_id
+                && matches!(
+                    app.current_screen(),
+                    Some(Screen::OrderEntry) | Some(Screen::OrderConfirm)
+                )
+            {
+                app.order_form.prefill_price(&book);
+                match app
+                    .order_books
+                    .iter_mut()
+                    .find(|(_, b)| b.token_id == book.token_id)
+                {
+                    Some(entry) => entry.1 = book,
+                    None => app
+                        .order_books
+                        .push((app.order_form.outcome_name.clone(), book)),
+                }
+            }
         }
 
         AppEvent::Error(err) => {

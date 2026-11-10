@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -10,19 +10,166 @@ use crate::tui::widgets::order_book;
 use crate::tui::{theme, App};
 use crate::types::{OrderBook, OrderType, Side};
 
-struct FillPreview {
-    avg_price: f64,
-    filled_size: f64,
+/// Tick the price keys step by until the market's own tick is known: every
+/// market's grid (0.01, 0.001, 0.0025) contains it.
+pub(crate) const FALLBACK_TICK: f64 = 0.01;
+
+pub(crate) struct FillPreview {
+    pub avg_price: f64,
+    pub filled_size: f64,
     requested_size: f64,
     levels_used: usize,
-    total_cost: f64,
+    pub total_cost: f64,
     /// Best price on the side we're crossing (for slippage display).
     best_price: f64,
+    /// The last, least favourable level the fill reaches.
+    pub worst_price: f64,
+}
+
+/// The book on screen for the form's token, if any.
+pub(crate) fn form_book(app: &App) -> Option<&OrderBook> {
+    app.order_books
+        .iter()
+        .find(|(_, b)| b.token_id == app.order_form.token_id)
+        .map(|(_, b)| b)
+}
+
+/// Decimals a price on `tick` is written with: 2, 3, or 4 for 0.0025.
+pub(crate) fn tick_decimals(tick: f64) -> usize {
+    crate::types::price_decimals(tick).unwrap_or(4) as usize
+}
+
+/// `price` moved one `tick` up or down: snapped to the tick grid first (an
+/// off-grid price lands on the neighbouring tick), then kept inside (0, 1).
+pub(crate) fn nudge_price(price: f64, tick: f64, up: bool) -> f64 {
+    let units = price / tick;
+    let n = if up {
+        (units + 1e-6).floor() + 1.0
+    } else {
+        (units - 1e-6).ceil() - 1.0
+    };
+    let last = (1.0 / tick - 1e-6).ceil() - 1.0;
+    n.clamp(1.0, last) * tick
+}
+
+/// The nearest price level of `book`, bids and asks alike, above (`up`) or
+/// below `price`.
+pub(crate) fn next_level(book: &OrderBook, price: f64, up: bool) -> Option<f64> {
+    let prices = book.bids.iter().chain(&book.asks).map(|l| l.price);
+    if up {
+        prices.filter(|p| *p > price + 5e-5).min_by(f64::total_cmp)
+    } else {
+        prices.filter(|p| *p < price - 5e-5).max_by(f64::total_cmp)
+    }
+}
+
+/// Whether a limit at `price` executes at once: a buy at or above the best
+/// ask, a sell at or below the best bid.
+pub(crate) fn crosses(side: Side, book: &OrderBook, price: f64) -> bool {
+    match side {
+        Side::Buy => book.asks.first().is_some_and(|a| price >= a.price - 5e-5),
+        Side::Sell => book.bids.first().is_some_and(|b| price <= b.price + 5e-5),
+    }
+}
+
+/// Where a limit order at `price` would sit against `book`: "joins bid",
+/// "improves bid by 2 ticks", "3 ticks behind bid", or — when it crosses —
+/// how much of `size` fills at once.
+pub(crate) fn placement(
+    side: Side,
+    book: &OrderBook,
+    price: f64,
+    size: Option<f64>,
+    tick: f64,
+) -> String {
+    if crosses(side, book, price) {
+        return match size.and_then(|s| walk_book(side, book, s, Some(price))) {
+            Some(fp) => format!(
+                "crosses: fills ~{} now",
+                order_book::fmt_size(fp.filled_size)
+            ),
+            None => "crosses: fills now".to_string(),
+        };
+    }
+    let (own, name) = match side {
+        Side::Buy => (book.bids.first(), "bid"),
+        Side::Sell => (book.asks.first(), "ask"),
+    };
+    let Some(own) = own else {
+        return format!("only {} on the book", name);
+    };
+    // Positive when the order beats the touch: a higher bid, a lower ask.
+    let ahead = match side {
+        Side::Buy => price - own.price,
+        Side::Sell => own.price - price,
+    };
+    let ticks = (ahead.abs() / tick).round() as u64;
+    let unit = if ticks == 1 { "tick" } else { "ticks" };
+    if ticks == 0 {
+        format!("joins {}", name)
+    } else if ahead > 0.0 {
+        format!("improves {} by {} {}", name, ticks, unit)
+    } else {
+        format!("{} {} behind {}", ticks, unit, name)
+    }
+}
+
+/// What a buy of `size` shares at `price` costs and pays.
+pub(crate) struct BuyPreview {
+    pub cost: f64,
+    pub fee: f64,
+    /// Each share pays $1 if the outcome wins.
+    pub payout: f64,
+    pub profit: f64,
+    pub return_pct: f64,
+    /// Probability at which the trade breaks even: the price including the fee.
+    pub break_even: f64,
+}
+
+pub(crate) fn buy_preview(size: f64, price: f64, fee_rate_bps: u64) -> BuyPreview {
+    let cost = size * price;
+    let fee = crate::client::PolyClient::calculate_fee(size, price, fee_rate_bps);
+    let spent = cost + fee;
+    BuyPreview {
+        cost,
+        fee,
+        payout: size,
+        profit: size - spent,
+        return_pct: (size - spent) / spent * 100.0,
+        break_even: spent / size,
+    }
+}
+
+/// Proceeds of selling `size` shares at `price` after the fee, and the
+/// realized P&L against an average entry price when one is known.
+pub(crate) fn sell_preview(
+    size: f64,
+    price: f64,
+    fee_rate_bps: u64,
+    avg_price: Option<f64>,
+) -> (f64, Option<f64>) {
+    let fee = crate::client::PolyClient::calculate_fee(size, price, fee_rate_bps);
+    let proceeds = size * price - fee;
+    (proceeds, avg_price.map(|avg| proceeds - avg * size))
+}
+
+fn signed_usd(v: f64) -> String {
+    if v < 0.0 {
+        format!("-${:.2}", -v)
+    } else {
+        format!("+${:.2}", v)
+    }
 }
 
 /// Walk the order book to estimate the fill for `size` shares.
 /// BUY consumes asks (cheapest first); SELL consumes bids (highest first).
-fn walk_book(side: Side, book: &OrderBook, size: f64) -> Option<FillPreview> {
+/// With a `limit` the walk stops at the last level that price reaches.
+pub(crate) fn walk_book(
+    side: Side,
+    book: &OrderBook,
+    size: f64,
+    limit: Option<f64>,
+) -> Option<FillPreview> {
     if size <= 0.0 {
         return None;
     }
@@ -36,10 +183,19 @@ fn walk_book(side: Side, book: &OrderBook, size: f64) -> Option<FillPreview> {
     let mut cost = 0.0;
     let mut filled = 0.0;
     let mut used = 0;
+    let mut worst_price = best_price;
     for lvl in levels {
         if remaining <= 0.0 {
             break;
         }
+        let beyond = limit.is_some_and(|p| match side {
+            Side::Buy => lvl.price > p + 5e-5,
+            Side::Sell => lvl.price < p - 5e-5,
+        });
+        if beyond {
+            break;
+        }
+        worst_price = lvl.price;
         let take = remaining.min(lvl.size);
         cost += take * lvl.price;
         filled += take;
@@ -56,14 +212,16 @@ fn walk_book(side: Side, book: &OrderBook, size: f64) -> Option<FillPreview> {
         levels_used: used,
         total_cost: cost,
         best_price,
+        worst_price,
     })
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Clear, area);
 
+    // The form's lines are longer than a ladder row needs to be.
     let halves =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(area);
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).split(area);
 
     render_book(f, halves[0], app);
     render_form(f, halves[1], app);
@@ -80,15 +238,21 @@ fn render_book(f: &mut Frame, area: Rect, app: &App) {
         None => (app.order_form.outcome_name.as_str(), None),
     };
 
-    // Highlight the side the user is trading: BUY hits the ask, SELL hits the bid.
+    // Name the side a market order takes: BUY hits the ask, SELL hits the bid.
     let side_note = match app.order_form.side {
-        Some(Side::Buy) => " [ask]",
-        Some(Side::Sell) => " [bid]",
-        None => "",
+        Some(Side::Buy) if app.order_form.market_order => " [ask]",
+        Some(Side::Sell) if app.order_form.market_order => " [bid]",
+        _ => "",
     };
     let full_label = format!("{}{}", label, side_note);
 
-    order_book::render_with_selection(f, area, book_ref, &full_label, &app.orders, false);
+    // Point out the level a limit order would rest at or take from.
+    let mark = if app.order_form.market_order {
+        None
+    } else {
+        app.order_form.price_input.parse().ok()
+    };
+    order_book::render_ladder(f, area, book_ref, &full_label, &app.orders, false, mark);
 }
 
 fn render_form(f: &mut Frame, area: Rect, app: &App) {
@@ -117,21 +281,26 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    // Label column: narrower in a narrow form so the values keep their room.
+    let lw = if inner.width >= 48 { 16 } else { 12 };
+
     let rows = Layout::vertical([
         Constraint::Length(1), // spacer                     0
         Constraint::Length(1), // side (read-only)           1
-        Constraint::Length(1), // spacer                     2
-        Constraint::Length(1), // size field                 3
-        Constraint::Length(1), // price field                4
-        Constraint::Length(1), // order type                 5
-        Constraint::Length(1), // spacer                     6
-        Constraint::Length(1), // dry run                    7
-        Constraint::Length(1), // spacer                     8
-        Constraint::Length(1), // est. fill                  9
-        Constraint::Length(1), // est. cost                  10
+        Constraint::Length(1), // cash / held shares         2
+        Constraint::Length(1), // spacer                     3
+        Constraint::Length(1), // size field                 4
+        Constraint::Length(1), // price field                5
+        Constraint::Length(1), // placement / est. fill      6
+        Constraint::Length(1), // order type                 7
+        Constraint::Length(1), // dry run                    8
+        Constraint::Length(1), // spacer                     9
+        Constraint::Length(1), // est. cost / proceeds       10
         Constraint::Length(1), // fee display                11
-        Constraint::Length(1), // spacer                     12
-        Constraint::Min(0),    // unused                     13
+        Constraint::Length(1), // payout / P&L vs avg        12
+        Constraint::Length(1), // profit                     13
+        Constraint::Length(1), // break-even                 14
+        Constraint::Min(0),    // unused                     15
     ])
     .split(inner);
 
@@ -145,7 +314,7 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
             Side::Sell => theme::RED,
         })
         .unwrap_or(theme::DIM);
-    render_field(f, rows[1], "Side", &side_label, false, side_color);
+    render_field(f, rows[1], lw, "Side", &side_label, false, side_color);
 
     // Inline validation — only flag parseable-but-invalid values, not mid-input (trailing dot).
     let size_parsed: Option<f64> = app.order_form.size_input.parse().ok();
@@ -164,6 +333,37 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         && !app.order_form.price_input.ends_with('.')
         && price_parsed.is_some_and(|v| v > 0.0 && !crate::types::is_valid_order_price(v));
 
+    // What the order draws on: cash for a buy, the held shares for a sell.
+    let is_sell = matches!(app.order_form.side, Some(Side::Sell));
+    let position = app
+        .positions
+        .iter()
+        .find(|p| p.token_id == app.order_form.token_id);
+    if is_sell {
+        let held = app.order_form.max_size.or(position.map(|p| p.size));
+        let (label, color) = match (held, position) {
+            (Some(h), Some(p)) => (
+                format!(
+                    "{} shares · avg {:.4}",
+                    order_book::fmt_size(h),
+                    p.avg_price
+                ),
+                theme::TEXT,
+            ),
+            (Some(h), None) => (format!("{} shares", order_book::fmt_size(h)), theme::TEXT),
+            (None, _) => ("no position found".to_string(), theme::DIM),
+        };
+        let over = held.is_some_and(|h| size_parsed.is_some_and(|v| v > h + 1e-9));
+        let color = if over { theme::RED } else { color };
+        render_field(f, rows[2], lw, "Held", &label, false, color);
+    } else {
+        let (label, color) = match app.balance {
+            Some(b) => (format!("${:.2}", b), theme::TEXT),
+            None => ("loading…".to_string(), theme::DIM),
+        };
+        render_field(f, rows[2], lw, "Cash", &label, false, color);
+    }
+
     // Size
     let size_focused = app.order_form.focused_field == 0;
     let size_label = if size_exceeds_held {
@@ -177,19 +377,14 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
     };
     render_text_field(
         f,
-        rows[3],
+        rows[4],
+        lw,
         &size_label,
         &app.order_form.size_input,
+        "",
         size_focused,
         size_error,
     );
-    if size_focused {
-        let cx = rows[3].x + 18 + app.order_form.size_input.len() as u16;
-        let cy = rows[3].y;
-        if cx < rows[3].x + rows[3].width {
-            f.set_cursor_position((cx, cy));
-        }
-    }
 
     // Price
     let price_focused = app.order_form.focused_field == 1;
@@ -203,28 +398,29 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         };
         render_field(
             f,
-            rows[4],
+            rows[5],
+            lw,
             "Price (market)",
             &price_display,
             false,
             price_color,
         );
     } else {
+        let tick_hint = app
+            .order_form
+            .tick_size
+            .map(|t| format!("tick {}", t))
+            .unwrap_or_default();
         render_text_field(
             f,
-            rows[4],
+            rows[5],
+            lw,
             "Price (0–1)",
             &app.order_form.price_input,
+            &tick_hint,
             price_focused,
             price_error,
         );
-        if price_focused {
-            let cx = rows[4].x + 18 + app.order_form.price_input.len() as u16;
-            let cy = rows[4].y;
-            if cx < rows[4].x + rows[4].width {
-                f.set_cursor_position((cx, cy));
-            }
-        }
     }
 
     // Order type
@@ -235,15 +431,10 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         } else {
             "bid"
         };
-        format!("Market (FOK @ best {})", dir)
+        format!("Market (FOK @ {})", dir)
     } else {
-        match app.order_form.order_type {
-            OrderType::Gtc => "GTC (Good-til-Cancelled)".to_string(),
-            OrderType::Fok => "FOK (Fill-or-Kill)".to_string(),
-            OrderType::Ioc => "IOC (Immediate-or-Cancel)".to_string(),
-        }
+        format!("Limit ({})", app.order_form.order_type)
     };
-    let ot_hint = if ot_focused { " [Space to cycle]" } else { "" };
     let ot_color = if app.order_form.market_order {
         theme::YELLOW
     } else if ot_focused {
@@ -253,9 +444,10 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
     };
     render_field(
         f,
-        rows[5],
+        rows[7],
+        lw,
         "Order Type",
-        &format!("{}{}", ot_label, ot_hint),
+        &format!("{}  [Space]", ot_label),
         ot_focused,
         ot_color,
     );
@@ -271,18 +463,16 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
     } else {
         theme::DIM
     };
-    render_field(f, rows[7], "Dry Run", dr_label, false, dr_color);
+    render_field(f, rows[8], lw, "Dry Run", dr_label, false, dr_color);
 
     // Estimated fill — walk the book given current size input.
     let size_parsed_pos: Option<f64> = size_parsed.filter(|&v| v > 0.0);
-    let book = app
-        .order_books
-        .iter()
-        .find(|(_, b)| b.token_id == app.order_form.token_id)
-        .map(|(_, b)| b);
+    let book = form_book(app);
 
     let fill = match (app.order_form.side.as_ref().copied(), size_parsed_pos, book) {
-        (Some(side), Some(s), Some(b)) if app.order_form.market_order => walk_book(side, b, s),
+        (Some(side), Some(s), Some(b)) if app.order_form.market_order => {
+            walk_book(side, b, s, None)
+        }
         _ => None,
     };
 
@@ -314,8 +504,34 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
             )
         };
         let color = if partial { theme::RED } else { theme::CYAN };
-        render_field(f, rows[9], "Est. Fill", &label, false, color);
+        render_field(f, rows[6], lw, "Est. Fill", &label, false, color);
     }
+
+    // Where a limit order would sit against the book.
+    if let (false, Some(side), Some(b), Some(p)) = (
+        app.order_form.market_order,
+        app.order_form.side,
+        book,
+        price_parsed.filter(|p| crate::types::is_valid_order_price(*p)),
+    ) {
+        let tick = app.order_form.tick_size.unwrap_or(FALLBACK_TICK);
+        let label = placement(side, b, p, size_parsed_pos, tick);
+        let color = if crosses(side, b, p) {
+            theme::YELLOW
+        } else {
+            theme::CYAN
+        };
+        render_field(f, rows[6], lw, "Placement", &label, false, color);
+    }
+
+    // The trade the money lines describe: what the book fills of a market
+    // order at its average price, else the size and price typed.
+    let trade: Option<(f64, f64)> = match &fill {
+        Some(fp) => Some((fp.filled_size, fp.avg_price)),
+        None => size_parsed_pos.zip(effective_price),
+    }
+    .filter(|(_, p)| *p > 0.0 && *p < 1.0);
+    let bps = app.order_form.fee_rate_bps.unwrap_or(0);
 
     // Cost preview
     let cost_value: Option<f64> = match (&fill, app.order_form.cost()) {
@@ -324,12 +540,29 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
         _ => None,
     };
     if let Some(cost) = cost_value {
-        let (cost_str, cost_color) = if cost < 1.0 {
-            (format!("${:.4}  (min $1.00)", cost), theme::RED)
+        if is_sell {
+            let proceeds = trade.map_or(cost, |(s, p)| sell_preview(s, p, bps, None).0);
+            let (label, color) = if cost < 1.0 {
+                (format!("${:.4}  (min $1.00)", proceeds), theme::RED)
+            } else {
+                (format!("${:.4}", proceeds), theme::BLUE)
+            };
+            render_field(f, rows[10], lw, "Proceeds", &label, false, color);
         } else {
-            (format!("${:.4}", cost), theme::BLUE)
-        };
-        render_field(f, rows[10], "Est. Cost", &cost_str, false, cost_color);
+            let spent = trade.map_or(cost, |(s, p)| {
+                let pv = buy_preview(s, p, bps);
+                pv.cost + pv.fee
+            });
+            // More than the cash on hand: the exchange would reject the order.
+            let (cost_str, cost_color) = if cost < 1.0 {
+                (format!("${:.4}  (min $1.00)", cost), theme::RED)
+            } else if app.balance.is_some_and(|b| spent > b + 1e-9) {
+                (format!("${:.4}  exceeds cash", cost), theme::RED)
+            } else {
+                (format!("${:.4}", cost), theme::BLUE)
+            };
+            render_field(f, rows[10], lw, "Est. Cost", &cost_str, false, cost_color);
+        }
     }
 
     // Fee display.
@@ -365,14 +598,242 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
             }
         }
     };
-    render_field(f, rows[11], "Fee", &fee_label, false, fee_color);
+    render_field(f, rows[11], lw, "Fee", &fee_label, false, fee_color);
+
+    // What the trade pays: a buy if the outcome wins, a sell against the
+    // position's average entry.
+    let Some((size, price)) = trade else {
+        return;
+    };
+    if is_sell {
+        if let (_, Some(pnl)) = sell_preview(size, price, bps, position.map(|p| p.avg_price)) {
+            let color = if pnl >= 0.0 { theme::GREEN } else { theme::RED };
+            render_field(
+                f,
+                rows[12],
+                lw,
+                "P&L vs avg",
+                &signed_usd(pnl),
+                false,
+                color,
+            );
+        }
+    } else {
+        let pv = buy_preview(size, price, bps);
+        let color = if pv.profit >= 0.0 {
+            theme::GREEN
+        } else {
+            theme::RED
+        };
+        render_field(
+            f,
+            rows[12],
+            lw,
+            "Payout",
+            &format!("${:.2} if it wins", pv.payout),
+            false,
+            theme::TEXT,
+        );
+        render_field(
+            f,
+            rows[13],
+            lw,
+            "Profit",
+            &format!("{} ({:+.1}%)", signed_usd(pv.profit), pv.return_pct),
+            false,
+            color,
+        );
+        render_field(
+            f,
+            rows[14],
+            lw,
+            "Break-even",
+            &format!("{:.1}% chance", pv.break_even * 100.0),
+            false,
+            theme::DIM,
+        );
+    }
 }
 
+/// Confirmation for an order that executes the moment it is sent — a market
+/// order, or a limit that crosses the spread: what it is, what the book
+/// would fill it at, and what that costs.
+pub fn render_confirm(f: &mut Frame, area: Rect, app: &App) {
+    let w = 56.min(area.width.saturating_sub(4));
+    let h = 15.min(area.height.saturating_sub(2));
+    let modal = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
+    f.render_widget(Clear, modal);
+
+    let form = &app.order_form;
+    let accent = if form.dry_run {
+        theme::YELLOW
+    } else {
+        theme::RED
+    };
+    let title = if form.dry_run {
+        " DRY RUN — Confirm Order "
+    } else {
+        " Confirm Order "
+    };
+    let block = Block::bordered()
+        .title(Span::styled(
+            title,
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(accent))
+        .style(Style::default().bg(theme::PANEL_BG));
+    let inner = block.inner(modal);
+    f.render_widget(block, modal);
+
+    let sections = Layout::vertical([
+        Constraint::Length(1), // top spacer
+        Constraint::Min(1),    // body
+        Constraint::Length(1), // footer
+    ])
+    .split(inner);
+
+    let side = form.side.unwrap_or(Side::Buy);
+    let size: f64 = form.size_input.parse().unwrap_or(0.0);
+    // The price the order is sent at; a fill can't go beyond it.
+    let limit: Option<f64> = if form.market_order {
+        form.market_price
+    } else {
+        form.price_input.parse().ok()
+    };
+    let book = form_book(app);
+    let fill = book.and_then(|b| walk_book(side, b, size, limit));
+    let filled = fill.as_ref().map_or(0.0, |fp| fp.filled_size);
+    let kind = if form.market_order {
+        "Market (FOK)".to_string()
+    } else {
+        format!("Limit ({})", form.order_type)
+    };
+
+    let label = Style::default().fg(theme::VERY_DIM);
+    let value = Style::default().fg(theme::TEXT);
+    let row = |name: &str, text: String| {
+        Line::from(vec![
+            Span::styled(format!("  {:<13}", name), label),
+            Span::styled(text, value),
+        ])
+    };
+    let price_or_dash = |p: Option<f64>| p.map_or("—".to_string(), |p| format!("{:.4}", p));
+
+    let outcome: String = if form.outcome_name.chars().count() > 30 {
+        form.outcome_name.chars().take(29).collect::<String>() + "…"
+    } else {
+        form.outcome_name.clone()
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!("  {} {:.2} {}", side, size, outcome),
+            Style::default()
+                .fg(match side {
+                    Side::Buy => theme::GREEN,
+                    Side::Sell => theme::RED,
+                })
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        row("Order", format!("{} @ {}", kind, price_or_dash(limit))),
+        row(
+            "Avg fill",
+            price_or_dash(fill.as_ref().map(|fp| fp.avg_price)),
+        ),
+        row(
+            "Worst price",
+            price_or_dash(fill.as_ref().map(|fp| fp.worst_price)),
+        ),
+    ];
+    // What fills now at the book's prices, the rest at the order's own price.
+    let total = fill.as_ref().map_or(0.0, |fp| fp.total_cost)
+        + (size - filled).max(0.0) * limit.unwrap_or(0.0);
+    lines.push(row(
+        match side {
+            Side::Buy => "Total cost",
+            Side::Sell => "Proceeds",
+        },
+        format!("${:.4}", total),
+    ));
+    if let (Some(bps), Some(fp)) = (form.fee_rate_bps.filter(|b| *b > 0), &fill) {
+        let fee = crate::client::PolyClient::calculate_fee(fp.filled_size, fp.avg_price, bps);
+        lines.push(row("Fee", format!("≈ ${:.4}", fee)));
+    }
+    lines.push(Line::from(""));
+
+    let short = format!(
+        "The book fills only {} of {} at this price",
+        order_book::fmt_size(filled),
+        order_book::fmt_size(size)
+    );
+    let (note, note_color) = if book.is_none() {
+        (
+            "Order book not loaded — the fill can't be estimated.".to_string(),
+            theme::RED,
+        )
+    } else if filled + 1e-6 >= size {
+        (
+            "Executes immediately at the prices on the book.".to_string(),
+            theme::DIM,
+        )
+    } else if form.market_order || matches!(form.order_type, OrderType::Fok) {
+        (
+            format!("{} — a fill-or-kill order is rejected.", short),
+            theme::RED,
+        )
+    } else if matches!(form.order_type, OrderType::Ioc) {
+        (format!("{} — the rest is cancelled.", short), theme::RED)
+    } else {
+        (
+            format!("{} — the rest stays on the book.", short),
+            theme::YELLOW,
+        )
+    };
+    lines.push(Line::from(Span::styled(
+        format!("  {}", note),
+        Style::default().fg(note_color),
+    )));
+
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        sections[1],
+    );
+
+    let footer = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "y/Enter",
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            if form.dry_run {
+                " simulate   "
+            } else {
+                " send order   "
+            },
+            Style::default().fg(theme::HINT),
+        ),
+        Span::styled("Esc/n", Style::default().fg(theme::DIM)),
+        Span::styled(" back", Style::default().fg(theme::HINT)),
+    ]))
+    .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(footer, sections[2]);
+}
+
+/// A text input row. `hint` trails the value in dim text; the terminal
+/// cursor goes on the caret when `focused`.
+#[allow(clippy::too_many_arguments)]
 fn render_text_field(
     f: &mut Frame,
     area: Rect,
+    lw: usize,
     label: &str,
     value: &str,
+    hint: &str,
     focused: bool,
     is_error: bool,
 ) {
@@ -391,7 +852,7 @@ fn render_text_field(
 
     let line = Line::from(vec![
         Span::styled(
-            format!("  {:>16}: ", label),
+            format!("  {:>lw$}: ", label),
             Style::default().fg(theme::DIM),
         ),
         Span::styled(
@@ -407,13 +868,21 @@ fn render_text_field(
         } else {
             Span::raw("")
         },
+        Span::styled(format!("  {}", hint), Style::default().fg(theme::VERY_DIM)),
     ]);
     f.render_widget(Paragraph::new(line), area);
+    if focused {
+        let cx = area.x + (4 + label.chars().count().max(lw) + value.len()) as u16;
+        if cx < area.x + area.width {
+            f.set_cursor_position((cx, area.y));
+        }
+    }
 }
 
 fn render_field(
     f: &mut Frame,
     area: Rect,
+    lw: usize,
     label: &str,
     value: &str,
     focused: bool,
@@ -421,7 +890,7 @@ fn render_field(
 ) {
     let line = Line::from(vec![
         Span::styled(
-            format!("  {:>16}: ", label),
+            format!("  {:>lw$}: ", label),
             Style::default().fg(theme::DIM),
         ),
         Span::styled(
@@ -434,4 +903,291 @@ fn render_field(
         ),
     ]);
     f.render_widget(Paragraph::new(line), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::{test_app, OrderForm, Screen};
+    use crate::types::PriceLevel;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    /// Bids 0.40 (300) and 0.39 (500); asks 0.42 (60) and 0.43 (100).
+    fn book() -> OrderBook {
+        let lvl = |price, size| PriceLevel { price, size };
+        OrderBook {
+            token_id: "tok".into(),
+            bids: vec![lvl(0.40, 300.0), lvl(0.39, 500.0)],
+            asks: vec![lvl(0.42, 60.0), lvl(0.43, 100.0)],
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn nudging_steps_one_tick_on_every_tick_size() {
+        for (price, tick, up, want) in [
+            (0.64, 0.01, true, 0.65),
+            (0.64, 0.01, false, 0.63),
+            (0.043, 0.001, true, 0.044),
+            (0.043, 0.001, false, 0.042),
+            (0.9950, 0.0025, true, 0.9975),
+            (0.9950, 0.0025, false, 0.9925),
+            // Off the grid: to the neighbouring tick, not a full tick past it.
+            (0.645, 0.01, true, 0.65),
+            (0.645, 0.01, false, 0.64),
+            (0.9960, 0.0025, true, 0.9975),
+        ] {
+            let got = nudge_price(price, tick, up);
+            assert!(close(got, want), "{price} tick {tick} up={up}: {got}");
+        }
+    }
+
+    #[test]
+    fn nudging_stays_inside_zero_and_one() {
+        for (tick, lowest, highest) in [
+            (0.01, 0.01, 0.99),
+            (0.001, 0.001, 0.999),
+            (0.0025, 0.0025, 0.9975),
+        ] {
+            assert!(close(nudge_price(highest, tick, true), highest), "{tick}");
+            assert!(close(nudge_price(lowest, tick, false), lowest), "{tick}");
+            assert!(close(nudge_price(7.0, tick, true), highest), "{tick}");
+            assert!(close(nudge_price(0.0, tick, false), lowest), "{tick}");
+        }
+        assert_eq!(tick_decimals(0.01), 2);
+        assert_eq!(tick_decimals(0.001), 3);
+        assert_eq!(tick_decimals(0.0025), 4);
+    }
+
+    #[test]
+    fn level_jumps_walk_the_whole_ladder() {
+        let b = book();
+        assert_eq!(next_level(&b, 0.40, true), Some(0.42));
+        assert_eq!(next_level(&b, 0.42, true), Some(0.43));
+        assert_eq!(next_level(&b, 0.43, true), None);
+        assert_eq!(next_level(&b, 0.42, false), Some(0.40));
+        assert_eq!(next_level(&b, 0.40, false), Some(0.39));
+        assert_eq!(next_level(&b, 0.39, false), None);
+        // From inside the spread, to the touch on either side.
+        assert_eq!(next_level(&b, 0.41, true), Some(0.42));
+        assert_eq!(next_level(&b, 0.41, false), Some(0.40));
+    }
+
+    #[test]
+    fn placement_says_where_a_limit_order_sits() {
+        let b = book();
+        let at = |side, price, size| placement(side, &b, price, size, 0.01);
+        assert_eq!(at(Side::Buy, 0.40, None), "joins bid");
+        assert_eq!(at(Side::Buy, 0.41, None), "improves bid by 1 tick");
+        assert_eq!(at(Side::Buy, 0.38, None), "2 ticks behind bid");
+        assert_eq!(at(Side::Buy, 0.42, Some(50.0)), "crosses: fills ~50.00 now");
+        // Only what rests at or inside the limit fills.
+        assert_eq!(at(Side::Buy, 0.42, Some(90.0)), "crosses: fills ~60.00 now");
+        assert_eq!(at(Side::Buy, 0.43, Some(90.0)), "crosses: fills ~90.00 now");
+        assert_eq!(at(Side::Sell, 0.42, None), "joins ask");
+        assert_eq!(at(Side::Sell, 0.41, None), "improves ask by 1 tick");
+        assert_eq!(at(Side::Sell, 0.45, None), "3 ticks behind ask");
+        assert_eq!(at(Side::Sell, 0.40, None), "crosses: fills now");
+        assert_eq!(
+            placement(Side::Buy, &b, 0.405, None, 0.001),
+            "improves bid by 5 ticks"
+        );
+
+        assert!(crosses(Side::Buy, &b, 0.42) && !crosses(Side::Buy, &b, 0.41));
+        assert!(crosses(Side::Sell, &b, 0.40) && !crosses(Side::Sell, &b, 0.41));
+        let empty = OrderBook {
+            token_id: "tok".into(),
+            bids: vec![],
+            asks: vec![],
+        };
+        assert!(!crosses(Side::Buy, &empty, 0.99));
+        assert_eq!(
+            placement(Side::Buy, &empty, 0.5, None, 0.01),
+            "only bid on the book"
+        );
+    }
+
+    #[test]
+    fn a_limited_walk_stops_at_the_limit_price() {
+        let b = book();
+        let fp = walk_book(Side::Buy, &b, 100.0, None).unwrap();
+        assert!(close(fp.filled_size, 100.0) && close(fp.worst_price, 0.43));
+        assert!(close(fp.total_cost, 60.0 * 0.42 + 40.0 * 0.43));
+        let fp = walk_book(Side::Buy, &b, 100.0, Some(0.42)).unwrap();
+        assert!(close(fp.filled_size, 60.0) && close(fp.worst_price, 0.42));
+        assert!(walk_book(Side::Buy, &b, 100.0, Some(0.41)).is_none());
+        let fp = walk_book(Side::Sell, &b, 400.0, Some(0.40)).unwrap();
+        assert!(close(fp.filled_size, 300.0) && close(fp.worst_price, 0.40));
+    }
+
+    #[test]
+    fn buy_and_sell_previews_for_a_worked_example() {
+        // 50 shares at 0.64, no fee: $32 buys a $50 payout.
+        let pv = buy_preview(50.0, 0.64, 0);
+        assert!(close(pv.cost, 32.0) && close(pv.fee, 0.0));
+        assert!(close(pv.payout, 50.0) && close(pv.profit, 18.0));
+        assert!(close(pv.return_pct, 56.25) && close(pv.break_even, 0.64));
+
+        // 100 bps base fee: 50 × 0.01 × 0.64 × 0.36 = $0.1152 on top.
+        let pv = buy_preview(50.0, 0.64, 100);
+        assert!(close(pv.fee, 0.1152) && close(pv.profit, 17.8848));
+        assert!(close(pv.return_pct, 17.8848 / 32.1152 * 100.0));
+        assert!(close(pv.break_even, 0.642304));
+
+        // Selling the 50 at 0.64 against an average entry of 0.42.
+        let (proceeds, pnl) = sell_preview(50.0, 0.64, 0, Some(0.42));
+        assert!(close(proceeds, 32.0) && close(pnl.unwrap(), 11.0));
+        let (proceeds, pnl) = sell_preview(50.0, 0.64, 100, None);
+        assert!(close(proceeds, 31.8848) && pnl.is_none());
+    }
+
+    fn rows(app: &mut crate::tui::App, w: u16, h: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| crate::tui::ui::render(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn form_app(side: Side, size: &str, price: &str) -> crate::tui::App {
+        let mut app = test_app();
+        app.order_books = vec![("Yes".into(), book())];
+        app.balance = Some(250.0);
+        app.order_form = OrderForm {
+            side: Some(side),
+            token_id: "tok".into(),
+            outcome_name: "Yes".into(),
+            size_input: size.into(),
+            price_input: price.into(),
+            fee_rate_bps: Some(0),
+            tick_size: Some(0.01),
+            ..Default::default()
+        };
+        app.screen_stack.push(Screen::MarketDetail);
+        app.screen_stack.push(Screen::OrderEntry);
+        app
+    }
+
+    const SIZES: [(u16, u16); 3] = [(80, 24), (100, 30), (140, 42)];
+
+    #[test]
+    fn buy_form_shows_cash_placement_and_payout_at_every_size() {
+        for (w, h) in SIZES {
+            let mut app = form_app(Side::Buy, "100", "0.40");
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [
+                "2 Positions",
+                "Enter submit",
+                "Esc cancel",
+                "Cash: $250.00",
+                "Price (0–1): 0.40  tick 0.01",
+                "Placement: joins bid",
+                "Order Type: Limit (GTC)  [Space]",
+                "Est. Cost: $40.0000 ",
+                "Payout: $100.00 if it wins",
+                "Profit: +$60.00 (+150.0%)",
+                "Break-even: 40.0% chance",
+                // The ladder points at the level the order joins.
+                "▸0.4000",
+            ] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+
+            // More than the cash on hand is called out, in full.
+            app.balance = Some(10.0);
+            let text = rows(&mut app, w, h).join("\n");
+            let want = "Est. Cost: $40.0000  exceeds cash";
+            assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+
+            app.order_form.price_input = "0.42".into();
+            let text = rows(&mut app, w, h).join("\n");
+            let want = "Placement: crosses: fills ~60.00 now";
+            assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn sell_form_shows_held_shares_proceeds_and_pnl_at_every_size() {
+        for (w, h) in SIZES {
+            let mut app = form_app(Side::Sell, "100", "0.42");
+            app.positions = vec![crate::types::Position {
+                market_id: "0xabc".into(),
+                market_question: "q".into(),
+                outcome: "Yes".into(),
+                token_id: "tok".into(),
+                size: 100.0,
+                avg_price: 0.25,
+                current_price: 0.41,
+                realized_pnl: 0.0,
+                unrealized_pnl: 0.0,
+                end_date: None,
+                neg_risk: false,
+                market_closed: false,
+                won: None,
+                redeemable: false,
+                protocol_v2: false,
+            }];
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [
+                "Held: 100.00 shares · avg 0.2500",
+                "Placement: joins ask",
+                "Proceeds: $42.0000",
+                "P&L vs avg: +$17.00",
+                "▸0.4200",
+            ] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn confirm_shows_the_fill_and_warns_when_the_book_is_short() {
+        for (w, h) in SIZES {
+            // A market buy of 100 against 60 at the best ask.
+            let mut app = form_app(Side::Buy, "100", "");
+            app.order_form.market_order = true;
+            app.order_form.market_price = Some(0.42);
+            app.screen_stack.push(Screen::OrderConfirm);
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [
+                "2 Positions",
+                " Confirm Order ",
+                "BUY 100.00 Yes",
+                "Market (FOK) @ 0.4200",
+                "Avg fill     0.4200",
+                "Worst price  0.4200",
+                "Total cost   $42.0000",
+                "The book fills only 60.00 of 100.00 at this price",
+                "y/Enter send order",
+                "Esc back to form",
+            ] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+            assert!(!text.contains("DRY RUN"), "{w}x{h}:\n{text}");
+
+            app.order_form.dry_run = true;
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [" DRY RUN — Confirm Order ", "y/Enter simulate"] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+
+            // A limit through two ask levels: average and worst price differ.
+            let mut app = form_app(Side::Buy, "100", "0.43");
+            app.screen_stack.push(Screen::OrderConfirm);
+            let text = rows(&mut app, w, h).join("\n");
+            for want in [
+                "Limit (GTC) @ 0.4300",
+                "Avg fill     0.4240",
+                "Worst price  0.4300",
+                "Total cost   $42.4000",
+                "Executes immediately",
+            ] {
+                assert!(text.contains(want), "{w}x{h} is missing {want:?}:\n{text}");
+            }
+        }
+    }
 }

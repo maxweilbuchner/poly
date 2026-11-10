@@ -315,13 +315,14 @@ fn open_order_from_position(
         Side::Buy => String::new(),
     };
 
-    app.order_form = OrderForm {
+    // Any book still held for this token is from an earlier visit to its
+    // market: drop it so the form fetches a current one.
+    app.order_books.retain(|(_, b)| b.token_id != token_id);
+    let form = OrderForm {
         side: Some(side),
-        token_id: token_id.clone(),
+        token_id,
         outcome_name,
         size_input,
-        order_type: OrderType::Gtc,
-        market_order: true,
         close_position,
         neg_risk,
         // Cap size validation to shares held for sell/close operations.
@@ -332,9 +333,7 @@ fn open_order_from_position(
         },
         ..Default::default()
     };
-    app.screen_stack.push(Screen::OrderEntry);
-    tasks::spawn_fetch_market_price(Arc::clone(client), tx.clone(), token_id.clone(), side);
-    tasks::spawn_fetch_fee_rate(Arc::clone(client), tx.clone(), token_id);
+    open_order_form(app, client, tx, form);
 }
 
 // ── Viewer key handler ───────────────────────────────────────────────────────

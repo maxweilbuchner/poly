@@ -1847,6 +1847,20 @@ impl PolyClient {
         parse_u64(body.get("base_fee").or_else(|| body.get("fee_rate_bps"))?)
     }
 
+    /// The price tick of a token's market (0.01, 0.001 or 0.0025).
+    pub async fn get_tick_size(&self, token_id: &str) -> Option<f64> {
+        let url = format!("{}/tick-size?token_id={}", self.clob_url, token_id);
+        let resp = self.throttled_send(|| self.http.get(&url)).await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: serde_json::Value = resp.json().await.ok()?;
+        let v = body.get("minimum_tick_size")?;
+        v.as_f64()
+            .or_else(|| v.as_str()?.parse().ok())
+            .filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0)
+    }
+
     /// Look up whether a token belongs to a neg-risk (binary) market.
     /// A failed lookup yields `Ok(false)` (safe default — will just produce an invalid sig for neg-risk markets
     /// if the lookup fails, but at least non-neg-risk markets work correctly).

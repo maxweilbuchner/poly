@@ -73,6 +73,20 @@ pub fn render_with_selection(
     orders: &[Order],
     selected: bool,
 ) {
+    render_ladder(f, area, book, label, orders, selected, None);
+}
+
+/// `render_with_selection`, with the level at price `mark` (the order form's
+/// limit price) pointed out.
+pub fn render_ladder(
+    f: &mut Frame,
+    area: Rect,
+    book: Option<&OrderBook>,
+    label: &str,
+    orders: &[Order],
+    selected: bool,
+    mark: Option<f64>,
+) {
     let title = if selected {
         format!(" ▸ {} ", label)
     } else {
@@ -167,8 +181,20 @@ pub fn render_with_selection(
     }
 
     let level_row = |&(price, size, cum): &(f64, f64, f64), side: Side, color: Color| {
+        let marked = mark.is_some_and(|m| (m - price).abs() < 5e-5);
         let mut spans = vec![
-            Span::styled(format!(" {:.4}", price), Style::default().fg(color)),
+            Span::styled(
+                if marked { "▸" } else { " " },
+                Style::default().fg(theme::CYAN),
+            ),
+            Span::styled(
+                format!("{:.4}", price),
+                Style::default().fg(color).add_modifier(if marked {
+                    Modifier::BOLD | Modifier::REVERSED
+                } else {
+                    Modifier::empty()
+                }),
+            ),
             Span::styled(
                 format!("{:>SIZE_W$}", fmt_size(size)),
                 Style::default().fg(theme::TEXT),

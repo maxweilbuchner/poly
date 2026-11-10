@@ -79,24 +79,14 @@ pub(super) fn handle_detail_key(
                     .detail_outcome_index
                     .min(market.outcomes.len().saturating_sub(1));
                 if let Some(outcome) = market.outcomes.get(idx) {
-                    let token_id = outcome.token_id.clone();
-                    app.order_form = OrderForm {
+                    let form = OrderForm {
                         side: Some(Side::Buy),
-                        token_id: token_id.clone(),
+                        token_id: outcome.token_id.clone(),
                         outcome_name: outcome.name.clone(),
-                        order_type: OrderType::Gtc,
-                        market_order: true,
                         neg_risk: market.neg_risk,
                         ..Default::default()
                     };
-                    app.screen_stack.push(Screen::OrderEntry);
-                    tasks::spawn_fetch_market_price(
-                        Arc::clone(&client),
-                        tx.clone(),
-                        token_id.clone(),
-                        Side::Buy,
-                    );
-                    tasks::spawn_fetch_fee_rate(Arc::clone(&client), tx.clone(), token_id);
+                    open_order_form(app, &client, tx, form);
                 }
             }
         }
@@ -106,24 +96,14 @@ pub(super) fn handle_detail_key(
                     .detail_outcome_index
                     .min(market.outcomes.len().saturating_sub(1));
                 if let Some(outcome) = market.outcomes.get(idx) {
-                    let token_id = outcome.token_id.clone();
-                    app.order_form = OrderForm {
+                    let form = OrderForm {
                         side: Some(Side::Sell),
-                        token_id: token_id.clone(),
+                        token_id: outcome.token_id.clone(),
                         outcome_name: outcome.name.clone(),
-                        order_type: OrderType::Gtc,
-                        market_order: true,
                         neg_risk: market.neg_risk,
                         ..Default::default()
                     };
-                    app.screen_stack.push(Screen::OrderEntry);
-                    tasks::spawn_fetch_market_price(
-                        Arc::clone(&client),
-                        tx.clone(),
-                        token_id.clone(),
-                        Side::Sell,
-                    );
-                    tasks::spawn_fetch_fee_rate(Arc::clone(&client), tx.clone(), token_id);
+                    open_order_form(app, &client, tx, form);
                 }
             }
         }

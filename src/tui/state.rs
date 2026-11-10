@@ -42,6 +42,7 @@ pub enum Screen {
     MarketDetail,
     MarketRules, // scrollable full description over market detail
     OrderEntry,
+    OrderConfirm, // confirm an order that executes at once (market, or a limit that crosses)
     CloseConfirm, // fast-path: confirm closing a full position without the order form
     CancelAllConfirm, // confirm cancelling all open orders
     RedeemConfirm, // confirm on-chain redemption of a single resolved position
@@ -386,9 +387,32 @@ pub struct OrderForm {
     /// When set, the size field is capped at this value (shares held).
     /// Used for sell/close-from-position so we can warn before submit.
     pub max_size: Option<f64>,
+    /// The market's price tick (0.01, 0.001 or 0.0025) fetched from the CLOB.
+    pub tick_size: Option<f64>,
+    /// True until the limit price is pre-filled from the book or edited.
+    pub prefill_pending: bool,
 }
 
 impl OrderForm {
+    /// Pre-fill an untouched, empty limit price with the touch on the order's
+    /// own side — best bid for a buy, best ask for a sell — so it joins the
+    /// queue instead of crossing. With that side empty, focus the price field.
+    pub fn prefill_price(&mut self, book: &OrderBook) {
+        if !self.prefill_pending || !self.price_input.is_empty() {
+            return;
+        }
+        self.prefill_pending = false;
+        let touch = match self.side {
+            Some(Side::Buy) => book.bids.first(),
+            Some(Side::Sell) => book.asks.first(),
+            None => None,
+        };
+        match touch {
+            Some(l) => self.price_input = crate::types::fmt_order_price(l.price),
+            None => self.focused_field = 1,
+        }
+    }
+
     pub fn cost(&self) -> Option<f64> {
         let size: f64 = self.size_input.parse().ok()?;
         let price = if self.market_order {
@@ -1697,6 +1721,10 @@ pub enum AppEvent {
     Redeemed(String),
     MarketPriceFetched(f64),
     FeeRateFetched(u64),
+    /// A token's price tick: (token_id, tick).
+    TickSizeFetched(String, f64),
+    /// The book fetched for an order form opened without one on screen.
+    OrderFormBookLoaded(OrderBook),
     Error(crate::error::AppError),
     /// Price history loaded: (condition_id, interval_label, prices_per_outcome)
     /// Each outcome entry is (outcome_name, Vec<(timestamp, price)>)

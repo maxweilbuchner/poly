@@ -91,9 +91,13 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `v` select mode — releases the mouse to the terminal so text can be selected and copied natively. The screen stops updating while it is on so a selection isn't wiped by live prices, and scrolling doesn't change the outcome; press `v` again or navigate away to restore
 
 **Order Entry**
-- `Tab` next field, `Space` cycle order type (GTC → FOK → IOC → Market)
+- Opens as a limit order (GTC) priced at the touch on your own side — the best bid for a buy, the best ask for a sell — so it joins the queue instead of crossing
+- `Tab` next field, `Space` cycle order type from any field (Limit GTC → Market → FOK → IOC)
+- With the price focused: `↑`/`↓` or `+`/`-` move it one tick of the market, `]`/`[` jump to the next book level up / down. The ladder marks the level at your price, and the form says where the order would sit (joins bid, improves bid by 1 tick, crosses)
+- The form shows your cash (or held shares when selling), cost and fee, and for a buy the payout if the outcome wins, profit, return and break-even chance; for a sell, proceeds and P&L against your average price. A cost above your cash turns red
 - `m` fill max size (cash balance for buy, held shares for sell)
-- `d` toggle dry-run, `Enter` submit, `Esc` cancel
+- `d` toggle dry-run, `r` refresh the book, `Enter` submit, `Esc` cancel
+- Market orders, and limit orders priced at or through the other side of the book, fill at once: `Enter` first shows a confirmation with the estimated average and worst fill price and total cost. `y`/`Enter` sends, `Esc` goes back to the form
 
 **Positions**
 - `b`/`s` buy more / sell, `x` close at market

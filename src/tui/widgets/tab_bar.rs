@@ -41,7 +41,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
     // Breadcrumb: only annotate the order-entry overlay; the question itself
     // is already rendered in the detail header, so duplicating it here is noise.
-    if matches!(app.current_screen(), Some(Screen::OrderEntry)) {
+    if matches!(
+        app.current_screen(),
+        Some(Screen::OrderEntry) | Some(Screen::OrderConfirm)
+    ) {
         spans.push(Span::styled(
             "  ›  ",
             Style::default().fg(theme::VERY_DIM).bg(theme::BG),

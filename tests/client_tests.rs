@@ -244,6 +244,25 @@ async fn test_get_order_book_parses_bids_asks() {
 }
 
 #[tokio::test]
+async fn test_get_tick_size_reads_number_or_string_and_rejects_junk() {
+    for (body, want) in [
+        (r#"{"minimum_tick_size":0.001}"#, Some(0.001)),
+        (r#"{"minimum_tick_size":"0.0025"}"#, Some(0.0025)),
+        (r#"{"minimum_tick_size":0}"#, None),
+        (r#"{"error":"market not found"}"#, None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/tick-size"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let c = client(&server.uri(), &server.uri(), &server.uri());
+        assert_eq!(c.get_tick_size("111111").await, want, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn test_get_order_book_empty() {
     let server = MockServer::start().await;
 
