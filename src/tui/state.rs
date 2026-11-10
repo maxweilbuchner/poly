@@ -30,6 +30,10 @@ pub enum Tab {
     Viewer,
 }
 
+/// Ranges of the detail price chart, in the order `t` cycles them. Each is
+/// an `interval` of Data API v2 `/v2/prices-history`.
+pub const CHART_RANGES: [&str; 6] = ["1h", "6h", "1d", "1w", "1m", "all"];
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
     MarketList,
@@ -509,10 +513,12 @@ pub struct App {
     pub watchlist: HashSet<String>,
     pub watchlist_only: bool,
 
-    // Price history sparkline — keyed by condition_id + interval
+    // Price history for the detail chart — keyed by condition_id + range
     // Value: Vec<(outcome_name, prices)>
     pub price_history: HashMap<String, Vec<OutcomeSeries>>,
-    /// Current interval for sparkline display: "1d" | "1w"
+    /// Keys of `price_history` whose last load failed.
+    pub price_history_failed: HashSet<String>,
+    /// Current range of the detail price chart: one of `CHART_RANGES`.
     pub sparkline_interval: &'static str,
 
     // WebSocket order book feed — cancel signal for the active WS task
@@ -704,6 +710,7 @@ impl App {
             watchlist_only: false,
 
             price_history: HashMap::new(),
+            price_history_failed: HashSet::new(),
             sparkline_interval: "1d",
 
             ws_cancel: None,
@@ -1480,6 +1487,8 @@ pub enum AppEvent {
     /// Price history loaded: (condition_id, interval_label, prices_per_outcome)
     /// Each outcome entry is (outcome_name, Vec<(timestamp, price)>)
     PriceHistoryLoaded(String, String, Vec<OutcomeSeries>),
+    /// Price history could not be loaded: condition_id, range.
+    PriceHistoryFailed(String, String),
 
     /// Hourly market snapshot events.
     SnapshotProgress(usize),

@@ -8,7 +8,9 @@ use crate::client::PolyClient;
 use crate::types::{OrderType, PlaceOrderParams, Side};
 
 use super::screens;
-use super::state::{App, AppEvent, FilterKind, FilterPrompt, OrderForm, RemoteSearch, Screen, Tab};
+use super::state::{
+    App, AppEvent, FilterKind, FilterPrompt, OrderForm, RemoteSearch, Screen, Tab, CHART_RANGES,
+};
 use super::tasks;
 use super::theme;
 

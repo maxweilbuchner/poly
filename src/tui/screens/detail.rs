@@ -1,24 +1,27 @@
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
+    symbols,
     text::{Line, Span},
-    widgets::{Block, Paragraph, Sparkline},
+    widgets::{Axis, Block, Chart, Dataset, GraphType, Paragraph},
     Frame,
 };
 
+use super::balance::{make_gridline_values, make_time_labels};
 use crate::tui::widgets::order_book;
-use crate::tui::{theme, App};
+use crate::tui::{theme, App, CHART_RANGES};
+use crate::types::PricePoint;
 use ratatui::style::Color;
 
+/// Rows the order-book ladders keep before the chart is allowed its panel:
+/// borders, the column header, the spread row and four levels a side.
+const MIN_BOOKS_HEIGHT: u16 = 12;
+/// Rows a chart panel needs to be worth drawing: borders, the time axis and
+/// its labels, and four rows of plot.
+const MIN_CHART_HEIGHT: u16 = 8;
+
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
-    // Split into header + sparklines + order books
-    let condition_id = app
-        .selected_market
-        .as_ref()
-        .map(|m| m.condition_id.as_str())
-        .unwrap_or("");
-    let history_key = format!("{}:{}", condition_id, app.sparkline_interval);
-    let has_history = app.price_history.contains_key(&history_key);
+    // Split into header + price chart + order books
 
     // Compute header height: borders + stats row + description rows. Description is capped at 20% of available height
     // unless 'e' was pressed to expand.
@@ -31,27 +34,24 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let select_rows: u16 = if app.mouse_select_mode { 1 } else { 0 };
     let header_height = 2 /* borders */ + 1 /* stats */ + desc_rows + select_rows;
 
-    let chunks = if has_history {
-        Layout::vertical([
-            Constraint::Length(header_height),
-            Constraint::Length(4),
-            Constraint::Min(0),
-        ])
-        .split(area)
+    // The chart gets a panel only when the ladders keep a readable height
+    // below it; shorter terminals collapse it to a one-line summary.
+    let rest = area.height.saturating_sub(header_height);
+    let chart_height = if rest >= MIN_BOOKS_HEIGHT + MIN_CHART_HEIGHT {
+        (rest * 2 / 5).clamp(MIN_CHART_HEIGHT, 16)
     } else {
-        // No sparkline row — use a zero-height slot to keep the same 3-chunk indexing
-        Layout::vertical([
-            Constraint::Length(header_height),
-            Constraint::Length(0),
-            Constraint::Min(0),
-        ])
-        .split(area)
+        1
     };
 
+    let chunks = Layout::vertical([
+        Constraint::Length(header_height),
+        Constraint::Length(chart_height),
+        Constraint::Min(0),
+    ])
+    .split(area);
+
     render_header(f, chunks[0], app, desc_lines);
-    if has_history {
-        render_sparklines(f, chunks[1], app);
-    }
+    render_chart(f, chunks[1], app);
     render_books(f, chunks[2], app);
 }
 
@@ -197,68 +197,226 @@ fn render_header(f: &mut Frame, area: Rect, app: &App, desc_lines: usize) {
     f.render_widget(para, area);
 }
 
-fn render_sparklines(f: &mut Frame, area: Rect, app: &App) {
-    let condition_id = match app.selected_market.as_ref() {
-        Some(m) => m.condition_id.as_str(),
-        None => return,
-    };
-    let history_key = format!("{}:{}", condition_id, app.sparkline_interval);
-    let series = match app.price_history.get(&history_key) {
-        Some(s) => s,
-        None => return,
-    };
+/// What the chart has to show for the selected outcome and range.
+enum ChartData<'a> {
+    Loading,
+    Failed,
+    /// Loaded, but fewer than two points: nothing to draw a line through.
+    Empty,
+    Series(&'a [PricePoint]),
+}
 
-    let n = series.len().clamp(1, 4) as u16;
-    let constraints: Vec<Constraint> = (0..n).map(|_| Constraint::Ratio(1, n as u32)).collect();
-    let cols = Layout::horizontal(constraints).split(area);
-
-    let outcome_colors = [theme::CYAN, theme::GREEN, theme::YELLOW, theme::RED];
-
-    for (i, (name, points)) in series.iter().enumerate() {
-        if i >= cols.len() {
-            break;
+impl ChartData<'_> {
+    fn message(&self) -> (&'static str, Color) {
+        match self {
+            ChartData::Loading => ("Loading price history…", theme::DIM),
+            ChartData::Failed => ("Price history failed to load — r to retry", theme::YELLOW),
+            _ => ("No price history for this range", theme::DIM),
         }
-        let color = outcome_colors[i % outcome_colors.len()];
-
-        // Scale prices 0.0–1.0 → 0–100 as u64 for Sparkline
-        let data: Vec<u64> = points
-            .iter()
-            .map(|&(_, p)| (p * 100.0).round() as u64)
-            .collect();
-
-        // Show only as many points as fit in the column width
-        let width = cols[i].width.saturating_sub(2) as usize;
-        let data_slice: &[u64] = if data.len() > width && width > 0 {
-            &data[data.len() - width..]
-        } else {
-            &data
-        };
-
-        let label = if points.is_empty() {
-            format!(" {} (no data)", name)
-        } else {
-            let last_price = points.last().map(|&(_, p)| p).unwrap_or(0.0);
-            format!(
-                " {} {:.0}%  {}",
-                name,
-                last_price * 100.0,
-                app.sparkline_interval
-            )
-        };
-
-        let block = Block::bordered()
-            .title(Span::styled(label, Style::default().fg(color)))
-            .border_style(Style::default().fg(theme::BORDER))
-            .style(Style::default().bg(theme::PANEL_BG));
-
-        let spark = Sparkline::default()
-            .block(block)
-            .data(data_slice)
-            .max(100)
-            .style(Style::default().fg(color));
-
-        f.render_widget(spark, cols[i]);
     }
+}
+
+/// The selected outcome's name and its price history for the current range.
+fn chart_data(app: &App) -> (String, ChartData<'_>) {
+    let Some(market) = app.selected_market.as_ref() else {
+        return ("Price".to_string(), ChartData::Loading);
+    };
+    let idx = app
+        .detail_outcome_index
+        .min(market.outcomes.len().saturating_sub(1));
+    let selected = market.outcomes.get(idx).map(|o| o.name.as_str());
+    let key = format!("{}:{}", market.condition_id, app.sparkline_interval);
+    let Some(series) = app.price_history.get(&key) else {
+        let state = if app.price_history_failed.contains(&key) {
+            ChartData::Failed
+        } else {
+            ChartData::Loading
+        };
+        return (selected.unwrap_or("Price").to_string(), state);
+    };
+    // Only two-outcome markets carry a series per outcome; any other market
+    // has the first outcome's alone, and the title names what is drawn.
+    match series
+        .iter()
+        .find(|(name, _)| Some(name.as_str()) == selected)
+        .or(series.first())
+    {
+        Some((name, points)) if points.len() >= 2 => (name.clone(), ChartData::Series(points)),
+        Some((name, _)) => (name.clone(), ChartData::Empty),
+        None => (selected.unwrap_or("Price").to_string(), ChartData::Empty),
+    }
+}
+
+/// Title spans shared by the chart panel and its one-line form: outcome,
+/// last price, change over the range, and the range's high and low.
+fn chart_summary(name: &str, points: &[PricePoint]) -> Vec<Span<'static>> {
+    let first = points.first().map(|p| p.1).unwrap_or(0.0);
+    let last = points.last().map(|p| p.1).unwrap_or(0.0);
+    let high = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    let low = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let change = last - first;
+    let pct = if first > 0.0 {
+        format!(" ({:+.1}%)", change / first * 100.0)
+    } else {
+        String::new()
+    };
+    let dim = Style::default().fg(theme::DIM);
+    let text = Style::default().fg(theme::TEXT);
+    vec![
+        Span::styled(
+            format!("{} ", truncate(name, 14)),
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("{:.4} ", last), text.add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("{:+.4}{} ", change, pct),
+            Style::default().fg(change_color(change)),
+        ),
+        Span::styled("H ", dim),
+        Span::styled(format!("{:.4} ", high), text),
+        Span::styled("L ", dim),
+        Span::styled(format!("{:.4} ", low), text),
+    ]
+}
+
+fn change_color(change: f64) -> Color {
+    if change < 0.0 {
+        theme::RED
+    } else {
+        theme::GREEN
+    }
+}
+
+/// The six ranges with the current one highlighted.
+fn range_spans(current: &str) -> Vec<Span<'static>> {
+    CHART_RANGES
+        .iter()
+        .map(|r| {
+            let style = if *r == current {
+                Style::default()
+                    .fg(theme::CYAN)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::VERY_DIM)
+            };
+            Span::styled(format!("{} ", r), style)
+        })
+        .collect()
+}
+
+/// Price chart for the selected outcome: a panel with price and time axes
+/// when `area` has the rows for one, a one-line summary otherwise.
+fn render_chart(f: &mut Frame, area: Rect, app: &App) {
+    let (name, data) = chart_data(app);
+    let points = match &data {
+        ChartData::Series(points) => Some(*points),
+        _ => None,
+    };
+    let (message, message_color) = data.message();
+    let mut ranges = vec![Span::raw(" ")];
+    ranges.extend(range_spans(app.sparkline_interval));
+
+    if area.height < MIN_CHART_HEIGHT {
+        let mut spans = vec![Span::raw("  ")];
+        match points {
+            Some(points) => spans.extend(chart_summary(&name, points)),
+            None => spans.push(Span::styled(
+                format!("{}  {} ", truncate(&name, 14), message),
+                Style::default().fg(message_color),
+            )),
+        }
+        spans.extend(ranges);
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+        return;
+    }
+
+    let mut title = vec![Span::raw(" ")];
+    match points {
+        Some(points) => title.extend(chart_summary(&name, points)),
+        None => title.push(Span::styled(
+            format!("{} ", truncate(&name, 14)),
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        )),
+    }
+    let block = Block::bordered()
+        .title(Line::from(title))
+        .title(Line::from(ranges).right_aligned())
+        .border_style(Style::default().fg(theme::BORDER))
+        .style(Style::default().bg(theme::PANEL_BG));
+
+    let Some(points) = points else {
+        let para = Paragraph::new(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(message, Style::default().fg(message_color)),
+        ]))
+        .block(block);
+        f.render_widget(para, area);
+        return;
+    };
+
+    let line: Vec<(f64, f64)> = points.iter().map(|&(t, p)| (t as f64, p)).collect();
+    let x_min = line.first().map(|d| d.0).unwrap_or(0.0);
+    let x_max = line.last().map(|d| d.0).unwrap_or(1.0);
+    let mut y_lo = line.iter().map(|d| d.1).fold(f64::INFINITY, f64::min);
+    let mut y_hi = line.iter().map(|d| d.1).fold(f64::NEG_INFINITY, f64::max);
+    if y_hi - y_lo < 0.002 {
+        // A flat range still needs a band to draw the line in.
+        y_lo = (y_lo - 0.005).max(0.0);
+        y_hi = (y_hi + 0.005).min(1.0);
+    }
+
+    // The price axis is labelled with the range's low, middle and high; the
+    // time axis with its start, middle and end.
+    let gridline_values = make_gridline_values(y_lo, y_hi, 3);
+    let y_labels: Vec<Span<'static>> = gridline_values
+        .iter()
+        .map(|&v| Span::styled(format!("{:.3}", v), Style::default().fg(theme::VERY_DIM)))
+        .collect();
+    let gridline_data: Vec<Vec<(f64, f64)>> = gridline_values
+        .iter()
+        .map(|&y| vec![(x_min, y), (x_max, y)])
+        .collect();
+
+    let mut datasets: Vec<Dataset> = gridline_data
+        .iter()
+        .map(|d| {
+            Dataset::default()
+                .data(d)
+                .graph_type(GraphType::Line)
+                .marker(symbols::Marker::Dot)
+                .style(Style::default().fg(theme::VERY_DIM))
+        })
+        .collect();
+    let change = line.last().map(|d| d.1).unwrap_or(0.0) - line.first().map(|d| d.1).unwrap_or(0.0);
+    datasets.push(
+        Dataset::default()
+            .data(&line)
+            .graph_type(GraphType::Line)
+            .marker(symbols::Marker::Braille)
+            .style(Style::default().fg(change_color(change))),
+    );
+
+    let chart = Chart::new(datasets)
+        .block(block)
+        .style(Style::default().bg(theme::PANEL_BG))
+        .x_axis(
+            Axis::default()
+                .bounds([x_min, x_max])
+                .labels(make_time_labels(x_min, x_max))
+                .style(Style::default().fg(theme::VERY_DIM)),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds([y_lo, y_hi])
+                .labels(y_labels)
+                .style(Style::default().fg(theme::VERY_DIM)),
+        );
+
+    f.render_widget(chart, area);
 }
 
 fn render_books(f: &mut Frame, area: Rect, app: &mut App) {
@@ -578,6 +736,156 @@ mod tests {
         assert_eq!(best_ask.matches("100.00").count(), 4, "{text}");
         // No room for the cumulative column or a bar: both are dropped.
         assert!(!text.contains("Cum") && !text.contains('█'), "{text}");
+    }
+
+    /// The detail screen as the app draws it, between the tab bar and the
+    /// status bar of a `w`x`h` terminal.
+    fn terminal_text(app: &mut App, w: u16, h: u16) -> String {
+        app.screen_stack.push(crate::tui::Screen::MarketDetail);
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| crate::tui::ui::render(f, app)).unwrap();
+        app.screen_stack.pop();
+        let buf = t.backend().buffer();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn is_braille(c: char) -> bool {
+        ('\u{2801}'..='\u{28FF}').contains(&c)
+    }
+
+    /// Books plus a 1d history of 30 points climbing from 0.40 to 0.65 for
+    /// Yes (and its complement for No), with a wrapped description.
+    fn app_with_history() -> App {
+        let mut app = app_with_books(30);
+        if let Some(m) = app.selected_market.as_mut() {
+            m.description = Some("Resolves Yes if it happens. ".repeat(40));
+        }
+        let yes: Vec<PricePoint> = (0..30u64)
+            .map(|i| (1_794_240_000 + i * 2_880, 0.40 + 0.25 * i as f64 / 29.0))
+            .collect();
+        let no = yes.iter().map(|&(t, p)| (t, 1.0 - p)).collect();
+        app.price_history.insert(
+            "0xabc:1d".to_string(),
+            vec![("Yes".to_string(), yes), ("No".to_string(), no)],
+        );
+        app
+    }
+
+    const YES_SUMMARY: &str = "Yes 0.6500 +0.2500 (+62.5%) H 0.6500 L 0.4000";
+
+    #[test]
+    fn chart_spans_the_panel_with_price_and_time_axes() {
+        use chrono::{Local, TimeZone};
+        let mut app = app_with_history();
+        let at = |ts: i64| {
+            let t = Local.timestamp_opt(ts, 0).single().unwrap();
+            t.format("%H:%M").to_string()
+        };
+        for (w, h) in [(140u16, 42u16), (100, 30)] {
+            let text = terminal_text(&mut app, w, h);
+            let rows: Vec<Vec<char>> = text.lines().map(|r| r.chars().collect()).collect();
+            let top = text.lines().position(|r| r.contains(YES_SUMMARY));
+            let top = top.unwrap_or_else(|| panic!("title missing at {w}x{h}:\n{text}"));
+            let title: String = rows[top].iter().collect();
+            assert!(title.contains("1h 6h 1d 1w 1m all"), "{w}x{h}:\n{text}");
+
+            // The line reaches from the price axis to the right border even
+            // though there are far fewer points than columns.
+            let cols: Vec<usize> = rows
+                .iter()
+                .flat_map(|r| r.iter().enumerate())
+                .filter(|(_, c)| is_braille(**c))
+                .map(|(x, _)| x)
+                .collect();
+            let (left, right) = (*cols.iter().min().unwrap(), *cols.iter().max().unwrap());
+            let axis_col = rows[top + 1].iter().rposition(|c| *c == '│').unwrap();
+            let border = rows[top].iter().position(|c| *c == '┐').unwrap();
+            assert!(
+                left <= 12,
+                "line starts at column {left} at {w}x{h}:\n{text}"
+            );
+            assert_eq!(right, border - 1, "{w}x{h}:\n{text}");
+            assert_eq!(axis_col, border, "plot clipped at {w}x{h}:\n{text}");
+
+            // Price axis: low, middle and high of the range. Time axis: the
+            // first and last timestamps, at the two ends of one row.
+            for label in ["0.400", "0.525", "0.650"] {
+                let labelled = text.contains(&format!("│{label}│"));
+                assert!(labelled, "{label} missing at {w}x{h}:\n{text}");
+            }
+            let (start, end) = (at(1_794_240_000), at(1_794_240_000 + 29 * 2_880));
+            let axis = text
+                .lines()
+                .find(|r| r.trim_end().trim_end_matches('│').ends_with(&end));
+            let axis = axis.unwrap_or_else(|| panic!("{end} missing at {w}x{h}:\n{text}"));
+            assert!(axis.contains(&start), "{start} missing at {w}x{h}:\n{text}");
+
+            // The ladders below keep their readable minimum.
+            let levels = text.lines().filter(|r| r.contains("spread")).count();
+            assert_eq!(levels, 1, "{w}x{h}:\n{text}");
+            assert!(text.lines().filter(|r| r.contains(is_bar)).count() >= 8);
+        }
+    }
+
+    #[test]
+    fn chart_collapses_to_one_line_on_a_short_terminal() {
+        let mut app = app_with_history();
+        let text = terminal_text(&mut app, 80, 24);
+        let row = text.lines().find(|r| r.contains(YES_SUMMARY));
+        let row = row.unwrap_or_else(|| panic!("summary missing:\n{text}"));
+        assert!(row.contains("1h 6h 1d 1w 1m all"), "{text}");
+        assert!(!text.contains(is_braille), "{text}");
+        // The rows go to the ladder instead.
+        let levels = text.lines().filter(|r| r.contains(is_bar)).count();
+        assert!(levels >= 8, "{levels} levels:\n{text}");
+        // The key hints end whole at 80 columns.
+        let hints = text.lines().find(|r| r.contains("t range")).unwrap();
+        assert!(hints.contains("? help"), "{text}");
+    }
+
+    #[test]
+    fn chart_follows_the_selected_outcome() {
+        let mut app = app_with_history();
+        app.detail_outcome_index = 1;
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = terminal_text(&mut app, w, h);
+            assert!(
+                text.contains("No 0.3500 -0.2500 (-41.7%) H 0.6000 L 0.3500"),
+                "{w}x{h}:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn chart_states_loading_failed_and_empty_at_every_size() {
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let mut app = app_with_history();
+            app.sparkline_interval = "1w";
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("Loading price history…"), "{w}x{h}:\n{text}");
+
+            app.price_history_failed.insert("0xabc:1w".to_string());
+            let text = terminal_text(&mut app, w, h);
+            assert!(
+                text.contains("Price history failed to load — r to retry"),
+                "{w}x{h}:\n{text}"
+            );
+
+            app.price_history
+                .insert("0xabc:1w".to_string(), vec![("Yes".to_string(), vec![])]);
+            let text = terminal_text(&mut app, w, h);
+            assert!(
+                text.contains("No price history for this range"),
+                "{w}x{h}:\n{text}"
+            );
+        }
     }
 
     #[test]

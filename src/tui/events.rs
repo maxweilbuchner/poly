@@ -202,7 +202,7 @@ pub(super) fn handle_event(
         }
 
         AppEvent::MarketDetailLoaded(market, books) => {
-            // Start WS + sparklines if not already running (e.g. opened from positions tab).
+            // Start WS + price history if not already running (e.g. opened from positions tab).
             if app.ws_cancel.is_none() {
                 let token_pairs: Vec<(String, String)> = market
                     .outcomes
@@ -376,7 +376,13 @@ pub(super) fn handle_event(
 
         AppEvent::PriceHistoryLoaded(condition_id, interval, data) => {
             let key = format!("{}:{}", condition_id, interval);
+            app.price_history_failed.remove(&key);
             app.price_history.insert(key, data);
+        }
+
+        AppEvent::PriceHistoryFailed(condition_id, interval) => {
+            app.price_history_failed
+                .insert(format!("{}:{}", condition_id, interval));
         }
 
         AppEvent::SnapshotProgress(n) => {

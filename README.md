@@ -82,7 +82,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `r` refresh
 
 **Market Detail**
-- `←→` / `Tab` cycle outcomes, `t` sparkline interval (1d/1w)
+- `←→` / `Tab` cycle outcomes, `t` chart range (1h/6h/1d/1w/1m/all)
 - `b` buy, `s` sell, `c` copy condition ID
 - `e` expand description, `v` select mode — releases the mouse to the terminal so text can be selected and copied natively. The screen stops updating while it is on so a selection isn't wiped by live prices, and scrolling doesn't change the outcome; press `v` again or navigate away to restore
 

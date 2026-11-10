@@ -237,12 +237,12 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
     match app.active_tab {
         Tab::Markets => match app.current_screen() {
             Some(Screen::MarketDetail) => {
+                // Kept to what fits at 80 columns; copy and refresh are
+                // on the help screen.
                 push_hint(&mut s, "←→", "outcome");
-                push_hint(&mut s, "t", "interval");
+                push_hint(&mut s, "t", "range");
                 push_hint(&mut s, "b", "buy");
                 push_hint(&mut s, "s", "sell");
-                push_hint(&mut s, "c", "copy");
-                push_hint(&mut s, "r", "refresh");
                 push_hint(&mut s, "Esc", "back");
                 push_hint(&mut s, "?", "help");
             }

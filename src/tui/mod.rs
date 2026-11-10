@@ -367,6 +367,7 @@ pub fn test_app() -> App {
         watchlist: HashSet::new(),
         watchlist_only: false,
         price_history: std::collections::HashMap::new(),
+        price_history_failed: std::collections::HashSet::new(),
         sparkline_interval: "1d",
         ws_cancel: None,
         order_book_updated_at: None,
@@ -1297,6 +1298,32 @@ mod tests {
         let app = test_app();
         // First load: prev_live_order_ids is empty, so no fills should be detected
         assert!(app.prev_live_order_ids.is_empty());
+    }
+
+    // ── Market detail ────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn detail_t_steps_through_the_six_chart_ranges() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = test_app();
+        app.selected_market = Some(test_market("0xabc", "Will it happen?", 1000.0));
+        app.screen_stack.push(Screen::MarketDetail);
+        app.price_history_failed.insert("0xabc:1w".to_string());
+
+        let mut seen = vec![app.sparkline_interval];
+        for _ in 0..6 {
+            keys::handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+                Arc::clone(&client),
+                &tx,
+            );
+            seen.push(app.sparkline_interval);
+        }
+        assert_eq!(seen, ["1d", "1w", "1m", "all", "1h", "6h", "1d"]);
+        // Stepping onto a range that failed before retries it.
+        assert!(app.price_history_failed.is_empty());
     }
 
     // ── Viewer tab ───────────────────────────────────────────────────────────

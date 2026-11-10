@@ -109,21 +109,23 @@ pub(super) fn handle_detail_key(
                 // Invalidate cached price history so it re-fetches
                 let key = format!("{}:{}", market.condition_id, interval);
                 app.price_history.remove(&key);
+                app.price_history_failed.remove(&key);
                 tasks::spawn_load_price_history(Arc::clone(&client), tx.clone(), &market, interval);
                 tasks::spawn_load_detail(client, tx.clone(), market);
             }
         }
         KeyCode::Char('t') => {
-            // Toggle sparkline interval between 1d and 1w
+            // Step the chart to the next range
             if let Some(market) = app.selected_market.clone() {
-                app.sparkline_interval = if app.sparkline_interval == "1d" {
-                    "1w"
-                } else {
-                    "1d"
-                };
+                let cur = CHART_RANGES
+                    .iter()
+                    .position(|r| *r == app.sparkline_interval)
+                    .unwrap_or(0);
+                app.sparkline_interval = CHART_RANGES[(cur + 1) % CHART_RANGES.len()];
                 let interval = app.sparkline_interval;
                 let key = format!("{}:{}", market.condition_id, interval);
                 if !app.price_history.contains_key(&key) {
+                    app.price_history_failed.remove(&key);
                     tasks::spawn_load_price_history(
                         Arc::clone(&client),
                         tx.clone(),

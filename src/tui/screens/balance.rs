@@ -391,7 +391,7 @@ fn render_net_worth_chart(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(chart, area);
 }
 
-fn make_time_labels(x_min: f64, x_max: f64) -> Vec<Span<'static>> {
+pub(super) fn make_time_labels(x_min: f64, x_max: f64) -> Vec<Span<'static>> {
     use chrono::{Local, TimeZone};
     let fmt = if (x_max - x_min) > 86400.0 {
         "%b %d"
@@ -412,7 +412,7 @@ fn make_time_labels(x_min: f64, x_max: f64) -> Vec<Span<'static>> {
         .collect()
 }
 
-fn make_gridline_values(y_lo: f64, y_hi: f64, n: usize) -> Vec<f64> {
+pub(super) fn make_gridline_values(y_lo: f64, y_hi: f64, n: usize) -> Vec<f64> {
     if n < 2 {
         return vec![y_lo, y_hi];
     }

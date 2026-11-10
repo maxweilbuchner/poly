@@ -358,7 +358,7 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
     left.push(Line::from(Span::styled("  Market Detail", h)));
     for (key, desc) in [
         ("← →  /  Tab", "Cycle outcomes"),
-        ("t", "Sparkline: 1d ↔ 1w"),
+        ("t", "Chart range: 1h/6h/1d/1w/1m/all"),
         ("b / s", "Buy / sell"),
         ("c", "Copy condition ID"),
         ("e", "Expand description"),

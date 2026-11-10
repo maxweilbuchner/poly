@@ -296,14 +296,18 @@ pub fn spawn_load_price_history(
         .map(|o| o.token_id.clone())
         .filter(|t| !t.is_empty())
     else {
+        let _ = tx.send(AppEvent::PriceHistoryFailed(
+            condition_id,
+            interval.to_string(),
+        ));
         return;
     };
-    let fidelity = if interval == "1d" { 60 } else { 480 };
+    let fidelity = chart_fidelity_minutes(interval);
     tokio::spawn(async move {
-        if let Ok(points) = client
+        let result = client
             .get_price_history(&token_id, interval, fidelity)
-            .await
-        {
+            .await;
+        if let Ok(points) = result {
             // One token's history: binary markets derive the No series as
             // 1 − p; anything else gets a single "Price" series.
             let data = if outcome_names.len() == 2 {
@@ -320,15 +324,36 @@ pub fn spawn_load_price_history(
                     .unwrap_or_else(|| "No".to_string());
                 vec![(yes_name, yes), (no_name, no)]
             } else {
-                vec![("Price".to_string(), points)]
+                let name = outcome_names.into_iter().next();
+                vec![(name.unwrap_or_else(|| "Price".to_string()), points)]
             };
             let _ = tx.send(AppEvent::PriceHistoryLoaded(
                 condition_id,
                 interval.to_string(),
                 data,
             ));
-        } // Err: silently ignore — sparkline is best-effort
+        } else {
+            // The chart says so; `r` retries.
+            let _ = tx.send(AppEvent::PriceHistoryFailed(
+                condition_id,
+                interval.to_string(),
+            ));
+        }
     });
+}
+
+/// Minutes per point for a chart range (`CHART_RANGES`): 60 to 250 points
+/// over a full range, enough to fill a braille chart at any terminal width.
+/// The API takes buckets of one minute to one day.
+fn chart_fidelity_minutes(range: &str) -> u32 {
+    match range {
+        "1h" => 1,
+        "6h" => 5,
+        "1d" => 10,
+        "1w" => 60,
+        "1m" => 180,
+        _ => 1440,
+    }
 }
 
 pub fn spawn_load_positions(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
