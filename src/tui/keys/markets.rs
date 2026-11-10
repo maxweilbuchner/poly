@@ -287,12 +287,13 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     /// Sorted by volume the flat list is s1, e1, s2, e2. e1 and e2 belong to
-    /// event E, so grouped it is s1, E, s2 and with E open s1, E, e1, e2, s2:
-    /// rows 1 to 4 no longer line up with the flat list. No token ids and no
-    /// event slug, so nothing here goes to the network.
+    /// event E, whose combined volume (1,300) sits between s1 and s2, so
+    /// grouped it is s1, E, s2 and with E open s1, E, e1, e2, s2: rows 1 to 4
+    /// no longer line up with the flat list. No token ids and no event slug,
+    /// so nothing here goes to the network.
     fn grouped_app() -> App {
         let mut app = test_app();
-        app.markets = [("s1", 900.0), ("e1", 800.0), ("s2", 600.0), ("e2", 500.0)]
+        app.markets = [("s1", 1500.0), ("e1", 800.0), ("s2", 600.0), ("e2", 500.0)]
             .into_iter()
             .map(|(id, volume)| {
                 let mut m = test_market(id, id, volume);
@@ -457,11 +458,32 @@ mod tests {
         app.rebuild_filter();
         assert_eq!(rows(&app), ["e1"]);
 
-        // The event sits where its best member sorts: e2 now has the top volume.
+        // Sorted by volume, the event sits by its combined volume: neither
+        // member outsells s1, but together (800 + 750) they do.
         app.search_query.clear();
-        app.markets[3].volume = 1_000.0;
+        app.markets[3].volume = 750.0;
         app.rebuild_filter();
         assert_eq!(rows(&app), ["E x2", "s1", "s2"]);
+
+        // Other sorts keep it where its best member sorts: e1 ends first.
+        app.sort_mode = crate::tui::SortMode::EndDate;
+        app.markets[0].end_date = Some("2099-03-01".into());
+        app.markets[1].end_date = Some("2099-01-01".into());
+        app.markets[2].end_date = Some("2099-02-01".into());
+        app.markets[3].end_date = Some("2099-04-01".into());
+        app.rebuild_filter();
+        assert_eq!(rows(&app), ["E x2", "s2", "s1"]);
+    }
+
+    #[test]
+    fn search_matches_the_event_title() {
+        let mut app = grouped_app();
+        app.search_query = "event".into();
+        app.rebuild_filter();
+        assert_eq!(rows(&app), ["E x2"]);
+        app.group_events = false;
+        app.rebuild_filter();
+        assert_eq!(rows(&app), ["e1", "e2"]);
     }
 
     #[test]
@@ -483,7 +505,7 @@ mod tests {
         fetched.remove(1); // s2 is not part of the event
         let mut e3 = fetched[0].clone();
         e3.condition_id = "e3".into();
-        e3.volume = 700.0;
+        e3.volume = 100.0;
         e3.outcomes[0].price = 0.23;
         fetched.push(e3);
         app.apply_event_markets("E".into(), fetched);

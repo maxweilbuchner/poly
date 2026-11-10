@@ -1162,7 +1162,8 @@ impl App {
 
         // An event with two or more listed markets takes one row; the others
         // move under it when expanded, favourite (highest Yes price) first.
-        // The event sits where its best-sorted market would be.
+        // Under a volume sort the event sits by the combined volume its row
+        // shows; otherwise where its best-sorted market would be.
         let mut rows = Vec::with_capacity(self.filtered_indices.len());
         if self.group_events {
             let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -1182,6 +1183,16 @@ impl App {
                     }
                     _ => top.push(std::slice::from_ref(i)),
                 }
+            }
+            let vol_of: Option<fn(&Market) -> f64> = match self.sort_mode {
+                SortMode::Volume => Some(|m| m.volume),
+                SortMode::Volume24h => Some(|m| m.volume_24h),
+                _ => None,
+            };
+            if let Some(vol_of) = vol_of {
+                // Stable: markets of equal volume keep the order sorted above.
+                let sum = |ms: &[usize]| ms.iter().map(|&i| vol_of(&self.markets[i])).sum::<f64>();
+                top.sort_by(|a, b| sum(b).total_cmp(&sum(a)));
             }
             let yes = |i: usize| self.markets[i].outcomes.first().map_or(0.0, |o| o.price);
             for ms in top {
@@ -1700,10 +1711,12 @@ pub(crate) fn market_category_from_parts(question: &str, slug: &str) -> Option<&
     None
 }
 
-/// Whether `m` matches the lowercased search text, in its question or in an
-/// outcome name. "Yes"/"No" are skipped: they would match nearly every market.
+/// Whether `m` matches the lowercased search text, in its question, its
+/// event's title or an outcome name. "Yes"/"No" are skipped: they would match
+/// nearly every market.
 fn matches_search(m: &Market, q_lower: &str) -> bool {
     m.question.to_lowercase().contains(q_lower)
+        || m.event_title.to_lowercase().contains(q_lower)
         || m.outcomes.iter().any(|o| {
             let name = o.name.to_lowercase();
             name != "yes" && name != "no" && name.contains(q_lower)

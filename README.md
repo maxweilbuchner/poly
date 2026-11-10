@@ -85,7 +85,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter (5–95% / 80–98% / 2–20%, on the Yes price), `v` volume filter, `c` category filter
 - `D` / `P` / `V` type a value instead of cycling the presets: ends within `36h` / `2d` / `1w`, probability range `20-60`, minimum volume `50k` / `2m` / `1500`; `Enter` on an empty prompt clears the filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
-- `g` group by event: markets of one event (a price ladder, a city's temperature buckets, the candidates for one nomination) share a row showing the market count, combined volume, soonest end and the leading market; `Enter` or `→` opens the event to its markets, `←` or `Enter` on the event row closes it. An opened neg-risk event also shows the sum of its Yes prices (`Σ 103%`)
+- `g` group by event: markets of one event (a price ladder, a city's temperature buckets, the candidates for one nomination) share a row showing the market count, combined volume, soonest end and the leading market; `Enter` or `→` opens the event to its markets, `←` or `Enter` on the event row closes it. An opened neg-risk event also shows the sum of its Yes prices (`Σ 103%`). Under the volume sorts an event sits by its combined volume, and search matches event titles
 - `A` price alerts — active and triggered ones (`↑↓` select, `d` / `Delete` remove, `Enter` opens the market, `Esc` closes); rows with an alert waiting are marked `◆`
 - `r` refresh
 

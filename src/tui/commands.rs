@@ -1204,7 +1204,7 @@ mod tests {
     fn app_in(ctx: Ctx) -> App {
         let mut app = test_app();
         app.db_path = std::env::temp_dir().join("poly-unit-tests/commands.db");
-        app.markets = [("s1", 900.0), ("e1", 800.0), ("s2", 600.0), ("e2", 500.0)]
+        app.markets = [("s1", 1500.0), ("e1", 800.0), ("s2", 600.0), ("e2", 500.0)]
             .into_iter()
             .map(|(id, volume)| {
                 let mut m = test_market(id, id, volume);

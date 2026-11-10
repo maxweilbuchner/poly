@@ -934,7 +934,9 @@ mod tests {
         }
     }
 
-    /// A solo market above a three-market neg-risk event, sorted by volume.
+    /// A solo market and a three-market neg-risk event, sorted by volume: each
+    /// member trails the solo market, but the event row (combined volume)
+    /// leads it.
     fn app_with_event() -> App {
         let mut app = app_with_quoted_market();
         for (id, label, yes, volume) in [
@@ -984,8 +986,11 @@ mod tests {
                     "{w}x{h} event row lacks {shown:?}:\n{text}"
                 );
             }
-            // The solo market keeps its own row; the members stay folded away.
-            assert!(text.contains("Will it happen?"), "{w}x{h}:\n{text}");
+            // The solo market keeps its own row, below the event's larger
+            // combined volume; the members stay folded away.
+            let solo = text.lines().position(|l| l.contains("Will it happen?"));
+            let event_at = text.lines().position(|l| l.contains("+ Fed Decision"));
+            assert!(solo > event_at, "{w}x{h}:\n{text}");
             assert!(!text.contains("25 bps decrease"), "{w}x{h}:\n{text}");
             // No sum while the event's own market list has not been fetched.
             assert!(!text.contains('Σ'), "{w}x{h}:\n{text}");
