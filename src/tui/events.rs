@@ -343,12 +343,7 @@ pub(super) fn handle_event(
             ));
             // Re-run analytics if the dashboard has been viewed this session.
             if app.analytics_stats.is_some() || app.active_tab == Tab::Analytics {
-                app.analytics_loading = true;
-                tasks::spawn_compute_analytics(
-                    app.db_path.clone(),
-                    tx.clone(),
-                    Arc::clone(&client),
-                );
+                tasks::request_analytics(app, tx, &client);
             }
         }
 
@@ -366,6 +361,15 @@ pub(super) fn handle_event(
             app.analytics_loading = false;
             app.calibration_fetch_done = 0;
             app.calibration_fetch_total = 0;
+        }
+
+        AppEvent::AnalyticsTaskDone => {
+            app.analytics_running = false;
+            app.calibration_fetch_done = 0;
+            app.calibration_fetch_total = 0;
+            if std::mem::take(&mut app.analytics_rerun) {
+                tasks::request_analytics(app, tx, &client);
+            }
         }
 
         AppEvent::CalibrationFetchProgress(done, total) => {

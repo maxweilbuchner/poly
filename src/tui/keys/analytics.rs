@@ -13,16 +13,7 @@ pub(super) fn handle_analytics_key(
         KeyCode::Char('4') => {} // already here
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('r') => {
-            if !app.analytics_loading {
-                app.analytics_loading = true;
-                tasks::spawn_compute_analytics(
-                    app.db_path.clone(),
-                    tx.clone(),
-                    Arc::clone(&client),
-                );
-            }
-        }
+        KeyCode::Char('r') => tasks::request_analytics(app, tx, &client),
         KeyCode::Char('p') => {
             if !app.snapshot_in_progress {
                 app.snapshot_in_progress = true;

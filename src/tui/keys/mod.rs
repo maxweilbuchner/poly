@@ -182,13 +182,8 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Analytics => {
             // Only compute on first visit; cached stats are shown instantly on
             // subsequent switches.  User can press 'r' to force a refresh.
-            if app.analytics_stats.is_none() && !app.analytics_loading {
-                app.analytics_loading = true;
-                tasks::spawn_compute_analytics(
-                    app.db_path.clone(),
-                    tx.clone(),
-                    Arc::clone(&client),
-                );
+            if app.analytics_stats.is_none() && !app.analytics_running {
+                tasks::request_analytics(app, tx, &client);
             }
         }
         Tab::Viewer => {

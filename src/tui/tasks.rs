@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use crate::client::PolyClient;
 use crate::types::{Market, MarketStatus, OrderBook, PlaceOrderParams, PricePoint, Side};
 
-use super::state::{market_category, AnalyticsStats, AppEvent, CALIBRATION_HOURS};
+use super::state::{market_category, AnalyticsStats, App, AppEvent, CALIBRATION_HOURS};
 
 pub fn copy_to_clipboard(text: &str) {
     use std::io::Write;
@@ -479,13 +479,31 @@ pub fn spawn_redeem_all(
 
 // ── Analytics computation ─────────────────────────────────────────────────────
 
-pub fn spawn_compute_analytics(
+/// Refresh the Analytics figures. Only one compute-and-fetch task runs at a
+/// time: a request made while one is running is carried out once it ends
+/// (see `AppEvent::AnalyticsTaskDone`), so two tasks never fetch the same
+/// calibration prices side by side.
+pub fn request_analytics(app: &mut App, tx: &UnboundedSender<AppEvent>, client: &Arc<PolyClient>) {
+    if app.analytics_running {
+        app.analytics_rerun = true;
+        return;
+    }
+    app.analytics_running = true;
+    app.analytics_loading = true;
+    let (db_path, tx, client) = (app.db_path.clone(), tx.clone(), Arc::clone(client));
+    tokio::spawn(async move {
+        compute_analytics(db_path, &tx, client).await;
+        let _ = tx.send(AppEvent::AnalyticsTaskDone);
+    });
+}
+
+async fn compute_analytics(
     db_path: std::path::PathBuf,
-    tx: UnboundedSender<AppEvent>,
+    tx: &UnboundedSender<AppEvent>,
     client: Arc<PolyClient>,
 ) {
     let calibration_hours = CALIBRATION_HOURS;
-    tokio::spawn(async move {
+    {
         // Render whatever's already in the DB immediately so the tab stops
         // showing "Computing analytics…" before the network fetch finishes.
         match compute_analytics_stats(db_path.clone()).await {
@@ -593,7 +611,7 @@ pub fn spawn_compute_analytics(
             // Still need to clear the calibration-fetch spinner.
             let _ = tx.send(AppEvent::CalibrationFetchProgress(0, 0));
         }
-    });
+    }
 }
 
 async fn compute_analytics_stats(db_path: std::path::PathBuf) -> Result<AnalyticsStats, String> {

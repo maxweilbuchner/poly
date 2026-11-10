@@ -195,8 +195,7 @@ async fn run_app(
     tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
     tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
     tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
-    app.analytics_loading = true;
-    tasks::spawn_compute_analytics(app.db_path.clone(), tx.clone(), Arc::clone(&client));
+    tasks::request_analytics(&mut app, &tx, &client);
 
     // Probe credentials in the background so any auth problem is visible before
     // the user navigates to trading screens and attempts to place an order.
@@ -370,6 +369,8 @@ pub fn test_app() -> App {
         resolutions_new_last_run: 0,
         analytics_stats: None,
         analytics_loading: false,
+        analytics_running: false,
+        analytics_rerun: false,
         analytics_error: None,
         calibration_fetch_done: 0,
         calibration_fetch_total: 0,
@@ -1045,5 +1046,32 @@ mod tests {
             &tx,
         );
         assert!(app.analytics_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn analytics_requests_never_overlap() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = test_app();
+        app.db_path = tempfile::tempdir().unwrap().keep().join("test.db");
+
+        tasks::request_analytics(&mut app, &tx, &client);
+        assert!(app.analytics_running && !app.analytics_rerun);
+
+        // A refresh during the run (hourly snapshot, `r`) is queued, not started.
+        tasks::request_analytics(&mut app, &tx, &client);
+        assert!(app.analytics_running && app.analytics_rerun);
+
+        // When the task ends the queued refresh starts, once.
+        events::handle_event(
+            &mut app,
+            AppEvent::AnalyticsTaskDone,
+            Arc::clone(&client),
+            &tx,
+        );
+        assert!(app.analytics_running && !app.analytics_rerun);
+
+        events::handle_event(&mut app, AppEvent::AnalyticsTaskDone, client, &tx);
+        assert!(!app.analytics_running);
     }
 }
