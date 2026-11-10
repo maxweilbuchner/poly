@@ -58,7 +58,6 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         0.0
     };
     let count = app.positions.len();
-    let total_shares: f64 = app.positions.iter().map(|p| p.size).sum();
 
     let pnl_color = |v: f64| if v >= 0.0 { theme::GREEN } else { theme::RED };
     let sign = |v: f64| if v >= 0.0 { "+" } else { "-" };
@@ -82,12 +81,8 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     let mut labels: Vec<(&str, Color)> = Vec::new();
     let mut values: Vec<(String, Color, bool)> = Vec::new();
 
-    labels.push(("Shares", theme::DIM));
-    values.push((
-        format!("{:.2} ({})", total_shares, count),
-        theme::TEXT,
-        true,
-    ));
+    labels.push(("Positions", theme::DIM));
+    values.push((count.to_string(), theme::TEXT, true));
 
     labels.push(("Value", theme::DIM));
     values.push((format!("${:.2}", portfolio_value), theme::TEXT, true));
