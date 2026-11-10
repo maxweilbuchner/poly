@@ -378,6 +378,36 @@ fn unpriceable_resolution_is_not_offered_again_until_the_recheck_window() {
     assert_eq!(ids, ["0xnew", "0xnone"]);
 }
 
+// ── cutoffs against stored RFC 3339 timestamps ──────────────────────────────
+
+fn hours_ago(h: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::hours(h)).to_rfc3339()
+}
+
+#[test]
+fn prune_deletes_rows_older_than_the_cutoff_on_the_cutoff_day() {
+    let (mut conn, _) = temp_db();
+    // An hour old: past a `keep_days = 0` cutoff, on the cutoff's calendar day.
+    db::insert_snapshots(&mut conn, &[snap(&hours_ago(1), "0xold", "Yes", 0.6)]).unwrap();
+    db::insert_resolutions(&mut conn, &[resolution("0xold", "Yes")]).unwrap();
+    db::update_calibration_price(&conn, "0xold", 0.6, 3).unwrap();
+
+    let pruned = db::prune_resolved_snapshots(&mut conn, 0).unwrap();
+    assert_eq!(pruned.rows_deleted, 1);
+    assert_eq!(pruned.markets_pruned, 1);
+}
+
+#[test]
+fn net_worth_history_starts_at_the_cutoff_instant() {
+    let (conn, _) = temp_db();
+    db::insert_net_worth(&conn, &hours_ago(365 * 24 + 1), 10.0, 5.0, 15.0).unwrap();
+    db::insert_net_worth(&conn, &hours_ago(364 * 24), 20.0, 5.0, 25.0).unwrap();
+
+    let history = db::query_net_worth_history(&conn).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].1, 25.0);
+}
+
 // ── query_calibration ───────────────────────────────────────────────────────
 
 #[test]

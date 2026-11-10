@@ -80,6 +80,14 @@ CREATE TABLE IF NOT EXISTS snapshot_count (
 );
 ";
 
+/// The instant `days` days ago, in the RFC 3339 form every timestamp column
+/// is written in, so the two compare correctly as text. SQLite's own
+/// `datetime()` separates date and time with a space, which sorts before the
+/// stored `T` and makes the whole cutoff day compare as newer.
+fn rfc3339_days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339()
+}
+
 // ── Open / initialise ─────────────────────────────────────────────────────────
 
 /// Open (or create) the database at `path`, applying the schema if needed.
@@ -350,8 +358,7 @@ pub fn query_unpriced_resolutions(
          ORDER BY calibration_checked_at IS NOT NULL
          LIMIT ?2",
     )?;
-    let recheck_before =
-        (chrono::Utc::now() - chrono::Duration::days(CALIBRATION_RECHECK_DAYS)).to_rfc3339();
+    let recheck_before = rfc3339_days_ago(CALIBRATION_RECHECK_DAYS);
     let rows = stmt
         .query_map(
             params![hours_before as i64, limit as i64, recheck_before],
@@ -514,11 +521,11 @@ pub fn query_net_worth_history(conn: &Connection) -> rusqlite::Result<Vec<(f64, 
     let mut stmt = conn.prepare(
         "SELECT logged_at, net_worth FROM net_worth_log
          WHERE net_worth > 1.0
-           AND logged_at >= datetime('now', '-365 days')
+           AND logged_at >= ?1
          ORDER BY logged_at DESC LIMIT 50000",
     )?;
     let mut rows: Vec<(f64, f64)> = stmt
-        .query_map([], |r| {
+        .query_map(params![rfc3339_days_ago(365)], |r| {
             let ts: String = r.get(0)?;
             let nw: f64 = r.get(1)?;
             Ok((ts, nw))
@@ -558,7 +565,7 @@ pub fn prune_resolved_snapshots(
     conn: &mut Connection,
     keep_days: u64,
 ) -> rusqlite::Result<PruneStats> {
-    let cutoff_modifier = format!("-{} days", keep_days);
+    let cutoff = rfc3339_days_ago(keep_days as i64);
     let tx = conn.transaction()?;
     // Count distinct cids that will lose rows (for the report).
     let markets_pruned: i64 = tx
@@ -567,8 +574,8 @@ pub fn prune_resolved_snapshots(
              FROM snapshots s
              JOIN resolutions r ON r.condition_id = s.condition_id
              WHERE r.calibration_price IS NOT NULL
-               AND s.snapshot_at < datetime('now', ?1)",
-            params![cutoff_modifier],
+               AND s.snapshot_at < ?1",
+            params![cutoff],
             |r| r.get(0),
         )
         .unwrap_or(0);
@@ -577,8 +584,8 @@ pub fn prune_resolved_snapshots(
          WHERE condition_id IN (
              SELECT condition_id FROM resolutions WHERE calibration_price IS NOT NULL
          )
-         AND snapshot_at < datetime('now', ?1)",
-        params![cutoff_modifier],
+         AND snapshot_at < ?1",
+        params![cutoff],
     )? as i64;
     recount_snapshots(&tx)?;
     tx.commit()?;

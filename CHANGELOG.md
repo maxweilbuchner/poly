@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **`poly prune --keep-days` cuts off at the exact time.** It kept up to a day more than asked, because rows from the cutoff's calendar day never counted as older. The Balance tab's net-worth history window had the same off-by-a-day start.
 - **Resolved markets with no price history are no longer requested again on every Analytics refresh.** Each launch, hourly snapshot and `r` re-asked the price-history API about every market it had no price for (several thousand requests on a large database). Those markets are now remembered and asked about again after 30 days.
 - **The Analytics row count stays right after `poly prune`.** It was derived from the highest row id, which deleting rows never lowers. `poly prune` and `poly compact` now store an exact count that later snapshots keep up to date.
 - **A failed database read no longer shows as an empty dataset on the Analytics tab.** While the database was locked (for example during `poly compact`) the tab showed 0 rows, 0 markets and 0 resolutions. It now keeps the previous figures and shows "Database read failed" with the reason.
