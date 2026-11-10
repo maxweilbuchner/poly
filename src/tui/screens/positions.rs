@@ -53,7 +53,21 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let total_unreal: f64 = app.positions.iter().map(|p| p.unrealized_pnl).sum();
+    // A resolved position's P&L is final, so Polymarket books it as realized
+    // when the market settles, redeemed or not; only open markets are
+    // unrealized.
+    let total_unreal: f64 = app
+        .positions
+        .iter()
+        .filter(|p| p.won.is_none())
+        .map(|p| p.unrealized_pnl)
+        .sum();
+    let settled: f64 = app
+        .positions
+        .iter()
+        .filter(|p| p.won.is_some())
+        .map(|p| p.unrealized_pnl)
+        .sum();
     let cost_basis: f64 = app.positions.iter().map(|p| p.size * p.avg_price).sum();
     let portfolio_value: f64 = app.positions.iter().map(|p| p.size * p.current_price).sum();
     let return_pct = if cost_basis > 0.0 {
@@ -101,15 +115,16 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         true,
     ));
 
-    // Realized P&L is the API's own per-position `realized_pnl` (what sells
-    // and redemptions have booked), summed over the positions still held and
-    // the ones no longer held (`closed_realized_pnl`, from
-    // `/v2/positions?status=CLOSED`). It is not re-derived from fills. A lost
-    // position that is still in the wallet counts under Unrealized until it
-    // leaves. Shown as "—" until the closed positions have loaded.
+    // Realized P&L is Polymarket's `realized_market_pnl` (`/v2/user-stats`):
+    // the API's per-position `realized_pnl` (what sells and redemptions have
+    // booked, net of fees) over the positions still held and the ones no
+    // longer held (`closed_realized_pnl`, from `/v2/positions?status=CLOSED`),
+    // plus the P&L of resolved positions still in the wallet — a lost one at
+    // minus its cost. Combo (parlay) P&L is not included. Shown as "—" until
+    // the closed positions have loaded.
     let realized = app
         .closed_realized_pnl
-        .map(|closed| closed + app.positions.iter().map(|p| p.realized_pnl).sum::<f64>());
+        .map(|closed| closed + settled + app.positions.iter().map(|p| p.realized_pnl).sum::<f64>());
     labels.push(("Realized P&L", theme::DIM));
     values.push(match realized {
         Some(r) => (crate::tui::format_signed_usd(r), pnl_color(r), true),
@@ -1405,6 +1420,38 @@ mod tests {
                 .position(|r| r.contains("Realized P&L"))
                 .unwrap();
             assert!(rows[i + 1].contains("—"), "{w}x{h}: {}", rows[i + 1]);
+        }
+    }
+
+    #[test]
+    fn realized_books_resolved_positions_like_polymarket() {
+        // A public wallet probed on 2026-11-10: four closed positions with
+        // -0.6075 realized, five lost ones still in the wallet, and
+        // `/v2/user-stats` `realized_pnl` -7.038. Plus one open position.
+        let lost = [(-0.0204, -1.0), (0.0, -0.9999), (0.0, -1.4199)];
+        let lost = lost.into_iter().chain([(0.0, -1.9899), (0.0, -1.0)]);
+        let mut app = crate::tui::test_app();
+        app.positions = lost
+            .map(|(realized_pnl, unrealized_pnl)| Position {
+                realized_pnl,
+                unrealized_pnl,
+                ..pos(true, Some(false), 0.0)
+            })
+            .chain([Position {
+                unrealized_pnl: 1.25,
+                ..pos(false, None, 0.6)
+            }])
+            .collect();
+        app.closed_realized_pnl = Some(-0.6075);
+        for (w, h) in SIZES {
+            let rows = window_rows(&mut app, w, h);
+            let i = rows
+                .iter()
+                .position(|r| r.contains("Realized P&L"))
+                .unwrap();
+            let values = &rows[i + 1];
+            assert!(values.contains("-$7.04"), "{w}x{h}: {values}");
+            assert!(values.contains("+$1.25"), "{w}x{h}: {values}");
         }
     }
 
