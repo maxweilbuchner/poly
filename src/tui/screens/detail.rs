@@ -29,7 +29,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     // Compute header height: borders + stats row + position strip +
     // description rows. The description is a preview capped at 20% of the
     // available height; 'e' opens the full text.
-    let strip = position_strip(app, area.width);
+    let mut strip = position_strip(app, area.width);
+    // The calibration line rides with the strip, so it too takes its row
+    // from the description preview rather than from the chart and ladders.
+    strip.extend(calibration_line(app, area.width));
     let desc_lines = description_line_count(app, area.width, area.height, strip.len());
     let desc_rows: u16 = if desc_lines > 0 {
         1 + desc_lines as u16 // blank + lines
@@ -187,6 +190,114 @@ fn position_strip(app: &App, area_width: u16) -> Vec<Line<'static>> {
         lines.push(Line::from(spans));
     }
     lines
+}
+
+/// A band with fewer resolved markets than this is stated as too small
+/// rather than turned into a rate.
+const MIN_CALIBRATION_SAMPLE: usize = 30;
+
+/// The calibration band the outcome at `index` (of `outcomes`) falls in at
+/// `price`: `(band, resolved_this_way, total)`, where `band` is the 10% band
+/// of the outcome's own price.
+///
+/// The table is about the FIRST outcome: bucket `i` counts markets whose
+/// first outcome was priced in `[i*10%, (i+1)*10%)` and how many resolved
+/// YES. The first outcome reads its bucket directly. The second outcome of a
+/// two-outcome market is the complement: priced `q`, the first outcome is at
+/// `1 - q` in bucket `j`, so this outcome's band is `9 - j` and it resolved
+/// this way whenever that bucket did NOT resolve YES (a No at 85% is a Yes
+/// at 15%: band 80–90%, `total - yes` of the 10–20% bucket). Mirrored, the
+/// second outcome's band includes its upper edge instead of its lower one:
+/// a No at exactly 80% is a Yes at 20% and reads as 70–80%.
+///
+/// `None` where the table says nothing: any other outcome, and prices
+/// outside the 1–99% it counts.
+fn calibration_band(
+    calibration: &[(usize, usize); 10],
+    index: usize,
+    outcomes: usize,
+    price: f64,
+) -> Option<(usize, usize, usize)> {
+    match (index, outcomes) {
+        (0, _) => {
+            let bucket = crate::db::calibration_bucket(price)?;
+            let (yes, total) = calibration[bucket];
+            Some((bucket, yes, total))
+        }
+        (1, 2) => {
+            let bucket = crate::db::calibration_bucket(1.0 - price)?;
+            let (yes, total) = calibration[bucket];
+            Some((9 - bucket, total - yes, total))
+        }
+        _ => None,
+    }
+}
+
+/// One header line of context for the selected outcome: how often resolved
+/// markets priced in its band `CALIBRATION_HOURS` before close went its way.
+/// It is that figure and nothing more, so a market further from close than
+/// that is told so rather than given an adjusted number. Shortened to fit
+/// `area_width`; neutral colours, because it is context and not a signal.
+fn calibration_line(app: &App, area_width: u16) -> Option<Line<'static>> {
+    let market = app.selected_market.as_ref()?;
+    let index = app
+        .detail_outcome_index
+        .min(market.outcomes.len().saturating_sub(1));
+    let price = market.outcomes.get(index)?.price;
+    let table = app.analytics_stats.as_ref().map(|s| s.calibration);
+    let (band, hits, total) = calibration_band(
+        &table.unwrap_or_default(),
+        index,
+        market.outcomes.len(),
+        price,
+    )?;
+
+    let dim = Style::default().fg(theme::DIM);
+    let mut spans = vec![Span::raw("  "), Span::styled("History ", dim)];
+    if table.is_none() {
+        // Not read yet: say so, never a rate out of an empty table.
+        if !app.analytics_loading {
+            return None;
+        }
+        spans.push(Span::styled("loading…", dim));
+        return Some(Line::from(spans));
+    }
+
+    let band = format!("{}–{}%", band * 10, band * 10 + 10);
+    let hours = crate::tui::CALIBRATION_HOURS;
+    if total < MIN_CALIBRATION_SAMPLE {
+        spans.push(Span::styled(
+            format!("{band} {hours}h before close: not enough history (n={total})"),
+            dim,
+        ));
+        return Some(Line::from(spans));
+    }
+
+    let rate = format!("{:.1}%", hits as f64 / total as f64 * 100.0);
+    let long = format!(
+        "markets priced {band} {hours}h before close resolved this way {rate} of the time (n={total})"
+    );
+    let short = format!("{band} {hours}h to close → this way {rate} (n={total})");
+    let now = format!("  ·  now {:.4}", price);
+    let far = seconds_left(market.end_date.as_deref().unwrap_or(""))
+        .is_some_and(|secs| secs > hours as i64 * 3_600);
+    let caveat = if far { "  ·  not a forecast" } else { "" };
+    // Widest form that fits; the caveat outlasts the current price.
+    let usable = (area_width as usize).saturating_sub(4 + "History ".len());
+    let (body, now, caveat) = [
+        (&long, now.as_str(), caveat),
+        (&short, now.as_str(), caveat),
+        (&short, "", caveat),
+    ]
+    .into_iter()
+    .find(|(body, now, caveat)| {
+        body.chars().count() + now.chars().count() + caveat.chars().count() <= usable
+    })
+    .unwrap_or((&short, "", ""));
+    spans.push(Span::styled(body.clone(), Style::default().fg(theme::TEXT)));
+    spans.push(Span::styled(now.to_string(), dim));
+    spans.push(Span::styled(caveat.to_string(), dim));
+    Some(Line::from(spans))
 }
 
 /// Truncate a string with an ellipsis to fit within `max` chars.
@@ -793,9 +904,8 @@ pub fn render_rules(f: &mut Frame, area: Rect, app: &mut App) {
     );
 }
 
-/// Returns `(label, color)` for the time remaining until `end_date`.
-/// Returns `None` if the date cannot be parsed.
-fn remaining_time(end_date: &str) -> Option<(String, Color)> {
+/// Seconds until `end_date` (negative once past); `None` if it cannot be parsed.
+fn seconds_left(end_date: &str) -> Option<i64> {
     use chrono::{DateTime, NaiveDate, Utc};
 
     let end: DateTime<Utc> = DateTime::parse_from_rfc3339(end_date)
@@ -808,7 +918,13 @@ fn remaining_time(end_date: &str) -> Option<(String, Color)> {
                 .map(|ndt| ndt.and_utc())
         })?;
 
-    let secs = end.signed_duration_since(Utc::now()).num_seconds();
+    Some(end.signed_duration_since(Utc::now()).num_seconds())
+}
+
+/// Returns `(label, color)` for the time remaining until `end_date`.
+/// Returns `None` if the date cannot be parsed.
+fn remaining_time(end_date: &str) -> Option<(String, Color)> {
+    let secs = seconds_left(end_date)?;
 
     if secs <= 0 {
         return Some(("ended".to_string(), theme::DIM));
@@ -1354,6 +1470,171 @@ mod tests {
             let text = terminal_text(&mut app, w, h);
             assert!(!text.contains("Position Yes"), "{w}x{h}:\n{text}");
             assert!(!text.contains("resting"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    /// The Analytics table with a distinct count in every bucket.
+    fn calibration_table() -> [(usize, usize); 10] {
+        [
+            (103, 2933),
+            (94, 972),
+            (175, 807),
+            (182, 655),
+            (429, 1950),
+            (1487, 2771),
+            (190, 236),
+            (181, 209),
+            (207, 223),
+            (825, 834),
+        ]
+    }
+
+    fn with_calibration(mut app: App) -> App {
+        app.analytics_stats = Some(crate::tui::AnalyticsStats {
+            calibration: calibration_table(),
+            ..Default::default()
+        });
+        app
+    }
+
+    #[test]
+    fn calibration_band_reads_the_first_outcome_and_complements_the_second() {
+        let t = calibration_table();
+        // First outcome: its own bucket and that bucket's YES count.
+        assert_eq!(calibration_band(&t, 0, 2, 0.85), Some((8, 207, 223)));
+        assert_eq!(calibration_band(&t, 0, 2, 0.15), Some((1, 94, 972)));
+        // A band starts at its lower edge.
+        assert_eq!(calibration_band(&t, 0, 2, 0.80), Some((8, 207, 223)));
+        assert_eq!(calibration_band(&t, 0, 2, 0.7999), Some((7, 181, 209)));
+        assert_eq!(calibration_band(&t, 0, 2, 0.99), Some((9, 825, 834)));
+        assert_eq!(calibration_band(&t, 0, 2, 0.01), Some((0, 103, 2933)));
+        // Second outcome: a No at 85% is a Yes at 15%, and went this way
+        // whenever that bucket did not resolve YES.
+        assert_eq!(calibration_band(&t, 1, 2, 0.85), Some((8, 972 - 94, 972)));
+        assert_eq!(calibration_band(&t, 1, 2, 0.15), Some((1, 223 - 207, 223)));
+        // Mirrored, its band ends at the upper edge: a No at exactly 80% is
+        // a Yes at 20%.
+        assert_eq!(calibration_band(&t, 1, 2, 0.80), Some((7, 807 - 175, 807)));
+        assert_eq!(calibration_band(&t, 1, 2, 0.8001), Some((8, 972 - 94, 972)));
+        // The table counts neither 0 nor 1, nor outcomes past the pair.
+        for index in [0, 1] {
+            assert_eq!(calibration_band(&t, index, 2, 0.0), None);
+            assert_eq!(calibration_band(&t, index, 2, 1.0), None);
+        }
+        assert_eq!(calibration_band(&t, 1, 3, 0.85), None);
+        assert_eq!(calibration_band(&t, 2, 3, 0.85), None);
+        // The first outcome of any market is what the table is about.
+        assert_eq!(calibration_band(&t, 0, 3, 0.85), Some((8, 207, 223)));
+    }
+
+    #[test]
+    fn calibration_line_fits_every_size_and_keeps_the_ladder() {
+        // The test market ends weeks from now: further out than the 3h the
+        // figure was measured at, and the line says so.
+        let mut app = with_calibration(app_with_stake());
+        for (w, h, yes, no) in [
+            (
+                140,
+                42,
+                "History markets priced 60–70% 3h before close resolved this way 80.5% of the time \
+                 (n=236)  ·  now 0.6500  ·  not a forecast",
+                "History markets priced 30–40% 3h before close resolved this way 19.5% of the time \
+                 (n=236)  ·  now 0.3500  ·  not a forecast",
+            ),
+            (
+                100,
+                30,
+                "History 60–70% 3h to close → this way 80.5% (n=236)  ·  now 0.6500  ·  not a forecast",
+                "History 30–40% 3h to close → this way 19.5% (n=236)  ·  now 0.3500  ·  not a forecast",
+            ),
+            (
+                80,
+                24,
+                "History 60–70% 3h to close → this way 80.5% (n=236)  ·  not a forecast ",
+                "History 30–40% 3h to close → this way 19.5% (n=236)  ·  not a forecast ",
+            ),
+        ] {
+            for (index, line) in [(0, yes), (1, no)] {
+                app.detail_outcome_index = index;
+                let text = terminal_text(&mut app, w, h);
+                assert!(text.contains(line), "{line:?} missing at {w}x{h}:\n{text}");
+                // Under the position strip, inside the header.
+                let row = text.lines().position(|r| r.contains("History")).unwrap();
+                let orders = text.lines().position(|r| r.contains("resting")).unwrap();
+                assert_eq!(row, orders + 1, "{w}x{h}:\n{text}");
+                // The chart keeps its panel and the ladder its levels.
+                assert_eq!(text.contains(is_braille), w > 80, "{w}x{h}:\n{text}");
+                let levels = text.lines().filter(|r| r.contains(is_bar)).count();
+                assert!(levels >= 8, "{levels} levels at {w}x{h}:\n{text}");
+                assert!(text.contains("0.0200"), "spread at {w}x{h}:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn calibration_line_drops_the_caveat_within_the_measured_horizon() {
+        let mut app = with_calibration(app_with_history());
+        let soon = chrono::Utc::now() + chrono::Duration::hours(2);
+        app.selected_market.as_mut().unwrap().end_date = Some(soon.to_rfc3339());
+        for (w, h, line) in [
+            (
+                140,
+                42,
+                "History markets priced 60–70% 3h before close resolved this way 80.5% of the time \
+                 (n=236)  ·  now 0.6500 ",
+            ),
+            (100, 30, "History 60–70% 3h to close → this way 80.5% (n=236)  ·  now 0.6500 "),
+            (80, 24, "History 60–70% 3h to close → this way 80.5% (n=236)  ·  now 0.6500 "),
+        ] {
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains(line), "{line:?} missing at {w}x{h}:\n{text}");
+            assert!(!text.contains("not a forecast"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn calibration_line_states_a_small_sample_instead_of_a_rate() {
+        let mut app = with_calibration(app_with_history());
+        app.analytics_stats.as_mut().unwrap().calibration[6] = (12, 12);
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = terminal_text(&mut app, w, h);
+            assert!(
+                text.contains("History 60–70% 3h before close: not enough history (n=12) "),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(!text.contains("100.0%"), "{w}x{h}:\n{text}");
+        }
+        // One short of the threshold is still too few; the threshold is not.
+        let stats = app.analytics_stats.as_mut().unwrap();
+        stats.calibration[6] = (29, MIN_CALIBRATION_SAMPLE - 1);
+        assert!(terminal_text(&mut app, 100, 30).contains("not enough history (n=29)"));
+        let stats = app.analytics_stats.as_mut().unwrap();
+        stats.calibration[6] = (15, MIN_CALIBRATION_SAMPLE);
+        assert!(terminal_text(&mut app, 100, 30).contains("this way 50.0% (n=30)"));
+    }
+
+    #[test]
+    fn calibration_line_before_the_table_is_read_never_shows_a_rate() {
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let mut app = app_with_history();
+            // Nothing asked for yet, or the read failed: no line at all.
+            let text = terminal_text(&mut app, w, h);
+            assert!(!text.contains("History"), "{w}x{h}:\n{text}");
+
+            app.analytics_loading = true;
+            let text = terminal_text(&mut app, w, h);
+            assert!(text.contains("History loading… "), "{w}x{h}:\n{text}");
+            assert!(!text.contains("0.0%"), "{w}x{h}:\n{text}");
+
+            // A third outcome has no band in the table.
+            let mut app = with_calibration(app);
+            let market = app.selected_market.as_mut().unwrap();
+            let mut third = market.outcomes[1].clone();
+            third.name = "Maybe".into();
+            market.outcomes.push(third);
+            app.detail_outcome_index = 2;
+            let text = terminal_text(&mut app, w, h);
+            assert!(!text.contains("History"), "{w}x{h}:\n{text}");
         }
     }
 

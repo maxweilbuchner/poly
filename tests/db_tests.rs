@@ -455,6 +455,61 @@ fn calibration_buckets_with_stored_prices() {
     assert_eq!(buckets[5], (0, 0));
 }
 
+#[test]
+fn calibration_bucket_edges() {
+    assert_eq!(db::calibration_bucket(0.0), None);
+    assert_eq!(db::calibration_bucket(0.009), None);
+    assert_eq!(db::calibration_bucket(0.01), Some(0));
+    assert_eq!(db::calibration_bucket(0.0999), Some(0));
+    // A bucket starts at its lower edge, for every tenth.
+    for i in 1..10 {
+        assert_eq!(db::calibration_bucket(i as f64 / 10.0), Some(i), "{i}");
+        assert_eq!(db::calibration_bucket(1.0 - i as f64 / 10.0), Some(10 - i));
+    }
+    assert_eq!(db::calibration_bucket(0.7999), Some(7));
+    assert_eq!(db::calibration_bucket(0.99), Some(9));
+    assert_eq!(db::calibration_bucket(1.0 - 0.01), Some(9));
+    assert_eq!(db::calibration_bucket(0.991), None);
+    assert_eq!(db::calibration_bucket(1.0), None);
+}
+
+#[test]
+fn calibration_query_buckets_edges_and_skips_uncounted_rows() {
+    let (mut conn, _) = temp_db();
+    let row = |cid: &str, resolution: &str| ResolutionRow {
+        condition_id: cid.to_string(),
+        question: cid.to_string(),
+        slug: cid.to_string(),
+        end_date: "2025-06-01T12:00:00Z".to_string(),
+        resolution: resolution.to_string(),
+        last_trade_price: None,
+        clob_token_id: Some(cid.to_string()),
+        group_slug: String::new(),
+    };
+    let priced = [
+        ("0xedge", "Yes", 0.80, 3),     // exactly 80%: the 80–90% bucket
+        ("0xbelow", "No", 0.7999, 3),   // just under: 70–80%
+        ("0xsame", "No", 0.85, 3),      // a second market in 80–90%
+        ("0xtop", "Yes", 0.99, 3),      // the last counted price
+        ("0xover", "Yes", 0.995, 3),    // above 0.99: not counted
+        ("0xunder", "No", 0.005, 3),    // below 0.01: not counted
+        ("0xhorizon", "Yes", 0.85, 24), // another horizon: not counted
+        ("0xother", "Draw", 0.85, 3),   // neither yes nor no: not counted
+    ];
+    let mut rows: Vec<ResolutionRow> = priced.iter().map(|p| row(p.0, p.1)).collect();
+    rows.push(row("0xunpriced", "Yes"));
+    db::insert_resolutions(&mut conn, &rows).unwrap();
+    for (cid, _, price, hours) in priced {
+        db::update_calibration_price(&conn, cid, price, hours).unwrap();
+    }
+
+    let buckets = db::query_calibration(&conn, 3).unwrap();
+    assert_eq!(buckets[7], (0, 1));
+    assert_eq!(buckets[8], (1, 2));
+    assert_eq!(buckets[9], (1, 1));
+    assert_eq!(buckets.iter().map(|b| b.1).sum::<usize>(), 4);
+}
+
 // ── query_unresolved_closed ─────────────────────────────────────────────────
 
 #[test]

@@ -394,6 +394,20 @@ pub fn update_calibration_price(
     Ok(())
 }
 
+/// The calibration bucket of a first-outcome (YES) price: bucket `i` holds
+/// prices from `i * 10`% up to, not including, `(i + 1) * 10`%, and the last
+/// one takes 90% and above. `None` outside the 0.01–0.99 the table counts.
+/// The one definition, shared by [`query_calibration`] and market detail.
+pub fn calibration_bucket(yes_price: f64) -> Option<usize> {
+    // The tolerance keeps a price derived as `1 - other side` (0.19999…)
+    // in the bucket its exact value belongs to.
+    const EPS: f64 = 1e-9;
+    if !(0.01 - EPS..=0.99 + EPS).contains(&yes_price) {
+        return None;
+    }
+    Some(((yes_price * 10.0 + EPS) as usize).min(9))
+}
+
 /// Calibration: how often markets priced in each 10% bucket resolved YES.
 ///
 /// For each 10% probability bucket (0 = 0–10%, …, 9 = 90–100%), looks up the
@@ -431,17 +445,19 @@ pub fn query_calibration(
             FROM resolutions r
             WHERE LOWER(r.resolution) IN ('yes','no')
         )
-        SELECT MIN(CAST(yes_price * 10 AS INTEGER), 9) AS bucket, res
+        SELECT yes_price, res
         FROM candidates
-        WHERE yes_price BETWEEN 0.01 AND 0.99
+        WHERE yes_price IS NOT NULL
     ";
     let mut stmt = conn.prepare(sql)?;
     let mut buckets = [(0usize, 0usize); 10];
     let rows = stmt.query_map(params![hours_before as i64, modifier], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?))
     })?;
-    for (bucket, res) in rows.filter_map(|r| r.ok()) {
-        let b = bucket.clamp(0, 9) as usize;
+    for (price, res) in rows.filter_map(|r| r.ok()) {
+        let Some(b) = calibration_bucket(price) else {
+            continue;
+        };
         buckets[b].1 += 1;
         if res == "yes" {
             buckets[b].0 += 1;
