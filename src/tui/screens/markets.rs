@@ -247,8 +247,10 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let total_vol = app.sort_mode == crate::tui::SortMode::Volume;
     let vol_hdr = if total_vol { "Vol" } else { "24h Vol" };
     let vol_of = |m: &Market| if total_vol { m.volume } else { m.volume_24h };
-    let market_row = |m: &Market| -> MRow {
-        let lead_idx = lead_index(m);
+    // `lead_idx`: the outcome the row prices. Plain rows lead with the
+    // likeliest outcome; event members always show Yes, so a ladder reads as
+    // one comparable column.
+    let market_row = |m: &Market, lead_idx: Option<usize>| -> MRow {
         let lead = lead_idx.map(|i| lead_cell(&m.outcomes[i]));
         let quote_str = lead_idx
             .and_then(|i| m.quote(i))
@@ -287,12 +289,12 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         .list_rows
         .iter()
         .map(|row| match row {
-            ListRow::Market(i) => market_row(&app.markets[*i]),
+            ListRow::Market(i) => market_row(&app.markets[*i], lead_index(&app.markets[*i])),
             ListRow::Member(i) => {
                 let m = &app.markets[*i];
                 MRow {
                     question: format!("  {}", member_label(m)),
-                    ..market_row(m)
+                    ..market_row(m, (!m.outcomes.is_empty()).then_some(0))
                 }
             }
             ListRow::Event(members) => {
@@ -339,7 +341,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
                         .iter()
                         .filter_map(|m| held_color.get(&m.condition_id).copied())
                         .reduce(|a, b| if a == theme::RED { a } else { b }),
-                    ..market_row(ms[0])
+                    ..market_row(ms[0], lead_index(ms[0]))
                 }
             }
         })
@@ -1001,19 +1003,20 @@ mod tests {
                 event.contains("(3)") && event.contains("Σ 103%"),
                 "{w}x{h}:\n{text}"
             );
-            // Members: indented, labelled by group title, with their own quote.
+            // Members: indented, labelled by group title, each priced on its
+            // Yes side so the ladder reads as one column.
             for (label, quote) in [
                 ("│       No change", "0.890/0.910"),
-                ("│       25 bps decrease", "0.910/0.930"),
-                ("│       50+ bps decrease", "0.940/0.960"),
+                ("│       25 bps decrease", "0.070/0.090"),
+                ("│       50+ bps decrease", "0.040/0.060"),
             ] {
                 let row = text
                     .lines()
                     .find(|l| l.contains(label))
                     .unwrap_or_else(|| panic!("{w}x{h} has no row {label:?}:\n{text}"));
                 assert!(
-                    row.contains(quote),
-                    "{w}x{h} {label:?} lacks {quote}:\n{text}"
+                    row.contains(quote) && row.contains("Yes"),
+                    "{w}x{h} {label:?} lacks Yes {quote}:\n{text}"
                 );
             }
             assert!(!text.contains("Will the Fed"), "{w}x{h}:\n{text}");

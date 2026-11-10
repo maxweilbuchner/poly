@@ -487,7 +487,8 @@ mod tests {
         fetched.push(e3);
         app.apply_event_markets("E".into(), fetched);
 
-        assert_eq!(rows(&app), ["s1", "E x3", "  e1", "  e3", "  e2", "s2"]);
+        // Members are listed favourite first: e1 and e2 at 0.40, e3 at 0.23.
+        assert_eq!(rows(&app), ["s1", "E x3", "  e1", "  e2", "  e3", "s2"]);
         assert_eq!(app.selected_row_market().unwrap().condition_id, "s2");
         assert!((app.event_price_sum("E").unwrap() - 1.03).abs() < 1e-9);
 

@@ -1112,8 +1112,9 @@ impl App {
 
         self.filtered_indices = indices;
 
-        // An event with two or more listed markets takes one row, where its
-        // best-sorted market would be; the others move under it when expanded.
+        // An event with two or more listed markets takes one row; the others
+        // move under it when expanded, favourite (highest Yes price) first.
+        // The event sits where its best-sorted market would be.
         let mut rows = Vec::with_capacity(self.filtered_indices.len());
         if self.group_events {
             let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -1123,18 +1124,31 @@ impl App {
                     members.entry(id).or_default().push(i);
                 }
             }
-            for &i in &self.filtered_indices {
-                let id = self.markets[i].event_id.as_str();
-                match members.get(id) {
+            let mut top: Vec<&[usize]> = Vec::new();
+            for i in &self.filtered_indices {
+                match members.get(self.markets[*i].event_id.as_str()) {
                     Some(ms) if ms.len() >= 2 => {
-                        if ms[0] == i {
-                            rows.push(ListRow::Event(ms.clone()));
-                            if self.expanded_events.contains(id) {
-                                rows.extend(ms.iter().map(|&m| ListRow::Member(m)));
-                            }
+                        if ms[0] == *i {
+                            top.push(ms);
                         }
                     }
-                    _ => rows.push(ListRow::Market(i)),
+                    _ => top.push(std::slice::from_ref(i)),
+                }
+            }
+            let yes = |i: usize| self.markets[i].outcomes.first().map_or(0.0, |o| o.price);
+            for ms in top {
+                if let [i] = ms {
+                    rows.push(ListRow::Market(*i));
+                    continue;
+                }
+                rows.push(ListRow::Event(ms.to_vec()));
+                if self
+                    .expanded_events
+                    .contains(self.markets[ms[0]].event_id.as_str())
+                {
+                    let mut by_yes = ms.to_vec();
+                    by_yes.sort_by(|&a, &b| yes(b).total_cmp(&yes(a)));
+                    rows.extend(by_yes.into_iter().map(ListRow::Member));
                 }
             }
         } else {
