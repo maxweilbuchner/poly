@@ -197,6 +197,7 @@ async fn run_app(
     // Preload all tabs in the background so data is ready when the user switches.
     tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
     tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
+    tasks::spawn_load_history(Arc::clone(&client), tx.clone());
     tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
     tasks::request_analytics(&mut app, &tx, &client);
 
@@ -344,6 +345,12 @@ pub fn test_app() -> App {
         positions_focus_orders: false,
         positions_list_state: ratatui::widgets::ListState::default(),
         orders_list_state: ratatui::widgets::ListState::default(),
+        positions_show_history: false,
+        fills: Vec::new(),
+        fills_loaded: false,
+        fills_error: None,
+        fills_list_state: ratatui::widgets::ListState::default(),
+        closed_realized_pnl: None,
         balance: None,
         allowance: None,
         net_worth_history: Vec::new(),

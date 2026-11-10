@@ -51,6 +51,7 @@ pub(super) fn handle_event(
                 app.loading = true;
                 tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
                 tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
+                tasks::spawn_load_history(Arc::clone(&client), tx.clone());
             }
 
             // Balance tab: refresh balance + positions every 2s while visible.
@@ -294,6 +295,22 @@ pub(super) fn handle_event(
             }
         }
 
+        AppEvent::HistoryLoaded(fills, closed_realized) => {
+            app.fills = fills;
+            app.fills_loaded = true;
+            app.fills_error = None;
+            app.closed_realized_pnl = closed_realized;
+            let last = app.fills.len().checked_sub(1);
+            let sel = app.fills_list_state.selected().unwrap_or(0);
+            app.fills_list_state.select(last.map(|l| sel.min(l)));
+        }
+
+        // Fills already on screen stay; the panel marks them as stale.
+        AppEvent::HistoryError(msg) => {
+            app.fills_loaded = true;
+            app.fills_error = Some(msg);
+        }
+
         AppEvent::BalanceLoaded(balance, allowance) => {
             app.balance = Some(balance);
             app.allowance = Some(allowance);
@@ -476,6 +493,7 @@ pub(super) fn handle_event(
                 // Trigger immediate refresh of orders + positions.
                 tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
                 tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
+                tasks::spawn_load_history(Arc::clone(&client), tx.clone());
             } else if upper == "CANCELED" || upper == "CANCELLED" {
                 app.prev_live_order_ids.remove(&order_id);
             }

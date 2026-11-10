@@ -880,3 +880,75 @@ async fn test_get_positions_v2_null_data_is_empty() {
         .unwrap()
         .is_empty());
 }
+
+// ── trade history (Data API v2) ───────────────────────────────────────────────
+
+// `trades_page.json` is a live `/v2/trades?user=…&taker_only=false` response
+// from 2026-11-10, with the wallet and profile fields replaced and the third
+// row's side flipped to SELL so both sides are covered.
+#[tokio::test]
+async fn test_get_fills_maps_v2_trades() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/trades"))
+        .and(query_param("user", WALLET))
+        .and(query_param("limit", "3"))
+        .and(query_param("taker_only", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(fixture("trades_page.json")))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let fills = c.get_fills_for_address(WALLET, 3).await.unwrap();
+    assert_eq!(fills.len(), 3, "newest first, as served");
+
+    let buy = &fills[0];
+    assert_eq!(buy.timestamp, 1794327802);
+    assert_eq!(
+        buy.market,
+        "Game Handicap: GEN (-1.5) vs Bilibili Gaming (+1.5)"
+    );
+    assert_eq!(buy.outcome, "Gen.G");
+    assert_eq!(buy.side, Side::Buy);
+    assert!((buy.price - 0.42).abs() < 1e-6);
+    assert!((buy.size - 517.24138).abs() < 1e-9);
+
+    assert_eq!(fills[2].side, Side::Sell);
+    assert_eq!(fills[2].outcome, "FURIA");
+}
+
+#[tokio::test]
+async fn test_closed_realized_pnl_sums_every_page() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/positions"))
+        .and(query_param("user", WALLET))
+        .and(query_param("status", "CLOSED"))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [
+                v2_position("1", "0xa", serde_json::json!({"current_size": 0.0, "realized_pnl": 12.5})),
+                v2_position("2", "0xb", serde_json::json!({"current_size": 0.0, "realized_pnl": -4.0})),
+            ],
+            "pagination": {"limit": 1000, "has_more": true, "next_cursor": "c2"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/positions"))
+        .and(query_param("user", WALLET))
+        .and(query_param("status", "CLOSED"))
+        .and(query_param("cursor", "c2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [
+                v2_position("3", "0xc", serde_json::json!({"current_size": 0.0, "realized_pnl": "1.5"})),
+            ],
+            "pagination": {"limit": 1000, "has_more": false, "next_cursor": null}
+        })))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let realized = c.get_closed_realized_pnl_for_address(WALLET).await.unwrap();
+    assert_eq!(realized, Some(10.0));
+}

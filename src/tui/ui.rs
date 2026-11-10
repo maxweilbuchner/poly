@@ -453,6 +453,7 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
         ("C", "Cancel all orders"),
         ("R", "Redeem won position on-chain"),
         ("A", "Redeem all redeemable"),
+        ("h", "Open orders ↔ trade history"),
         ("r", "Refresh"),
     ] {
         right.push(Line::from(vec![
@@ -481,15 +482,17 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
         ]));
     }
 
-    right.push(Line::from(""));
-    right.push(Line::from(Span::styled("  Analytics", h)));
+    // Analytics goes under the left column, the shorter one, so both columns
+    // fit a 42-row window.
+    left.push(Line::from(""));
+    left.push(Line::from(Span::styled("  Analytics", h)));
     for (key, desc) in [
         ("p", "Pull market snapshot"),
         ("r", "Recompute analytics"),
         ("c", "Copy DB path"),
         ("o", "Open data folder"),
     ] {
-        right.push(Line::from(vec![
+        left.push(Line::from(vec![
             Span::styled(format!("  {:>12}  ", key), k),
             Span::styled(desc, d),
         ]));
@@ -864,6 +867,50 @@ mod tests {
                 text.contains("Esc cancel"),
                 "hints clipped at {w}x{h}:\n{text}"
             );
+        }
+    }
+
+    fn screen_text(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect()
+    }
+
+    #[test]
+    fn positions_hints_fit_80_columns_in_every_panel_state() {
+        // (bottom panel focused, history shown) → hints that must be visible.
+        for (focus, history, hints) in [
+            (false, false, ["b/s trade", "R redeem", "h history"]),
+            (false, true, ["b/s trade", "R redeem", "h orders"]),
+            (true, false, ["C cancel all", "h history", "Tab positions"]),
+            (true, true, ["↑↓ scroll", "h orders", "r refresh"]),
+        ] {
+            let mut app = test_app();
+            app.active_tab = Tab::Positions;
+            app.positions_focus_orders = focus;
+            app.positions_show_history = history;
+            let rows = screen_text(&mut app, 80, 24);
+            let bar = &rows[22];
+            for hint in hints.into_iter().chain(["? help"]) {
+                assert!(bar.contains(hint), "missing {hint:?}: {bar}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_shows_the_last_row_of_both_columns_at_140x42() {
+        let mut app = test_app();
+        app.screen_stack.push(Screen::Help);
+        let text = screen_text(&mut app, 140, 42).join("\n");
+        for line in [
+            "Open orders ↔ trade history",
+            "Open data folder",
+            "Refresh positions",
+        ] {
+            assert!(text.contains(line), "help is missing {line:?}:\n{text}");
         }
     }
 

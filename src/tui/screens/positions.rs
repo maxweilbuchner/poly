@@ -9,7 +9,7 @@ use ratatui::{
 
 use super::util::{pad_left, pad_right, truncate};
 use crate::tui::{is_auth_error, theme, App};
-use crate::types::{Order, OrderStatus, Position, Side};
+use crate::types::{Fill, Order, OrderStatus, Position, Side};
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let chunks = Layout::vertical([
@@ -21,7 +21,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
 
     render_summary(f, chunks[0], app);
     render_positions(f, chunks[1], app);
-    render_orders(f, chunks[2], app);
+    if app.positions_show_history {
+        render_history(f, chunks[2], app);
+    } else {
+        render_orders(f, chunks[2], app);
+    }
 }
 
 // ── Portfolio summary panel ─────────────────────────────────────────────────
@@ -97,6 +101,21 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         true,
     ));
 
+    // Realized P&L is the API's own per-position `realized_pnl` (what sells
+    // and redemptions have booked), summed over the positions still held and
+    // the ones no longer held (`closed_realized_pnl`, from
+    // `/v2/positions?status=CLOSED`). It is not re-derived from fills. A lost
+    // position that is still in the wallet counts under Unrealized until it
+    // leaves. Shown as "—" until the closed positions have loaded.
+    let realized = app
+        .closed_realized_pnl
+        .map(|closed| closed + app.positions.iter().map(|p| p.realized_pnl).sum::<f64>());
+    labels.push(("Realized P&L", theme::DIM));
+    values.push(match realized {
+        Some(r) => (crate::tui::format_signed_usd(r), pnl_color(r), true),
+        None => ("—".to_string(), theme::DIM, false),
+    });
+
     labels.push(("Return", theme::DIM));
     values.push((
         format!("{}{:.1}%", sign(return_pct), return_pct.abs()),
@@ -104,14 +123,15 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         true,
     ));
 
-    // Narrow windows drop Cost (index 2); value and P&L imply it.
+    // Narrow windows drop Cost (index 2; value and P&L imply it), then the
+    // position count (the list below shows it), then Return.
     let avail = (inner.width as usize).saturating_sub(2);
     let widths: Vec<usize> = labels
         .iter()
         .zip(&values)
         .map(|((l, _), (v, _, _))| l.chars().count().max(v.chars().count()))
         .collect();
-    let keep = super::util::summary_columns_that_fit(&widths, &[2], avail);
+    let keep = super::util::summary_columns_that_fit(&widths, &[2, 0, 5], avail);
     let col_w = avail / keep.len().max(1);
 
     let mut label_spans: Vec<Span<'static>> = vec![Span::raw("  ")];
@@ -808,6 +828,179 @@ fn build_order_items(orders: &[Order], area_width: usize) -> Vec<ListItem<'stati
         .collect()
 }
 
+// ── Trade history ───────────────────────────────────────────────────────────
+
+fn render_history(f: &mut Frame, area: Rect, app: &mut App) {
+    // A failed refresh keeps the fills already loaded and flags them.
+    let stale = app.fills_error.is_some() && !app.fills.is_empty();
+    let border_color = if stale {
+        theme::BORDER_WARNING
+    } else if app.positions_focus_orders {
+        theme::BORDER_ACTIVE
+    } else {
+        theme::BORDER
+    };
+
+    let mut title = vec![Span::styled(
+        " History ",
+        Style::default()
+            .fg(theme::CYAN)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if stale {
+        title.push(Span::styled(
+            "· refresh failed ",
+            Style::default().fg(theme::BORDER_WARNING),
+        ));
+    } else if !app.fills.is_empty() {
+        let n = app.fills.len();
+        let count = if n >= crate::tui::tasks::HISTORY_FILLS {
+            format!("· latest {} fills ", n)
+        } else {
+            format!("· {} fills ", n)
+        };
+        title.push(Span::styled(count, Style::default().fg(theme::VERY_DIM)));
+    }
+
+    let block = Block::bordered()
+        .title(Line::from(title))
+        .border_style(Style::default().fg(border_color))
+        .style(Style::default().bg(theme::PANEL_BG));
+
+    if app.fills.is_empty() {
+        let (msg, color) = if !app.fills_loaded {
+            ("Loading…".to_string(), theme::DIM)
+        } else if let Some(err) = &app.fills_error {
+            let first = err.lines().next().unwrap_or_default();
+            (format!("History unavailable — {}", first), theme::ERROR)
+        } else {
+            ("No fills yet.".to_string(), theme::DIM)
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(msg, Style::default().fg(color))).block(block),
+            area,
+        );
+        return;
+    }
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let inner_chunks = Layout::vertical([
+        Constraint::Length(1), // column header
+        Constraint::Min(0),    // list
+    ])
+    .split(inner);
+
+    let (header, items) = build_fill_items(&app.fills, area.width as usize);
+    f.render_widget(Paragraph::new(header), inner_chunks[0]);
+
+    let list = List::new(items)
+        .highlight_style(
+            Style::default()
+                .bg(Color::Rgb(32, 38, 72))
+                .fg(Color::Rgb(255, 255, 255))
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▸ ");
+    f.render_stateful_widget(list, inner_chunks[1], &mut app.fills_list_state);
+}
+
+fn build_fill_items(fills: &[Fill], area_width: usize) -> (Line<'static>, Vec<ListItem<'static>>) {
+    const TIME_W: usize = "Nov 10 14:03".len();
+    const SIDE_W: usize = "SELL".len();
+
+    let cells: Vec<(String, String, String)> = fills
+        .iter()
+        .map(|t| {
+            (
+                format!("{:.4}", t.price),
+                format!("{:.2}", t.size),
+                format!("${:.2}", t.size * t.price),
+            )
+        })
+        .collect();
+    let price_w = cells.iter().map(|c| c.0.len()).max().unwrap_or(0).max(5);
+    let size_w = cells.iter().map(|c| c.1.len()).max().unwrap_or(0).max(4);
+    let value_w = cells.iter().map(|c| c.2.len()).max().unwrap_or(0).max(5);
+
+    // Narrow windows cap the outcome harder; the market takes what is left.
+    let outcome_cap = if area_width < 100 { 8 } else { 16 };
+    let outcome_w = fills
+        .iter()
+        .map(|t| t.outcome.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp("Outcome".len(), outcome_cap);
+    // Borders(2) and the highlight symbol "▸ "(2) come off the panel width.
+    let fixed =
+        2 + TIME_W + 2 + SIDE_W + 2 + outcome_w + 2 + 2 + price_w + 2 + size_w + 2 + value_w;
+    let market_w = area_width.saturating_sub(4 + fixed).max(8);
+
+    let dim = Style::default().fg(theme::DIM);
+    let header = Line::from(vec![
+        Span::raw("    "),
+        Span::styled(pad_right("Time".to_string(), TIME_W), dim),
+        Span::raw("  "),
+        Span::styled(pad_right("Side".to_string(), SIDE_W), dim),
+        Span::raw("  "),
+        Span::styled(pad_right("Outcome".to_string(), outcome_w), dim),
+        Span::raw("  "),
+        Span::styled(pad_right("Market".to_string(), market_w), dim),
+        Span::raw("  "),
+        Span::styled(pad_left("Price".to_string(), price_w), dim),
+        Span::raw("  "),
+        Span::styled(pad_left("Size".to_string(), size_w), dim),
+        Span::raw("  "),
+        Span::styled(pad_left("Value".to_string(), value_w), dim),
+    ]);
+
+    let items = fills
+        .iter()
+        .zip(cells)
+        .map(|(t, (price, size, value))| {
+            let time = Local
+                .timestamp_opt(t.timestamp, 0)
+                .single()
+                .map(|dt| dt.format("%b %d %H:%M").to_string())
+                .unwrap_or_default();
+            let side_color = match t.side {
+                Side::Buy => theme::GREEN,
+                Side::Sell => theme::RED,
+            };
+            ListItem::new(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    pad_right(time, TIME_W),
+                    Style::default().fg(theme::VERY_DIM),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    pad_right(t.side.to_string(), SIDE_W),
+                    Style::default().fg(side_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    pad_right(truncate(&t.outcome, outcome_w), outcome_w),
+                    Style::default().fg(theme::CYAN),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    pad_right(truncate(&t.market, market_w), market_w),
+                    Style::default().fg(theme::TEXT),
+                ),
+                Span::raw("  "),
+                Span::styled(pad_left(price, price_w), dim),
+                Span::raw("  "),
+                Span::styled(pad_left(size, size_w), dim),
+                Span::raw("  "),
+                Span::styled(pad_left(value, value_w), Style::default().fg(theme::TEXT)),
+            ]))
+        })
+        .collect();
+
+    (header, items)
+}
+
 /// Build a Paragraph that shows an auth/credentials error persistently inside a panel.
 fn auth_error_paragraph<'a>(err: &'a str, block: Block<'a>) -> Paragraph<'a> {
     let mut lines = vec![Line::from("")];
@@ -949,5 +1142,128 @@ mod tests {
         assert!(headings.contains("Unrealized P&L  "), "{headings}");
         assert!(headings.contains("Value  "), "{headings}");
         assert!(!headings.contains("Cost"), "{headings}");
+    }
+
+    fn fill(side: Side, outcome: &str, market: &str) -> Fill {
+        Fill {
+            timestamp: 1794327802,
+            market: market.to_string(),
+            outcome: outcome.to_string(),
+            side,
+            price: 0.42,
+            size: 517.24,
+        }
+    }
+
+    fn app_with_history() -> App {
+        let mut app = app_with_positions();
+        app.positions_show_history = true;
+        app.fills_loaded = true;
+        app.fills = vec![
+            fill(
+                Side::Buy,
+                "Gen.G",
+                "Game Handicap: GEN (-1.5) vs Bilibili Gaming (+1.5)",
+            ),
+            fill(Side::Sell, "FURIA", "Counter-Strike: Legacy vs FURIA (BO3)"),
+        ];
+        app.fills_list_state.select(Some(0));
+        app.closed_realized_pnl = Some(-3.5);
+        app
+    }
+
+    const SIZES: [(u16, u16); 3] = [(80, 24), (100, 30), (140, 42)];
+
+    /// The Positions tab as a `w`×`h` terminal shows it: inside the app's
+    /// margin, tab bar and status bar, with the right margin trimmed off.
+    fn window_rows(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        use ratatui::{backend::TestBackend, Terminal};
+        app.active_tab = crate::tui::Tab::Positions;
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| crate::tui::ui::render(f, app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .map(|row| row.trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn history_panel_shows_every_column_at_every_size() {
+        for (w, h) in SIZES {
+            let rows = window_rows(&mut app_with_history(), w, h);
+            let text = rows.join("\n");
+            assert!(text.contains(" History · 2 fills "), "{w}x{h}:\n{text}");
+            assert!(!text.contains("Open Orders"), "{w}x{h}:\n{text}");
+            let header = rows
+                .iter()
+                .find(|r| r.contains("Time") && r.contains("Side"))
+                .unwrap_or_else(|| panic!("no header at {w}x{h}:\n{text}"));
+            for col in ["Outcome", "Market", "Price", "Size", "Value"] {
+                assert!(header.contains(col), "{w}x{h} missing {col}: {header}");
+            }
+            // 517.24 shares × 0.42 = $217.24, flush against the right border.
+            let buy = rows.iter().find(|r| r.contains("BUY")).unwrap();
+            for cell in ["Gen.G", "Game Handicap", "0.4200", "517.24"] {
+                assert!(buy.contains(cell), "{w}x{h} missing {cell}: {buy}");
+            }
+            assert!(buy.ends_with("$217.24│"), "{w}x{h}: {buy}");
+            assert!(text.contains("SELL"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn history_panel_states_are_explicit() {
+        let mut app = app_with_history();
+        app.fills.clear();
+        app.fills_loaded = false;
+        assert!(window_rows(&mut app, 80, 24)
+            .join("\n")
+            .contains("Loading…"));
+
+        app.fills_loaded = true;
+        assert!(window_rows(&mut app, 80, 24)
+            .join("\n")
+            .contains("No fills yet."));
+
+        app.fills_error = Some("HTTP 503: upstream\n  Hint: retry".to_string());
+        let text = window_rows(&mut app, 80, 24).join("\n");
+        assert!(
+            text.contains("History unavailable — HTTP 503: upstream"),
+            "{text}"
+        );
+
+        // A failed refresh keeps the fills that were already there.
+        let mut app = app_with_history();
+        app.fills_error = Some("HTTP 503".to_string());
+        let text = window_rows(&mut app, 80, 24).join("\n");
+        assert!(
+            text.contains("refresh failed") && text.contains("BUY"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn summary_shows_realized_next_to_unrealized_at_every_size() {
+        for (w, h) in SIZES {
+            let mut app = app_with_history();
+            let rows = window_rows(&mut app, w, h);
+            let headings = rows.iter().find(|r| r.contains("Unrealized P&L")).unwrap();
+            assert!(
+                headings.contains("Unrealized P&L  ") && headings.contains("Realized P&L  "),
+                "{w}x{h}: {headings}"
+            );
+            // Closed positions -3.50 plus 0 booked on the two still held.
+            assert!(rows.join("\n").contains("-$3.50"), "{w}x{h}");
+
+            // Not loaded yet: a dash, never a zero that reads as a result.
+            app.closed_realized_pnl = None;
+            let rows = window_rows(&mut app, w, h);
+            let i = rows
+                .iter()
+                .position(|r| r.contains("Realized P&L"))
+                .unwrap();
+            assert!(rows[i + 1].contains("—"), "{w}x{h}: {}", rows[i + 1]);
+        }
     }
 }

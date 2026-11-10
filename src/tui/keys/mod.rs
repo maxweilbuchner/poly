@@ -168,7 +168,8 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
             if app.positions_refreshed_at.is_none() {
                 app.loading = true;
                 tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
-                tasks::spawn_load_orders(client, tx.clone());
+                tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
+                tasks::spawn_load_history(client, tx.clone());
             }
         }
         Tab::Balance => {
@@ -360,6 +361,45 @@ mod tests {
             let (msg, _, is_err) = app.flash.as_ref().expect("flash");
             assert!(*is_err && msg.contains("Protocol V2"), "'{c}': {msg}");
         }
+    }
+
+    #[tokio::test]
+    async fn h_swaps_orders_for_history_and_scrolls_it() {
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.fills = (0..3)
+            .map(|i| crate::types::Fill {
+                timestamp: i,
+                market: "m".into(),
+                outcome: "Yes".into(),
+                side: Side::Buy,
+                price: 0.5,
+                size: 5.0,
+            })
+            .collect();
+        app.fills_list_state.select(Some(0));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        handle_key(&mut app, key(KeyCode::Char('h')), test_client(), &tx);
+        assert!(app.positions_show_history);
+
+        // Focus the bottom panel: j/k now walk the fills, clamped at both ends.
+        handle_key(&mut app, key(KeyCode::Tab), test_client(), &tx);
+        for _ in 0..5 {
+            handle_key(&mut app, key(KeyCode::Char('j')), test_client(), &tx);
+        }
+        assert_eq!(app.fills_list_state.selected(), Some(2));
+        handle_key(&mut app, key(KeyCode::Char('k')), test_client(), &tx);
+        assert_eq!(app.fills_list_state.selected(), Some(1));
+
+        // Orders are off screen, so the cancel keys must not reach them.
+        handle_key(&mut app, key(KeyCode::Char('C')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+
+        handle_key(&mut app, key(KeyCode::Char('h')), test_client(), &tx);
+        assert!(!app.positions_show_history);
+        handle_key(&mut app, key(KeyCode::Char('C')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::CancelAllConfirm));
     }
 
     #[tokio::test]

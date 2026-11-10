@@ -274,21 +274,30 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             }
         },
         Tab::Positions => {
-            push_hint(&mut s, "↑↓", "navigate");
-            if app.positions_focus_orders {
-                push_hint(&mut s, "c", "cancel");
-                push_hint(&mut s, "C", "cancel all");
-                push_hint(&mut s, "Tab", "positions");
+            // Kept to what fits beside the version at 80 columns; the rest
+            // (↑↓, A, Tab, r, q) is on the help screen.
+            let h_label = if app.positions_show_history {
+                "orders"
             } else {
-                push_hint(&mut s, "b", "buy");
-                push_hint(&mut s, "s", "sell");
+                "history"
+            };
+            if !app.positions_focus_orders {
+                push_hint(&mut s, "b/s", "trade");
                 push_hint(&mut s, "x", "close");
                 push_hint(&mut s, "R", "redeem");
-                push_hint(&mut s, "A", "redeem all");
-                push_hint(&mut s, "Tab", "orders");
+                push_hint(&mut s, "h", h_label);
+            } else if app.positions_show_history {
+                push_hint(&mut s, "↑↓", "scroll");
+                push_hint(&mut s, "h", h_label);
+                push_hint(&mut s, "Tab", "positions");
+                push_hint(&mut s, "r", "refresh");
+            } else {
+                push_hint(&mut s, "c", "cancel");
+                push_hint(&mut s, "C", "cancel all");
+                push_hint(&mut s, "h", h_label);
+                push_hint(&mut s, "Tab", "positions");
             }
-            push_hint(&mut s, "r", "refresh");
-            push_hint(&mut s, "q", "menu");
+            push_hint(&mut s, "?", "help");
         }
         Tab::Balance => {
             push_hint(&mut s, "r", "refresh");

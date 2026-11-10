@@ -11,7 +11,7 @@ use tokio::sync::Semaphore;
 use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
-    Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
+    Fill, Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
     PlaceOrderParams, Position, PriceLevel, PricePoint, Side,
 };
 
@@ -1305,6 +1305,138 @@ impl PolyClient {
         }
 
         Ok(positions)
+    }
+
+    // ── Trade history ─────────────────────────────────────────────────────────
+
+    /// Most recent fills of the authenticated user, newest first.
+    pub async fn get_fills(&self, limit: usize) -> Result<Vec<Fill>> {
+        let (_auth, wallet) = self.require_auth()?;
+        let address = self.funder_address.unwrap_or(wallet.address());
+        self.get_fills_for_address(&format!("{:#x}", address), limit)
+            .await
+    }
+
+    /// Most recent fills of `address` from Data API v2 `/v2/trades` (public),
+    /// newest first; one page of at most `limit` (≤ 1000) rows.
+    pub async fn get_fills_for_address(&self, address: &str, limit: usize) -> Result<Vec<Fill>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Option<Vec<RawTrade>>,
+        }
+        #[derive(Deserialize)]
+        struct RawTrade {
+            #[serde(default)]
+            side: String,
+            #[serde(default)]
+            size: Option<serde_json::Value>,
+            #[serde(default)]
+            price: Option<serde_json::Value>,
+            #[serde(default)]
+            timestamp: i64,
+            #[serde(default)]
+            title: String,
+            #[serde(default)]
+            outcome: String,
+        }
+
+        // `taker_only` defaults to true, which hides fills of the wallet's own
+        // resting orders.
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/v2/trades", self.data_url),
+            &[
+                ("user", address.to_string()),
+                ("limit", limit.min(1000).to_string()),
+                ("taker_only", "false".to_string()),
+            ],
+        )
+        .map_err(AppError::other)?;
+        let page: Page = self.api_get(url.as_str()).await?;
+        Ok(page
+            .data
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|t| {
+                let side = match t.side.as_str() {
+                    "BUY" => Side::Buy,
+                    "SELL" => Side::Sell,
+                    _ => return None,
+                };
+                Some(Fill {
+                    timestamp: t.timestamp,
+                    market: t.title,
+                    outcome: t.outcome,
+                    side,
+                    price: parse_value_f64(&t.price).unwrap_or(0.0),
+                    size: parse_value_f64(&t.size).unwrap_or(0.0),
+                })
+            })
+            .collect())
+    }
+
+    /// Realized P&L of the authenticated user's closed positions; see
+    /// [`get_closed_realized_pnl_for_address`](Self::get_closed_realized_pnl_for_address).
+    pub async fn get_closed_realized_pnl(&self) -> Result<Option<f64>> {
+        let (_auth, wallet) = self.require_auth()?;
+        let address = self.funder_address.unwrap_or(wallet.address());
+        self.get_closed_realized_pnl_for_address(&format!("{:#x}", address))
+            .await
+    }
+
+    /// Sum of the API's per-position `realized_pnl` over the positions
+    /// `address` no longer holds (`/v2/positions?status=CLOSED`). `None` when
+    /// the wallet has more closed positions than `MAX_PAGES` pages, because a
+    /// partial sum would be a wrong total.
+    pub async fn get_closed_realized_pnl_for_address(&self, address: &str) -> Result<Option<f64>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Option<Vec<RawClosed>>,
+            #[serde(default)]
+            pagination: Option<Pagination>,
+        }
+        #[derive(Deserialize)]
+        struct Pagination {
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct RawClosed {
+            #[serde(default)]
+            realized_pnl: Option<serde_json::Value>,
+        }
+
+        const MAX_PAGES: usize = 10;
+        let mut total = 0.0;
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut params = vec![
+                ("user", address.to_string()),
+                ("status", "CLOSED".to_string()),
+                ("limit", "1000".to_string()),
+            ];
+            if let Some(c) = cursor.take() {
+                params.push(("cursor", c));
+            }
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/v2/positions", self.data_url),
+                &params,
+            )
+            .map_err(AppError::other)?;
+            let page: Page = self.api_get(url.as_str()).await?;
+            total += page
+                .data
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| parse_value_f64(&p.realized_pnl))
+                .sum::<f64>();
+            cursor = page.pagination.and_then(|p| p.next_cursor);
+            if cursor.is_none() {
+                return Ok(Some(total));
+            }
+        }
+        Ok(None)
     }
 
     /// After a failed placement attempt, check whether the order actually landed.

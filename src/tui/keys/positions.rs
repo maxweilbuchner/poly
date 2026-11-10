@@ -25,10 +25,21 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('r') => {
             app.loading = true;
             tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
-            tasks::spawn_load_orders(client, tx.clone());
+            tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
+            tasks::spawn_load_history(client, tx.clone());
+        }
+        // h — bottom panel: open orders ↔ trade history
+        KeyCode::Char('h') => {
+            app.positions_show_history = !app.positions_show_history;
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if app.positions_focus_orders {
+            if app.positions_focus_orders && app.positions_show_history {
+                let len = app.fills.len();
+                if len > 0 {
+                    let i = app.fills_list_state.selected().unwrap_or(0);
+                    app.fills_list_state.select(Some((i + 1).min(len - 1)));
+                }
+            } else if app.positions_focus_orders {
                 let len = app.orders.len();
                 if len > 0 {
                     let i = app.orders_list_state.selected().unwrap_or(0);
@@ -43,7 +54,12 @@ pub(super) fn handle_positions_key(
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            if app.positions_focus_orders {
+            if app.positions_focus_orders && app.positions_show_history {
+                if !app.fills.is_empty() {
+                    let i = app.fills_list_state.selected().unwrap_or(0);
+                    app.fills_list_state.select(Some(i.saturating_sub(1)));
+                }
+            } else if app.positions_focus_orders {
                 let i = app.orders_list_state.selected().unwrap_or(0);
                 app.orders_list_state.select(Some(i.saturating_sub(1)));
             } else {
@@ -51,6 +67,9 @@ pub(super) fn handle_positions_key(
                 app.positions_list_state.select(Some(i.saturating_sub(1)));
             }
         }
+        // Order actions need the orders on screen: not while History covers them.
+        KeyCode::Char('c') | KeyCode::Char('C')
+            if app.positions_focus_orders && app.positions_show_history => {}
         KeyCode::Char('c') if app.positions_focus_orders => {
             if let Some(idx) = app.orders_list_state.selected() {
                 if let Some(order) = app.orders.get(idx) {

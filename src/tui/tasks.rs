@@ -357,6 +357,24 @@ pub fn spawn_load_orders(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>)
     });
 }
 
+/// How many of the most recent fills the History panel lists.
+pub const HISTORY_FILLS: usize = 200;
+
+/// Load the trade history shown on the Positions tab. Failures go to the
+/// panel itself (`HistoryError`), not the shared error flash.
+pub fn spawn_load_history(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
+    tokio::spawn(async move {
+        let (fills, realized) = tokio::join!(
+            client.get_fills(HISTORY_FILLS),
+            client.get_closed_realized_pnl()
+        );
+        let _ = tx.send(match fills {
+            Ok(f) => AppEvent::HistoryLoaded(f, realized.ok().flatten()),
+            Err(e) => AppEvent::HistoryError(e.to_string()),
+        });
+    });
+}
+
 pub fn spawn_load_balance(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
     tokio::spawn(async move {
         let balance = client.get_balance().await.unwrap_or(0.0);

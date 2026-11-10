@@ -61,7 +61,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Tab | Key | Description |
 |---|---|---|
 | Markets | `1` | Browse, search, filter, and star markets |
-| Positions | `2` | View open positions and orders, close/cancel/redeem |
+| Positions | `2` | View open positions, orders and trade history with realized P&L, close/cancel/redeem |
 | Balance | `3` | Cash, allowance, positions, net worth summary + chart |
 | Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
@@ -95,6 +95,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `b`/`s` buy more / sell, `x` close at market
 - `c` cancel order, `C` cancel all orders
 - `R` redeem resolved position, `A` redeem all redeemable
+- `h` switch the bottom panel between open orders and trade history (latest 200 fills)
 
 **Balance**
 - `r` refresh balance

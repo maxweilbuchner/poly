@@ -417,6 +417,18 @@ pub struct App {
     pub positions_list_state: ratatui::widgets::ListState,
     pub orders_list_state: ratatui::widgets::ListState,
 
+    // Trade history — the Positions tab's bottom panel shows it in place of
+    // open orders while `positions_show_history` is set.
+    pub positions_show_history: bool,
+    pub fills: Vec<crate::types::Fill>,
+    /// A history load has finished (with fills or an error) at least once.
+    pub fills_loaded: bool,
+    /// Why the last history load failed; cleared by the next good one.
+    pub fills_error: Option<String>,
+    pub fills_list_state: ratatui::widgets::ListState,
+    /// Realized P&L of positions no longer held; `None` until loaded.
+    pub closed_realized_pnl: Option<f64>,
+
     // Balance
     pub balance: Option<f64>,
     pub allowance: Option<f64>,
@@ -620,6 +632,13 @@ impl App {
             positions_focus_orders: false,
             positions_list_state: ratatui::widgets::ListState::default(),
             orders_list_state: ratatui::widgets::ListState::default(),
+
+            positions_show_history: false,
+            fills: Vec::new(),
+            fills_loaded: false,
+            fills_error: None,
+            fills_list_state: ratatui::widgets::ListState::default(),
+            closed_realized_pnl: None,
 
             balance: None,
             allowance: None,
@@ -1093,6 +1112,18 @@ pub(crate) fn format_signed_pnl(v: f64) -> String {
     }
 }
 
+/// Format a signed dollar amount to the cent: `+$1.90`, `-$11.00`. Amounts
+/// that round to zero render as `$0.00` rather than `-$0.00`.
+pub(crate) fn format_signed_usd(v: f64) -> String {
+    if v.abs() < 0.005 {
+        "$0.00".to_string()
+    } else if v > 0.0 {
+        format!("+${:.2}", v)
+    } else {
+        format!("-${:.2}", -v)
+    }
+}
+
 pub(crate) fn market_category(m: &crate::types::Market) -> Option<&'static str> {
     market_category_from_parts(&m.question, &m.slug)
 }
@@ -1362,6 +1393,9 @@ pub enum AppEvent {
     OrderBookUpdated(Vec<(String, OrderBook)>),
     PositionsLoaded(Vec<Position>),
     OrdersLoaded(Vec<Order>),
+    /// Trade history loaded: (fills newest first, realized P&L of closed positions).
+    HistoryLoaded(Vec<crate::types::Fill>, Option<f64>),
+    HistoryError(String),
     BalanceLoaded(f64, f64),
     OrderPlaced(String),
     OrderCancelled(String),

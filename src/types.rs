@@ -179,6 +179,18 @@ pub struct Position {
     pub protocol_v2: bool,
 }
 
+/// One executed trade of a wallet, from Data API v2 `/v2/trades`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Fill {
+    /// Block timestamp of the fill, epoch seconds.
+    pub timestamp: i64,
+    pub market: String,
+    pub outcome: String,
+    pub side: Side,
+    pub price: f64,
+    pub size: f64,
+}
+
 /// Terminal-ish fill state of a single order, fetched from `/data/order/<id>`.
 /// Shown by `poly order`.
 #[allow(dead_code)]
