@@ -932,6 +932,78 @@ mod tests {
         assert_eq!(market_category(&m), None);
     }
 
+    #[test]
+    fn market_category_nominations_and_elections_are_politics() {
+        for (q, slug) in [
+            (
+                "Will Oprah Winfrey win the 2028 Democratic presidential nomination?",
+                "will-oprah-winfrey-win-the-2028-democratic-presidential-nomination",
+            ),
+            (
+                "Will J.D. Vance win the 2028 Republican presidential nomination?",
+                "will-jd-vance-win-the-2028-republican-presidential-nomination",
+            ),
+            (
+                "Will the Democratic Party win the 2028 US presidential election?",
+                "will-the-democratic-party-win-the-2028-us-presidential-election",
+            ),
+            (
+                "Will Kuomintang (KMT) win the most head of local government elections in the 2026 Taiwan local elections?",
+                "will-kuomintang-kmt-win-the-most-head-of-local-government-elections-in-the-2026-taiwan-local-elections",
+            ),
+        ] {
+            assert_eq!(market_category_from_parts(q, slug), Some("Politics"), "{q}");
+        }
+    }
+
+    #[test]
+    fn market_category_season_and_match_winners_stay_sports() {
+        for (q, slug) in [
+            (
+                "Will Shakhtar Donetsk win the 2026-27 UEFA Champions League?",
+                "will-shakhtar-donetsk-win-the-202627-uefa-champions-league",
+            ),
+            (
+                "Will Paris FC win on 2026-11-10?",
+                "fl1-par-mon-2026-11-10-par",
+            ),
+            (
+                "Will Scottie Scheffler win the 2027 Masters?",
+                "will-scottie-scheffler-win-the-2027-masters",
+            ),
+            (
+                "Will Ukraine win the 2026 FIFA World Cup?",
+                "will-ukraine-win-the-2026-fifa-world-cup",
+            ),
+            (
+                "Who will be the first selection in the 2027 NFL draft?",
+                "first-selection-2027-nfl-draft",
+            ),
+        ] {
+            assert_eq!(market_category_from_parts(q, slug), Some("Sports"), "{q}");
+        }
+    }
+
+    #[test]
+    fn market_category_leaves_tweet_and_stream_markets_unlabelled() {
+        for (q, slug) in [
+            (
+                "Will Elon Musk post 260-279 tweets from November 3 to November 10, 2026?",
+                "elon-musk-of-tweets-november-3-november-10-2026-260-279",
+            ),
+            (
+                "Will Kai Cenat finish his GTA marathon by November 10?",
+                "will-kai-cenat-finish-his-gta-marathon-by-november-10-20261105",
+            ),
+            (
+                "Will Kai Cenat finish his GTA marathon by November 11, 7:59 AM ET?",
+                "will-kai-cenat-finish-his-gta-marathon-by-november-11-759-am-et",
+            ),
+        ] {
+            assert_eq!(market_category_from_parts(q, slug), None, "{q}");
+        }
+    }
+
     // ── Positions focus toggle ───────────────────────────────────────────────
 
     #[test]

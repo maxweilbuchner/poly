@@ -957,6 +957,21 @@ pub(crate) fn market_category_from_parts(question: &str, slug: &str) -> Option<&
         return Some("Finance");
     }
 
+    // Politics: electoral contests, checked ahead of Sports because its generic
+    // "win the 202…" phrasing also matches "win the 2028 … nomination". The
+    // leading space/hyphen keeps "selection" (drafts) out. Everything else
+    // political stays below Sports so "Will Ukraine win the World Cup?" is Sports.
+    let electoral_kw = [
+        "presidential",
+        " election",
+        "-election",
+        "democratic nomin",
+        "republican nomin",
+    ];
+    if electoral_kw.iter().any(|k| q.contains(k) || s.contains(k)) {
+        return Some("Politics");
+    }
+
     // Sports: question-level keywords for leagues/sports not caught by slug
     let sports_q_kw = [
         "nba",
