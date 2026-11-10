@@ -137,9 +137,15 @@ fn collected_lines(app: &App, compact: bool) -> Vec<Line<'static>> {
             lines.push(Line::from(vec![Span::raw("  "), loading_or_empty(app)]));
         }
     }
-    if let Some(err) = &app.snapshot_error {
+    // One line for errors, so the panel keeps its height.
+    let error = match (&app.analytics_error, &app.snapshot_error) {
+        (Some(err), _) => Some(format!("  Database read failed: {}", err)),
+        (None, Some(err)) => Some(format!("  Last pull failed: {}", err)),
+        (None, None) => None,
+    };
+    if let Some(error) = error {
         lines.push(Line::from(Span::styled(
-            format!("  Last pull failed: {}", err),
+            error,
             Style::default().fg(theme::ERROR),
         )));
     }
@@ -184,6 +190,8 @@ fn loading_or_empty(app: &App) -> Span<'static> {
             format!("{} Reading the database…", spinner(app)),
             Style::default().fg(theme::DIM),
         )
+    } else if app.analytics_error.is_some() {
+        dim("Could not read the database — press r to retry.".to_string())
     } else {
         dim("No data yet — press p to pull a market snapshot.".to_string())
     }

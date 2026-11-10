@@ -370,6 +370,7 @@ pub fn test_app() -> App {
         resolutions_new_last_run: 0,
         analytics_stats: None,
         analytics_loading: false,
+        analytics_error: None,
         calibration_fetch_done: 0,
         calibration_fetch_total: 0,
         auth_warning: None,
@@ -1006,5 +1007,43 @@ mod tests {
         // Once the retry delay has passed the snapshot is due again.
         app.snapshot_retry_at = Some(Instant::now() - Duration::from_secs(1));
         assert!(app.snapshot_due());
+    }
+
+    // ── Analytics read errors ────────────────────────────────────────────────
+
+    #[test]
+    fn unreadable_database_is_an_error_not_an_empty_dataset() {
+        // A directory can't be opened as a database.
+        assert!(tasks::read_analytics_stats(&std::env::temp_dir()).is_err());
+    }
+
+    #[test]
+    fn analytics_error_keeps_the_previous_figures() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = test_app();
+        app.analytics_loading = true;
+        app.analytics_stats = Some(AnalyticsStats {
+            snapshot_rows: 42,
+            ..Default::default()
+        });
+
+        events::handle_event(
+            &mut app,
+            AppEvent::AnalyticsError("database is locked".into()),
+            Arc::clone(&client),
+            &tx,
+        );
+        assert!(!app.analytics_loading);
+        assert_eq!(app.analytics_error.as_deref(), Some("database is locked"));
+        assert_eq!(app.analytics_stats.as_ref().unwrap().snapshot_rows, 42);
+
+        events::handle_event(
+            &mut app,
+            AppEvent::AnalyticsComputed(Box::default()),
+            client,
+            &tx,
+        );
+        assert!(app.analytics_error.is_none());
     }
 }

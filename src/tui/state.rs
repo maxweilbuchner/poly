@@ -371,6 +371,8 @@ pub struct App {
     pub analytics_stats: Option<AnalyticsStats>,
     pub analytics_loading: bool,
     /// Progress of the in-flight calibration price fetch (done, total). Both 0 when idle.
+    /// Why the last database read for this tab failed; cleared by the next good one.
+    pub analytics_error: Option<String>,
     pub calibration_fetch_done: usize,
     pub calibration_fetch_total: usize,
 
@@ -503,6 +505,7 @@ impl App {
 
             analytics_stats: None,
             analytics_loading: false,
+            analytics_error: None,
             calibration_fetch_done: 0,
             calibration_fetch_total: 0,
 
@@ -1001,6 +1004,7 @@ pub enum AppEvent {
 
     /// Analytics computation finished.
     AnalyticsComputed(Box<AnalyticsStats>),
+    AnalyticsError(String),
 
     /// Calibration price fetch progress: (fetched_so_far, total_pending).
     CalibrationFetchProgress(usize, usize),

@@ -354,6 +354,15 @@ pub(super) fn handle_event(
 
         AppEvent::AnalyticsComputed(stats) => {
             app.analytics_stats = Some(*stats);
+            app.analytics_error = None;
+            app.analytics_loading = false;
+            app.calibration_fetch_done = 0;
+            app.calibration_fetch_total = 0;
+        }
+
+        AppEvent::AnalyticsError(msg) => {
+            // Keep the previous figures: a failed read says nothing about the data.
+            app.analytics_error = Some(msg);
             app.analytics_loading = false;
             app.calibration_fetch_done = 0;
             app.calibration_fetch_total = 0;

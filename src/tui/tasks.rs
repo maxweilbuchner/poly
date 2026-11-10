@@ -488,8 +488,15 @@ pub fn spawn_compute_analytics(
     tokio::spawn(async move {
         // Render whatever's already in the DB immediately so the tab stops
         // showing "Computing analytics…" before the network fetch finishes.
-        let stats = compute_analytics_stats(db_path.clone()).await;
-        let _ = tx.send(AppEvent::AnalyticsComputed(Box::new(stats)));
+        match compute_analytics_stats(db_path.clone()).await {
+            Ok(stats) => {
+                let _ = tx.send(AppEvent::AnalyticsComputed(Box::new(stats)));
+            }
+            Err(e) => {
+                let _ = tx.send(AppEvent::AnalyticsError(e));
+                return;
+            }
+        }
 
         // ── Calibration price fetch ───────────────────────────────────────────
         // Fetch CLOB price-history for resolved markets that don't yet have a
@@ -574,8 +581,10 @@ pub fn spawn_compute_analytics(
         }
 
         if new_prices_total > 0 {
-            let stats = compute_analytics_stats(db_path).await;
-            let _ = tx.send(AppEvent::AnalyticsComputed(Box::new(stats)));
+            let _ = tx.send(match compute_analytics_stats(db_path).await {
+                Ok(stats) => AppEvent::AnalyticsComputed(Box::new(stats)),
+                Err(e) => AppEvent::AnalyticsError(e),
+            });
         } else {
             // Still need to clear the calibration-fetch spinner.
             let _ = tx.send(AppEvent::CalibrationFetchProgress(0, 0));
@@ -583,30 +592,29 @@ pub fn spawn_compute_analytics(
     });
 }
 
-async fn compute_analytics_stats(db_path: std::path::PathBuf) -> AnalyticsStats {
-    tokio::task::spawn_blocking(move || {
-        let mut s = AnalyticsStats {
-            db_bytes: std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0),
-            ..Default::default()
-        };
-        let Ok(conn) = crate::db::open(&db_path) else {
-            return s;
-        };
-        if let Ok((rows, markets, first)) = crate::db::query_dataset_summary(&conn) {
-            s.snapshot_rows = rows;
-            s.markets_tracked = markets;
-            s.first_snapshot = first;
-        }
-        if let Ok((yes, no, other)) = crate::db::query_resolution_counts(&conn) {
-            (s.res_yes, s.res_no, s.res_other) = (yes, no, other);
-        }
-        if let Ok(c) = crate::db::query_calibration(&conn, CALIBRATION_HOURS) {
-            s.calibration = c;
-        }
-        s
+async fn compute_analytics_stats(db_path: std::path::PathBuf) -> Result<AnalyticsStats, String> {
+    tokio::task::spawn_blocking(move || read_analytics_stats(&db_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Read the Analytics figures. Any failure is returned rather than read as
+/// zeros: a locked database must not look like an empty one.
+pub(super) fn read_analytics_stats(db_path: &std::path::Path) -> rusqlite::Result<AnalyticsStats> {
+    let conn = crate::db::open(db_path)?;
+    let (snapshot_rows, markets_tracked, first_snapshot) = crate::db::query_dataset_summary(&conn)?;
+    let (res_yes, res_no, res_other) = crate::db::query_resolution_counts(&conn)?;
+    Ok(AnalyticsStats {
+        snapshot_rows,
+        markets_tracked,
+        first_snapshot,
+        db_bytes: std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0),
+        res_yes,
+        res_no,
+        res_other,
+        calibration: crate::db::query_calibration(&conn, CALIBRATION_HOURS)?,
     })
-    .await
-    .unwrap_or_default()
 }
 
 pub fn spawn_snapshot_markets(
