@@ -101,13 +101,15 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - Opens as a limit order (GTC) priced at the touch on your own side — the best bid for a buy, the best ask for a sell — so it joins the queue instead of crossing
 - `Tab` next field, `Space` cycle order type from any field (Limit GTC → Market → FOK → IOC)
 - With the price focused: `↑`/`↓` or `+`/`-` move it one tick of the market, `]`/`[` jump to the next book level up / down. The ladder marks the level at your price, and the form says where the order would sit (joins bid, improves bid by 1 tick, crosses)
-- The form shows your cash (or held shares when selling), cost and fee, and for a buy the payout if the outcome wins, profit, return and break-even chance; for a sell, proceeds and P&L against your average price. A cost above your cash turns red
+- The form shows your cash (or held shares when selling), cost and fee, and for a buy the payout if the outcome wins, profit, return and break-even chance; for a sell, proceeds and P&L against your average price. A cost above your cash turns red. Without credentials the cash line reads `—  (not connected)`
+- A limit price that is not on the market's tick is refused before it is sent, with the nearest valid prices below and above
 - `m` fill max size (cash balance for buy, held shares for sell)
 - `d` toggle dry-run, `r` refresh the book, `Enter` submit, `Esc` cancel
-- Market orders, and limit orders priced at or through the other side of the book, fill at once: `Enter` first shows a confirmation with the estimated average and worst fill price and total cost. `y`/`Enter` sends, `Esc` goes back to the form
+- Market orders, and limit orders priced at or through the other side of the book, fill at once: `Enter` first shows a confirmation with the estimated average and worst fill price, the number of book levels and the total cost. `y`/`Enter` sends, `Esc` goes back to the form
+- A market order is sent fill-or-kill at the deepest book level needed to fill its whole size, so it can take more than the best level. It is refused, with the reason, when the book cannot fill the size or when that level is more than `[tui] market_max_slippage` (default 0.02 = 2¢) from the best price. The price is taken from the book again when you confirm; if it got worse in the meantime the confirmation shows the new price and asks once more
 
 **Positions**
-- `b`/`s` buy more / sell, `x` close at market
+- `b`/`s` buy more / sell, `x` close at market — priced like a market order: the whole position, fill-or-kill, down to the deepest bid it needs and within `market_max_slippage`
 - `c` cancel the highlighted order, `C` cancel all orders — both ask for confirmation
 - `R` redeem resolved position, `A` redeem all redeemable
 - `h` switch the bottom panel between open orders and trade history (latest 200 fills)
@@ -232,6 +234,7 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 # refresh_interval_secs = 30
 # max_markets = 2500
 # default_dry_run = false
+# market_max_slippage = 0.02  # how far past the best price a market order may reach (0.02 = 2¢)
 # alert_bell = true        # ring the terminal bell when a price alert fires
 ```
 

@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -210,7 +210,15 @@ fn render_root_menu(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
-    let modal = centered_rect(46, 40, area);
+    // Sized for its rows, not the window: every line shows at 80x24.
+    let w = 48.min(area.width.saturating_sub(4));
+    let h = 14.min(area.height.saturating_sub(2));
+    let modal = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
     f.render_widget(Clear, modal);
 
     let block = Block::bordered()
@@ -235,13 +243,17 @@ fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
     let size: f64 = app.order_form.size_input.parse().unwrap_or(0.0);
     let outcome = &app.order_form.outcome_name;
 
-    let price_str = match app.order_form.market_price {
-        Some(p) => format!("{:.4}", p),
+    // The quote Enter sends: the bids the whole position needs, or why not.
+    let quote = order::form_book(app).map(|_| order::market_quote(app));
+    let fill = quote.as_ref().and_then(|q| q.as_ref().ok());
+    let price_str = match &quote {
+        Some(Ok(fp)) => format!("{:.4} avg", fp.avg_price),
+        Some(Err(_)) => "—".to_string(),
         None if app.order_form.market_price_failed => "fetch failed  [r retry]".to_string(),
         None => "loading…".to_string(),
     };
 
-    let proceeds = app.order_form.market_price.map(|p| size * p);
+    let proceeds = fill.map(|fp| fp.total_cost);
     let avg_price = pos.map(|p| p.avg_price).unwrap_or(0.0);
     let cost_basis = avg_price * size;
     let pnl = proceeds.map(|pr| pr - cost_basis);
@@ -277,9 +289,23 @@ fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
         Span::styled("  At market  ", Style::default().fg(theme::VERY_DIM)),
         Span::styled(price_str, Style::default().fg(theme::TEXT)),
     ]));
+    if let Some(fp) = fill {
+        lines.push(Line::from(vec![
+            Span::styled("  Worst      ", Style::default().fg(theme::VERY_DIM)),
+            Span::styled(
+                format!(
+                    "{:.4} · {} level{}",
+                    fp.worst_price,
+                    fp.levels_used,
+                    if fp.levels_used == 1 { "" } else { "s" }
+                ),
+                Style::default().fg(theme::TEXT),
+            ),
+        ]));
+    }
     if let Some(avg) = pos.map(|p| p.avg_price) {
         lines.push(Line::from(vec![
-            Span::styled("  Avg price  ", Style::default().fg(theme::VERY_DIM)),
+            Span::styled("  Entry avg  ", Style::default().fg(theme::VERY_DIM)),
             Span::styled(format!("{:.4}", avg), Style::default().fg(theme::DIM)),
         ]));
     }
@@ -300,7 +326,17 @@ fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
         ]));
     }
 
-    f.render_widget(Paragraph::new(lines), sections[1]);
+    if let Some(Err(why)) = &quote {
+        lines.push(Line::from(Span::styled(
+            format!("  {}. Nothing will be sent.", why),
+            Style::default().fg(theme::RED),
+        )));
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        sections[1],
+    );
 
     let footer = Paragraph::new(Line::from(vec![
         Span::styled(

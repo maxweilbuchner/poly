@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::screens::order as form;
 
 pub(super) fn handle_positions_key(
     app: &mut App,
@@ -108,6 +109,9 @@ pub(super) fn handle_positions_key(
                     }
                     let token_id = pos.token_id.clone();
                     app.close_confirm_pos_idx = Some(idx);
+                    // A book left from an earlier visit to the market is not
+                    // the one to price the close from: wait for the fetch.
+                    app.order_books.retain(|(_, b)| b.token_id != token_id);
                     app.order_form = OrderForm {
                         side: Some(Side::Sell),
                         token_id: token_id.clone(),
@@ -233,22 +237,27 @@ pub(super) fn handle_close_confirm_key(
             false
         }
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            let price = match app.order_form.market_price {
-                Some(p) => p,
-                None if app.order_form.market_price_failed => {
-                    app.set_flash("Price fetch failed — press r to retry");
-                    return false;
-                }
-                None => {
-                    app.set_flash("Market price still loading — wait a moment");
-                    return false;
-                }
-            };
             let size: f64 = app.order_form.size_input.parse().unwrap_or(0.0);
             if size <= 0.0 {
                 app.set_flash("Invalid position size");
                 return false;
             }
+            // Priced like the order form's market order: fill-or-kill at the
+            // deepest bid the whole position needs, within the slippage cap.
+            let price = match form::market_quote(app) {
+                Ok(fill) => fill.worst_price,
+                Err(why) => {
+                    let why = if form::form_book(app).is_some() {
+                        why
+                    } else if app.order_form.market_price_failed {
+                        "Price fetch failed — press r to retry".to_string()
+                    } else {
+                        "Market price still loading — wait a moment".to_string()
+                    };
+                    app.set_flash(why);
+                    return false;
+                }
+            };
             let token_id = app.order_form.token_id.clone();
             let neg_risk = app.order_form.neg_risk;
             if app.order_form.dry_run {

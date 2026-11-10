@@ -400,7 +400,9 @@ pub(super) fn handle_event(
             if book.token_id == app.order_form.token_id
                 && matches!(
                     app.current_screen(),
-                    Some(Screen::OrderEntry) | Some(Screen::OrderConfirm)
+                    Some(Screen::OrderEntry)
+                        | Some(Screen::OrderConfirm)
+                        | Some(Screen::CloseConfirm)
                 )
             {
                 app.order_form.prefill_price(&book);

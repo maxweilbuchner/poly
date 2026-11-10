@@ -1397,6 +1397,8 @@ pub(super) fn spawn_fetch_market_price(
                     Side::Buy => book.asks.first().map(|l| l.price),
                     Side::Sell => book.bids.first().map(|l| l.price),
                 };
+                // The book itself prices a market order past its best level.
+                let _ = tx.send(AppEvent::OrderFormBookLoaded(book));
                 match best {
                     Some(p) => {
                         let _ = tx.send(AppEvent::MarketPriceFetched(p));

@@ -181,10 +181,20 @@ fn submit_order(app: &mut App, client: Arc<PolyClient>, tx: &UnboundedSender<App
         return;
     };
     if needs_confirmation(app, &params) {
+        app.order_form.confirm_price = Some(params.price);
         app.screen_stack.push(Screen::OrderConfirm);
         return;
     }
     place_order(app, params, client, tx);
+}
+
+/// Whether a market order re-priced to `now` is worse for the user than the
+/// `shown` limit they confirmed: a higher buy, a lower sell.
+fn priced_worse(side: Side, shown: f64, now: f64) -> bool {
+    match side {
+        Side::Buy => now > shown + 5e-5,
+        Side::Sell => now < shown - 5e-5,
+    }
 }
 
 /// Whether the order takes liquidity the moment it is sent: a market order,
@@ -206,6 +216,18 @@ pub(super) fn handle_order_confirm_key(
             // Back to the form: a failed re-check leaves the user there.
             app.screen_stack.pop();
             if let Some(params) = validated_order(app) {
+                // A market order is re-priced from the book as it is now. If
+                // that is worse than the price confirmed, show it and ask again.
+                let shown = app.order_form.confirm_price.unwrap_or(params.price);
+                if app.order_form.market_order && priced_worse(params.side, shown, params.price) {
+                    app.order_form.confirm_price = Some(params.price);
+                    app.screen_stack.push(Screen::OrderConfirm);
+                    app.set_flash(format!(
+                        "Book moved: worst price is now {:.4} — confirm again",
+                        params.price
+                    ));
+                    return;
+                }
                 place_order(app, params, client, tx);
             }
         }
@@ -228,10 +250,12 @@ fn validated_order(app: &mut App) -> Option<PlaceOrderParams> {
     };
 
     let (price, order_type) = if app.order_form.market_order {
-        match app.order_form.market_price {
-            Some(p) => (p, OrderType::Fok),
-            None => {
-                app.set_flash("Market price still loading — wait a moment");
+        // Fill-or-kill at the deepest level the whole size needs, on the
+        // book as it is now.
+        match form::market_quote(app) {
+            Ok(fill) => (fill.worst_price, OrderType::Fok),
+            Err(why) => {
+                app.set_flash(why);
                 return None;
             }
         }
@@ -246,6 +270,13 @@ fn validated_order(app: &mut App) -> Option<PlaceOrderParams> {
         if !crate::types::is_valid_order_price(p) {
             app.set_flash(crate::types::ORDER_PRICE_RULE);
             return None;
+        }
+        // The CLOB rejects a price off the market's tick; say so here.
+        if let Some(tick) = app.order_form.tick_size {
+            if !form::on_tick(p, tick) {
+                app.set_flash(form::off_tick_message(p, tick));
+                return None;
+            }
         }
         (p, app.order_form.order_type)
     };
@@ -712,6 +743,261 @@ mod tests {
         press(&mut app, &[KeyCode::Enter]);
         assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
         assert_eq!(app.flash.as_ref().unwrap().0, "Minimum size is 5 shares");
+    }
+
+    /// A book with sized levels: `(price, size)`, best first.
+    fn sized(bids: &[(f64, f64)], asks: &[(f64, f64)]) -> OrderBook {
+        let levels = |l: &[(f64, f64)]| -> Vec<PriceLevel> {
+            l.iter()
+                .map(|&(price, size)| PriceLevel { price, size })
+                .collect()
+        };
+        OrderBook {
+            token_id: "tok".into(),
+            bids: levels(bids),
+            asks: levels(asks),
+        }
+    }
+
+    fn flash(app: &App) -> &str {
+        &app.flash.as_ref().expect("flash").0
+    }
+
+    #[tokio::test]
+    async fn an_off_tick_limit_price_is_refused_with_the_nearest_prices() {
+        for (tick, price, want) in [
+            (
+                0.01,
+                "0.645",
+                "Price 0.645 is off the 0.01 tick — nearest: 0.64 or 0.65",
+            ),
+            (
+                0.001,
+                "0.6405",
+                "Price 0.6405 is off the 0.001 tick — nearest: 0.640 or 0.641",
+            ),
+            (
+                0.0025,
+                "0.641",
+                "Price 0.641 is off the 0.0025 tick — nearest: 0.6400 or 0.6425",
+            ),
+        ] {
+            let mut app = opened(Side::Buy, book(&[0.64], &[0.66]));
+            app.order_form.tick_size = Some(tick);
+            type_size(&mut app, "50");
+            app.order_form.price_input = price.into();
+            let mut rx = press(&mut app, &[KeyCode::Enter]);
+            assert_eq!(app.current_screen(), Some(&Screen::OrderEntry), "{price}");
+            assert_eq!(flash(&app), want);
+            assert!(!app.loading && rx.try_recv().is_err(), "{price} was sent");
+        }
+
+        // Prices on the grid pass, float noise and all.
+        for (tick, price) in [
+            (0.01, "0.3"),
+            (0.01, "0.07"),
+            (0.001, "0.3"),
+            (0.001, "0.641"),
+            (0.0025, "0.3"),
+            (0.0025, "0.6425"),
+            (0.0025, "0.0075"),
+        ] {
+            let mut app = opened(Side::Buy, book(&[0.64], &[0.66]));
+            app.order_form.tick_size = Some(tick);
+            type_size(&mut app, "500");
+            app.order_form.price_input = price.into();
+            let params = validated_order(&mut app);
+            assert!(params.is_some(), "{price} on {tick}: {:?}", app.flash);
+        }
+
+        // Until the tick is known the price is left to the exchange, as before.
+        let mut app = opened(Side::Buy, book(&[0.64], &[0.66]));
+        assert_eq!(app.order_form.tick_size, None);
+        type_size(&mut app, "50");
+        app.order_form.price_input = "0.645".into();
+        assert_eq!(validated_order(&mut app).unwrap().price, 0.645);
+    }
+
+    #[tokio::test]
+    async fn a_market_order_sweeps_to_the_level_that_fills_it() {
+        // 150 against 100 at the best ask: limited at the second level.
+        let asks = [(0.66, 100.0), (0.67, 100.0)];
+        let mut app = opened(Side::Buy, sized(&[(0.64, 100.0)], &asks));
+        type_size(&mut app, "150");
+        app.order_form.market_order = true;
+        let params = validated_order(&mut app).expect("fills within the cap");
+        assert_eq!((params.price, params.size), (0.67, 150.0));
+        assert_eq!(params.order_type, OrderType::Fok);
+        // Whatever the best-price fetch reported is not what is sent.
+        app.order_form.market_price = Some(0.66);
+        assert_eq!(validated_order(&mut app).unwrap().price, 0.67);
+
+        // A sell walks the bids down.
+        let bids = [(0.64, 100.0), (0.63, 100.0)];
+        let mut app = opened(Side::Sell, sized(&bids, &[(0.66, 100.0)]));
+        type_size(&mut app, "150");
+        app.order_form.market_order = true;
+        assert_eq!(validated_order(&mut app).unwrap().price, 0.63);
+
+        // Worst price past the cap: refused on the form, nothing sent.
+        let asks = [(0.66, 100.0), (0.70, 100.0)];
+        let mut app = opened(Side::Buy, sized(&[], &asks));
+        type_size(&mut app, "150");
+        app.order_form.market_order = true;
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert_eq!(
+            flash(&app),
+            "Worst price 0.7000 is 0.0400 past best 0.6600 (cap 0.0200)"
+        );
+        assert!(!app.loading && rx.try_recv().is_err());
+        // The cap is `[tui] market_max_slippage`.
+        app.market_max_slippage = 0.05;
+        assert_eq!(validated_order(&mut app).unwrap().price, 0.70);
+
+        // A book too thin for the size.
+        type_size(&mut app, "0");
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert_eq!(
+            flash(&app),
+            "Book fills only 200.00 of 1500.00 — market order refused"
+        );
+        assert!(!app.loading && rx.try_recv().is_err());
+
+        // No book at all.
+        app.order_books.clear();
+        assert!(validated_order(&mut app).is_none());
+        assert_eq!(flash(&app), "Order book not loaded — r reloads it");
+    }
+
+    #[tokio::test]
+    async fn confirming_re_prices_a_market_order_from_the_book_as_it_is_now() {
+        let before = sized(&[], &[(0.66, 100.0), (0.67, 100.0)]);
+        let ready = |book: OrderBook| {
+            let mut app = opened(Side::Buy, before.clone());
+            type_size(&mut app, "150");
+            app.order_form.market_order = true;
+            app.order_form.dry_run = true;
+            press(&mut app, &[KeyCode::Enter]);
+            assert_eq!(app.current_screen(), Some(&Screen::OrderConfirm));
+            assert_eq!(app.order_form.confirm_price, Some(0.67));
+            app.order_books[0].1 = book;
+            app
+        };
+
+        // The second level moved away: the first `y` shows the new price
+        // and sends nothing; the second confirms it.
+        let mut app = ready(sized(&[], &[(0.66, 100.0), (0.68, 100.0)]));
+        let mut rx = press(&mut app, &[KeyCode::Char('y')]);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderConfirm));
+        assert_eq!(
+            flash(&app),
+            "Book moved: worst price is now 0.6800 — confirm again"
+        );
+        assert!(!app.loading && rx.try_recv().is_err());
+        press(&mut app, &[KeyCode::Char('y')]);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketDetail));
+        assert_eq!(
+            flash(&app),
+            "DRY RUN — MARKET BUY 150 @ 0.6800 (cost: $102.0000)"
+        );
+
+        // It moved in the buyer's favour: sent at the better limit.
+        let mut app = ready(sized(&[], &[(0.66, 200.0)]));
+        press(&mut app, &[KeyCode::Char('y')]);
+        assert_eq!(
+            flash(&app),
+            "DRY RUN — MARKET BUY 150 @ 0.6600 (cost: $99.0000)"
+        );
+
+        // It moved past the cap, or thinned out: back on the form, unsent.
+        for (book, why) in [
+            (
+                sized(&[], &[(0.66, 100.0), (0.70, 100.0)]),
+                "Worst price 0.7000 is 0.0400 past best 0.6600 (cap 0.0200)",
+            ),
+            (
+                sized(&[], &[(0.66, 100.0)]),
+                "Book fills only 100.00 of 150.00 — market order refused",
+            ),
+        ] {
+            let mut app = ready(book);
+            app.order_form.dry_run = false;
+            let mut rx = press(&mut app, &[KeyCode::Char('y')]);
+            assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+            assert_eq!(flash(&app), why);
+            assert!(!app.loading && rx.try_recv().is_err());
+        }
+    }
+
+    /// `x` on a 250-share position, with `bids` as the book it fetched.
+    fn closing(bids: &[(f64, f64)]) -> App {
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.order_form.dry_run = true;
+        // Left from an earlier visit to the market: not to be priced from.
+        app.order_books = vec![("Yes".into(), sized(&[(0.99, 1000.0)], &[]))];
+        app.positions = vec![crate::types::Position {
+            market_id: "0xabc".into(),
+            market_question: "q".into(),
+            outcome: "Yes".into(),
+            token_id: "tok".into(),
+            size: 250.0,
+            avg_price: 0.5,
+            current_price: 0.65,
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: false,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+            protocol_v2: false,
+        }];
+        app.positions_list_state.select(Some(0));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        handle_key(&mut app, key(KeyCode::Char('x')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::CloseConfirm));
+        assert!(app.order_books.is_empty(), "priced from a stale book");
+        press(&mut app, &[KeyCode::Char('y')]);
+        assert_eq!(flash(&app), "Market price still loading — wait a moment");
+        crate::tui::events::handle_event(
+            &mut app,
+            AppEvent::OrderFormBookLoaded(sized(bids, &[(0.70, 100.0)])),
+            test_client(),
+            &tx,
+        );
+        app
+    }
+
+    #[tokio::test]
+    async fn closing_a_position_uses_the_market_order_pricing_and_cap() {
+        // 250 shares against 100 at the best bid: limited two levels down.
+        let mut app = closing(&[(0.65, 100.0), (0.64, 100.0), (0.63, 100.0)]);
+        press(&mut app, &[KeyCode::Char('y')]);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        assert_eq!(flash(&app), "DRY RUN — CLOSE 250 shares of Yes @ 0.6300");
+
+        // Past the cap, and too thin: the dialog stays and nothing is sent.
+        for (bids, why) in [
+            (
+                vec![(0.65, 100.0), (0.64, 100.0), (0.60, 100.0)],
+                "Worst price 0.6000 is 0.0500 past best 0.6500 (cap 0.0200)",
+            ),
+            (
+                vec![(0.65, 100.0), (0.64, 100.0)],
+                "Book fills only 200.00 of 250.00 — market order refused",
+            ),
+            (vec![], "No bids on the book — market order refused"),
+        ] {
+            let mut app = closing(&bids);
+            app.order_form.dry_run = false;
+            let mut rx = press(&mut app, &[KeyCode::Char('y')]);
+            assert_eq!(app.current_screen(), Some(&Screen::CloseConfirm));
+            assert_eq!(flash(&app), why);
+            assert!(!app.loading && rx.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

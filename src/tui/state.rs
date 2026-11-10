@@ -19,7 +19,13 @@ pub struct TuiConfig {
     pub default_dry_run: Option<bool>,
     /// Ring the terminal bell when a price alert fires. Default: true.
     pub alert_bell: Option<bool>,
+    /// Furthest a market order may reach past the best price, in price
+    /// units. Default: 0.02 (2¢).
+    pub market_max_slippage: Option<f64>,
 }
+
+/// `[tui] market_max_slippage` when the config leaves it out.
+pub const DEFAULT_MARKET_MAX_SLIPPAGE: f64 = 0.02;
 
 // ── Domain enums ──────────────────────────────────────────────────────────────
 
@@ -392,6 +398,8 @@ pub struct OrderForm {
     pub tick_size: Option<f64>,
     /// True until the limit price is pre-filled from the book or edited.
     pub prefill_pending: bool,
+    /// The market order's limit shown on the confirmation the user last saw.
+    pub confirm_price: Option<f64>,
 }
 
 impl OrderForm {
@@ -617,6 +625,12 @@ pub struct App {
     pub redeem_confirm_pos_idx: Option<usize>,
     // Which open order is being cancelled (set when CancelOrderConfirm is pushed)
     pub cancel_confirm_order_id: Option<String>,
+    /// `[tui] market_max_slippage`: how far past the best price a market
+    /// order may reach, in price units.
+    pub market_max_slippage: f64,
+    /// Whether trading credentials are configured; without them no cash
+    /// balance is ever loaded.
+    pub has_credentials: bool,
 
     // Selected outcome index in the detail screen
     pub detail_outcome_index: usize,
@@ -823,6 +837,8 @@ impl App {
             close_confirm_pos_idx: None,
             redeem_confirm_pos_idx: None,
             cancel_confirm_order_id: None,
+            market_max_slippage: DEFAULT_MARKET_MAX_SLIPPAGE,
+            has_credentials: false,
             detail_outcome_index: 0,
             rules_scroll: 0,
             help_scroll: 0,

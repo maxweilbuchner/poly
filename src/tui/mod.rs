@@ -179,6 +179,11 @@ async fn run_app(
         .unwrap_or(DEFAULT_MAX_MARKETS)
         .min(MAX_MARKETS);
     app.order_form.dry_run = tui_cfg.default_dry_run.unwrap_or(false);
+    app.market_max_slippage = tui_cfg
+        .market_max_slippage
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .unwrap_or(DEFAULT_MARKET_MAX_SLIPPAGE);
+    app.has_credentials = client.has_credentials();
     app.alerts.bell = tui_cfg.alert_bell.unwrap_or(true);
 
     // Restore persisted filter/sort state.
@@ -403,6 +408,8 @@ pub fn test_app() -> App {
         close_confirm_pos_idx: None,
         redeem_confirm_pos_idx: None,
         cancel_confirm_order_id: None,
+        market_max_slippage: DEFAULT_MARKET_MAX_SLIPPAGE,
+        has_credentials: true,
         detail_outcome_index: 0,
         rules_scroll: 0,
         help_scroll: 0,
