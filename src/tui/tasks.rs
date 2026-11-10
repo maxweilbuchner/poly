@@ -535,20 +535,17 @@ pub fn spawn_compute_analytics(
                     let token_id = token_id.clone();
                     let end_date = end_date.clone();
                     let hours = calibration_hours;
+                    // `Some((cid, price))`: `price` is `None` when there is
+                    // definitely nothing to fetch. `None`: the request failed
+                    // and the row is tried again next time.
                     async move {
-                        // Parse end_date to Unix timestamp.
-                        let end_ts = end_date
-                            .parse::<chrono::DateTime<chrono::Utc>>()
-                            .map(|dt| dt.timestamp())
-                            .unwrap_or(0);
-                        if end_ts == 0 {
-                            return None;
-                        }
+                        let Ok(end) = end_date.parse::<chrono::DateTime<chrono::Utc>>() else {
+                            return Some((cid, None));
+                        };
                         let price = c
-                            .get_calibration_price(&token_id, end_ts, hours)
+                            .get_calibration_price(&token_id, end.timestamp(), hours)
                             .await
-                            .ok()
-                            .flatten()?;
+                            .ok()?;
                         Some((cid, price))
                     }
                 })
@@ -569,8 +566,15 @@ pub fn spawn_compute_analytics(
                 };
                 let mut written = 0usize;
                 for (cid, price) in results.into_iter().flatten() {
-                    if crate::db::update_calibration_price(&conn, &cid, price, h).is_ok() {
-                        written += 1;
+                    match price {
+                        Some(price) => {
+                            if crate::db::update_calibration_price(&conn, &cid, price, h).is_ok() {
+                                written += 1;
+                            }
+                        }
+                        None => {
+                            let _ = crate::db::mark_calibration_checked(&conn, &cid);
+                        }
                     }
                 }
                 written

@@ -2036,7 +2036,8 @@ impl PolyClient {
     ///
     /// `as_of` returns the last recorded price at or before
     /// `end_date_unix − hours_before × 3600`.  Returns `Ok(None)` when
-    /// no data is available for the requested window.
+    /// no data is available for the requested window. A rate limit or server
+    /// error is an `Err`: callers remember `Ok(None)` as "nothing to fetch".
     pub async fn get_calibration_price(
         &self,
         token_id: &str,
@@ -2062,7 +2063,11 @@ impl PolyClient {
             .throttled_send(|| self.http.get(&url))
             .await
             .map_err(net_err)?;
-        if !resp.status().is_success() {
+        let status = resp.status();
+        if status.as_u16() == 429 || status.is_server_error() {
+            return Err(api_err(resp).await);
+        }
+        if !status.is_success() {
             return Ok(None);
         }
         let body: Page = resp.json().await?;

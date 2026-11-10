@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS resolutions (
     clob_token_id     TEXT,
     calibration_price REAL,
     calibration_hours INTEGER,
-    group_slug        TEXT NOT NULL DEFAULT ''
+    group_slug        TEXT NOT NULL DEFAULT '',
+    calibration_checked_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS net_worth_log (
@@ -105,6 +106,10 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     );
     let _ = conn.execute(
         "ALTER TABLE resolutions ADD COLUMN group_slug TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE resolutions ADD COLUMN calibration_checked_at TEXT",
         [],
     );
 
@@ -323,8 +328,13 @@ pub fn query_resolution_counts(conn: &Connection) -> rusqlite::Result<(usize, us
 
 // ── Calibration price helpers ─────────────────────────────────────────────────
 
+/// Days before a resolution the API had no price for is asked about again.
+const CALIBRATION_RECHECK_DAYS: i64 = 30;
+
 /// Markets with a CLOB token ID but no stored calibration price at `hours_before`.
-/// Returns `(condition_id, clob_token_id, end_date)` up to `limit` rows.
+/// Returns `(condition_id, clob_token_id, end_date)` up to `limit` rows,
+/// never-checked ones first. Rows the API recently had no price for (see
+/// [`mark_calibration_checked`]) are left out.
 pub fn query_unpriced_resolutions(
     conn: &Connection,
     hours_before: u64,
@@ -336,15 +346,30 @@ pub fn query_unpriced_resolutions(
          WHERE clob_token_id IS NOT NULL AND clob_token_id != ''
            AND (calibration_price IS NULL OR calibration_hours != ?1)
            AND LOWER(resolution) IN ('yes','no')
+           AND (calibration_checked_at IS NULL OR calibration_checked_at < ?3)
+         ORDER BY calibration_checked_at IS NOT NULL
          LIMIT ?2",
     )?;
+    let recheck_before =
+        (chrono::Utc::now() - chrono::Duration::days(CALIBRATION_RECHECK_DAYS)).to_rfc3339();
     let rows = stmt
-        .query_map(params![hours_before as i64, limit as i64], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
+        .query_map(
+            params![hours_before as i64, limit as i64, recheck_before],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
         .filter_map(|r| r.ok())
         .collect();
     Ok(rows)
+}
+
+/// Record that the API had no calibration price for this resolution, so
+/// [`query_unpriced_resolutions`] stops returning it on every run.
+pub fn mark_calibration_checked(conn: &Connection, condition_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE resolutions SET calibration_checked_at = ?1 WHERE condition_id = ?2",
+        params![chrono::Utc::now().to_rfc3339(), condition_id],
+    )?;
+    Ok(())
 }
 
 /// Persist a calibration price for a single resolution.

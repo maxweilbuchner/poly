@@ -296,6 +296,41 @@ async fn test_get_calibration_price_queries_as_of_target() {
     assert_eq!(price, Some(0.42));
 }
 
+#[tokio::test]
+async fn test_get_calibration_price_empty_history_is_none_but_server_error_is_err() {
+    let server = MockServer::start().await;
+
+    // No history: a definite "nothing to fetch".
+    Mock::given(method("GET"))
+        .and(path("/v2/prices-history"))
+        .and(query_param("token_id", "empty"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"data":[],"pagination":{"next_cursor":null}}"#),
+        )
+        .mount(&server)
+        .await;
+    // A server error says nothing about the market and must not read as "no price".
+    Mock::given(method("GET"))
+        .and(path("/v2/prices-history"))
+        .and(query_param("token_id", "down"))
+        .respond_with(ResponseTemplate::new(500).insert_header("retry-after", "0"))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    assert_eq!(
+        c.get_calibration_price("empty", 1_700_100_000, 3)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(c
+        .get_calibration_price("down", 1_700_100_000, 3)
+        .await
+        .is_err());
+}
+
 // ── get_market_resolution ─────────────────────────────────────────────────────
 
 #[tokio::test]

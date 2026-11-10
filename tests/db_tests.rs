@@ -347,6 +347,37 @@ fn update_and_query_calibration_price() {
     assert_eq!(unpriced3.len(), 1);
 }
 
+#[test]
+fn unpriceable_resolution_is_not_offered_again_until_the_recheck_window() {
+    let (mut conn, _) = temp_db();
+    let mut rows = vec![resolution("0xnone", "Yes"), resolution("0xnew", "No")];
+    for r in &mut rows {
+        r.clob_token_id = Some(format!("tok-{}", r.condition_id));
+    }
+    db::insert_resolutions(&mut conn, &rows).unwrap();
+    assert_eq!(
+        db::query_unpriced_resolutions(&conn, 3, 10).unwrap().len(),
+        2
+    );
+
+    // The API had no price: only the other row is still worth fetching.
+    db::mark_calibration_checked(&conn, "0xnone").unwrap();
+    let unpriced = db::query_unpriced_resolutions(&conn, 3, 10).unwrap();
+    assert_eq!(unpriced.len(), 1);
+    assert_eq!(unpriced[0].0, "0xnew");
+
+    // Long after the check it is offered again, behind never-checked rows.
+    conn.execute(
+        "UPDATE resolutions SET calibration_checked_at = '2020-01-01T00:00:00+00:00'
+         WHERE condition_id = '0xnone'",
+        [],
+    )
+    .unwrap();
+    let unpriced = db::query_unpriced_resolutions(&conn, 3, 10).unwrap();
+    let ids: Vec<&str> = unpriced.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(ids, ["0xnew", "0xnone"]);
+}
+
 // ── query_calibration ───────────────────────────────────────────────────────
 
 #[test]
