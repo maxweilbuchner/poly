@@ -1353,6 +1353,12 @@ pub fn spawn_replace_order(
 ) {
     use crate::client::ReplaceError;
     tokio::spawn(async move {
+        // Same last check as `spawn_place_order`, and before the cancel: a
+        // Protocol V2 token must leave the resting order alone too.
+        if let Err(e) = client.get_neg_risk(&params.token_id).await {
+            let _ = tx.send(AppEvent::Error(e));
+            return;
+        }
         let (cancelled, error) = match client.replace_order(&order_id, &params).await {
             Ok(id) => {
                 tracing::info!(old = %order_id, new = %id, "order replaced");

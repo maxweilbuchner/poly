@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **Cancelling an order reports it when the exchange refuses.** A cancel the exchange answered with "not cancelled" (an order that had already filled, for example) was shown as "Cancelled". Amending an order on a Protocol V2 token now stops before the cancel, like placing one.
 - **Cancelling one open order asks first.** `c` on the Orders panel (or "Cancel highlighted order" in the command palette) shows the order's side, outcome, price and remaining size; `y`/`Enter` cancels it, `Esc` keeps it.
 - **`y` in the quit menu quits**, as the status bar says; `Esc` still closes the menu.
 - **Market detail shows its own key hints** when opened from the Positions or Viewer tab, where the status bar showed that tab's keys.

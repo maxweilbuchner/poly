@@ -1348,6 +1348,25 @@ async fn request_methods(server: &MockServer) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn test_cancel_order_fails_when_the_exchange_lists_it_as_not_cancelled() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "canceled": [],
+            "not_canceled": {"0xgone": "order already filled"}
+        })))
+        .mount(&server)
+        .await;
+    let c = authed_client(&server);
+
+    let err = c.cancel_order("0xgone").await.unwrap_err();
+    assert!(err.to_string().contains("already filled"), "{err}");
+    // An order the response does not refuse is a cancel, whatever else it lists.
+    c.cancel_order("0xother").await.unwrap();
+}
+
+#[tokio::test]
 async fn test_replace_order_cancels_then_places() {
     let server = replace_server(cancelled_ok(), placed_ok()).await;
     let c = authed_client(&server);

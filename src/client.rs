@@ -1747,7 +1747,16 @@ impl PolyClient {
     /// Cancel a single open order by its CLOB order ID.
     #[tracing::instrument(skip(self))]
     pub async fn cancel_order(&self, order_id: &str) -> Result<()> {
-        self.cancel_order_body(order_id).await.map(|_| ())
+        let body = self.cancel_order_body(order_id).await?;
+        // A 200 can still list the order under `not_canceled` (already
+        // filled, say) with the reason; that is not a cancel.
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        if let Some(reason) = body["not_canceled"][order_id].as_str() {
+            return Err(AppError::Other(
+                format!("order not cancelled: {}", reason).into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Amend a resting order: cancel `order_id`, then place `params`. The new
