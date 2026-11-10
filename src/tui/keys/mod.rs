@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use crate::client::PolyClient;
 use crate::types::{OrderType, PlaceOrderParams, Side};
 
+use super::commands;
 use super::screens;
 use super::state::{
     App, AppEvent, FilterKind, FilterPrompt, OrderForm, RemoteSearch, Screen, Tab, CHART_RANGES,
@@ -21,6 +22,7 @@ mod detail;
 mod markets;
 mod modals;
 mod order;
+mod palette;
 mod positions;
 mod viewer;
 
@@ -33,6 +35,7 @@ use detail::{handle_detail_key, handle_rules_key};
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
 use order::{handle_order_confirm_key, handle_order_key, open_order_form};
+use palette::handle_palette_key;
 use positions::{
     handle_cancel_all_confirm_key, handle_close_confirm_key, handle_positions_key,
     handle_redeem_all_confirm_key, handle_redeem_confirm_key,
@@ -48,6 +51,16 @@ pub(super) fn handle_key(
     // Ctrl+C always quits immediately.
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         return true;
+    }
+
+    // The command palette takes every key while open, and opens from any
+    // state where keys are commands rather than text.
+    if app.palette.is_some() {
+        return handle_palette_key(app, key, client, tx);
+    }
+    if commands::is_open_key(&key) && commands::can_open(app) {
+        app.palette = Some(commands::Palette::default());
+        return false;
     }
 
     // c copies the visible error message to clipboard (no modifiers, error flash showing).

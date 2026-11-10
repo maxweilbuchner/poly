@@ -18,6 +18,7 @@ pub mod widgets {
 }
 
 pub mod alerts;
+pub mod commands;
 pub mod theme;
 mod ui;
 
@@ -281,7 +282,8 @@ async fn run_app(
             }
         }
 
-        if redraw || !app.mouse_select_mode {
+        // The palette moves on arrows, which a frozen frame would not show.
+        if redraw || !app.mouse_select_mode || app.palette.is_some() {
             if let Err(e) = terminal.draw(|f| ui::render(f, &mut app)) {
                 return (Err(AppError::other(e)), app.setup_complete);
             }
@@ -398,6 +400,8 @@ pub fn test_app() -> App {
         redeem_confirm_pos_idx: None,
         detail_outcome_index: 0,
         rules_scroll: 0,
+        help_scroll: 0,
+        palette: None,
         mouse_select_mode: false,
         tick: 0,
         positions_refreshed_at: None,

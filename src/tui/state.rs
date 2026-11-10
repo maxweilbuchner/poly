@@ -610,6 +610,11 @@ pub struct App {
     pub detail_outcome_index: usize,
     /// First visible line of the rules overlay on market detail.
     pub rules_scroll: u16,
+    /// First visible row of the help overlay.
+    pub help_scroll: u16,
+    /// The command palette, while open. An overlay rather than a `Screen`:
+    /// the screen under it stays current, so it keeps rendering and updating.
+    pub palette: Option<super::commands::Palette>,
     /// Select mode on the market detail screen: while true, the run loop
     /// releases terminal mouse reporting so the terminal's own text selection
     /// and copy work (e.g. over the description). Any navigation away from the
@@ -803,6 +808,8 @@ impl App {
             redeem_confirm_pos_idx: None,
             detail_outcome_index: 0,
             rules_scroll: 0,
+            help_scroll: 0,
+            palette: None,
             mouse_select_mode: false,
             tick: 0,
             positions_refreshed_at: None,

@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use super::{
+    commands::{Command, Group, COMMANDS},
     root_menu_items,
     screens::{alerts, analytics, balance, detail, markets, order, positions, setup, viewer},
     theme,
@@ -63,10 +64,12 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if matches!(app.current_screen(), Some(Screen::MarketRules)) {
         detail::render_rules(f, content, app);
     }
+    if matches!(app.current_screen(), Some(Screen::Help)) {
+        render_help(f, full, app);
+    }
     match app.current_screen() {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),
-        Some(Screen::Help) => render_help(f, full, app),
         Some(Screen::Alerts) => alerts::render(f, full, app),
         // Inside the content area: the tab bar's feed indicators and the
         // status bar's key hints stay visible while an order is being entered.
@@ -81,6 +84,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
         Some(Screen::RedeemAllConfirm) => render_redeem_all_confirm(f, full, app),
         _ => {}
     }
+
+    // The command palette sits over whatever screen it was opened on.
+    render_palette(f, full, app);
 }
 
 fn render_markets_content(f: &mut Frame, area: Rect, app: &mut App) {
@@ -305,7 +311,82 @@ fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(footer, sections[2]);
 }
 
-fn render_help(f: &mut Frame, area: Rect, app: &App) {
+/// What help says a command does: its label, or for the keys that cycle or
+/// take a typed value, what they step through / what is in effect.
+fn help_desc(command: &Command, app: &App) -> String {
+    // `D` / `P` / `V` take a typed value; show the one in effect.
+    let typed = |now: Option<String>, example: &str| match now {
+        Some(now) => format!("{}, now {}", command.label, now),
+        None => format!("{}: {}", command.label, example),
+    };
+    // Built from the enums the keys cycle, so the text can't drift from them.
+    match command.id {
+        "markets.sort" => format!(
+            "Sort {}",
+            cycle_labels(SortMode::next, SortMode::label, true)
+        ),
+        "markets.date" => format!(
+            "Ends in {}",
+            cycle_labels(DateFilter::next, DateFilter::label, false)
+        ),
+        "markets.prob" => format!(
+            "Prob {}",
+            cycle_labels(ProbFilter::next, ProbFilter::label, false)
+        ),
+        "markets.volume" => format!(
+            "Vol {}",
+            cycle_labels(VolumeFilter::next, VolumeFilter::label, false)
+        ),
+        "markets.date_typed" => typed(app.date_custom.map(|_| app.date_label()), "36h"),
+        "markets.prob_typed" => typed(app.prob_custom.map(|_| app.prob_label()), "20-60"),
+        "markets.volume_typed" => typed(app.volume_custom.map(|_| app.volume_label()), "50k"),
+        _ => command.label.to_string(),
+    }
+}
+
+/// Columns a help row needs: the key column plus the longest description.
+const HELP_COL_W: u16 = 54;
+
+/// The help rows, one group of the command table after another, split over
+/// two columns of about equal length (or all in the first when `two` is off).
+fn help_columns(app: &App, two: bool) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let k = Style::default().fg(theme::TEXT);
+    let d = Style::default().fg(theme::DIM);
+    let h = Style::default()
+        .fg(theme::CYAN)
+        .add_modifier(Modifier::BOLD);
+
+    let groups: Vec<Vec<Line<'static>>> = Group::ALL
+        .iter()
+        .map(|group| {
+            let mut lines = vec![Line::from(Span::styled(format!("  {}", group.label()), h))];
+            for command in COMMANDS.iter().filter(|c| c.group == *group) {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {:>12}  ", command.keys), k),
+                    Span::styled(help_desc(command, app), d),
+                ]));
+            }
+            lines
+        })
+        .collect();
+
+    let total: usize = groups.iter().map(|g| g.len() + 1).sum();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for group in groups {
+        let column = if !two || left.len() < total / 2 {
+            &mut left
+        } else {
+            &mut right
+        };
+        if !column.is_empty() {
+            column.push(Line::from(""));
+        }
+        column.extend(group);
+    }
+    (left, right)
+}
+
+fn render_help(f: &mut Frame, area: Rect, app: &mut App) {
     let modal = centered_rect(80, 90, area);
     f.render_widget(Clear, modal);
 
@@ -325,207 +406,169 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
     // Reserve the last row for the close hint.
     let layout = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
 
-    // Two content columns separated by a 1-char vertical divider.
-    let cols = Layout::horizontal([
-        Constraint::Fill(1),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ])
-    .split(layout[0]);
+    // Two columns where both fit whole; narrower windows get one, scrolled.
+    let two = layout[0].width > 2 * HELP_COL_W;
+    let (left, right) = help_columns(app, two);
 
-    // Vertical divider.
-    let div_h = layout[0].height as usize;
-    let div_lines: Vec<Line<'static>> = (0..div_h)
-        .map(|_| Line::from(Span::styled("│", Style::default().fg(theme::BORDER))))
-        .collect();
-    f.render_widget(Paragraph::new(div_lines), cols[1]);
+    // Every row is reachable: what doesn't fit scrolls.
+    let rows = left.len().max(right.len());
+    let view = layout[0].height as usize;
+    let max_scroll = rows.saturating_sub(view);
+    app.help_scroll = app.help_scroll.min(max_scroll as u16);
+    let scroll = (app.help_scroll, 0);
 
-    let k = Style::default().fg(theme::TEXT);
-    let d = Style::default().fg(theme::DIM);
-    let h = Style::default()
-        .fg(theme::CYAN)
-        .add_modifier(Modifier::BOLD);
+    if two {
+        // Two content columns separated by a 1-char vertical divider.
+        let cols = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .split(layout[0]);
 
-    // ── Left column: Navigation · Market Detail · Order Entry ─────────────
+        let div_lines: Vec<Line<'static>> = (0..view)
+            .map(|_| Line::from(Span::styled("│", Style::default().fg(theme::BORDER))))
+            .collect();
+        f.render_widget(Paragraph::new(div_lines), cols[1]);
 
-    let mut left: Vec<Line<'static>> = vec![Line::from("")];
-
-    left.push(Line::from(Span::styled("  Navigation", h)));
-    for (key, desc) in [
-        ("1 … 5", "Switch tabs"),
-        ("Tab", "Cycle tabs / switch panels"),
-        ("↑ ↓  /  j k", "Navigate lists"),
-        ("Esc", "Go back / close"),
-        ("q", "Quit menu"),
-        ("?", "Help screen"),
-        ("Ctrl+C", "Force quit"),
-    ] {
-        left.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    left.push(Line::from(""));
-    left.push(Line::from(Span::styled("  Market Detail", h)));
-    for (key, desc) in [
-        ("← →  /  Tab", "Cycle outcomes"),
-        ("t", "Chart range (1h … all)"),
-        ("b / s", "Buy / sell"),
-        ("c / o", "Copy link / open in browser"),
-        ("e", "Rules (scrollable)"),
-        ("a / A", "Set price alert / list alerts"),
-        ("v", "Select mode (native text selection)"),
-        ("r", "Refresh"),
-    ] {
-        left.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    left.push(Line::from(""));
-    left.push(Line::from(Span::styled("  Order Entry", h)));
-    for (key, desc) in [
-        ("Tab", "Next field"),
-        ("Space", "Order type: limit / market / FOK / IOC"),
-        ("↑ ↓  /  ] [", "Price ± 1 tick / to next book level"),
-        ("m", "Fill max size (balance/held)"),
-        ("d", "Toggle dry-run"),
-        ("r", "Refresh book and market price"),
-        ("Enter", "Submit (confirms immediate fills)"),
-        ("Esc", "Cancel"),
-    ] {
-        left.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    // ── Right column: Markets · Positions ─────────────────────────────────
-
-    let mut right: Vec<Line<'static>> = vec![Line::from("")];
-
-    right.push(Line::from(Span::styled("  Markets", h)));
-    // Built from the enums the keys cycle, so the text can't drift from them.
-    let sort_help = format!(
-        "Sort {}",
-        cycle_labels(SortMode::next, SortMode::label, true)
-    );
-    let date_help = format!(
-        "Ends in {}",
-        cycle_labels(DateFilter::next, DateFilter::label, false)
-    );
-    let prob_help = format!(
-        "Prob {}",
-        cycle_labels(ProbFilter::next, ProbFilter::label, false)
-    );
-    let vol_help = format!(
-        "Vol {}",
-        cycle_labels(VolumeFilter::next, VolumeFilter::label, false)
-    );
-    // `D` / `P` / `V` take a typed value; show the ones in effect.
-    let typed: Vec<String> = [
-        app.date_custom.map(|_| app.date_label()),
-        app.prob_custom.map(|_| app.prob_label()),
-        app.volume_custom.map(|_| app.volume_label()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let typed_help = if typed.is_empty() {
-        "Type one: 36h · 20-60 · 50k".to_string()
+        f.render_widget(Paragraph::new(left).scroll(scroll), cols[0]);
+        f.render_widget(Paragraph::new(right).scroll(scroll), cols[2]);
     } else {
-        format!("Typed, now {}", typed.join(" · "))
+        f.render_widget(Paragraph::new(left).scroll(scroll), layout[0]);
+    }
+
+    // Footer: close hint, and where the view is when there is more to see.
+    let mut footer = vec![
+        Span::styled("  Esc", Style::default().fg(theme::CYAN)),
+        Span::styled("  close", Style::default().fg(theme::VERY_DIM)),
+    ];
+    if max_scroll > 0 {
+        let first = app.help_scroll as usize + 1;
+        footer.extend([
+            Span::styled("    ↑↓ PgUp/PgDn", Style::default().fg(theme::CYAN)),
+            Span::styled(
+                format!("  scroll · rows {}–{} of {}", first, first + view - 1, rows),
+                Style::default().fg(theme::VERY_DIM),
+            ),
+        ]);
+    }
+    f.render_widget(Paragraph::new(Line::from(footer)), layout[1]);
+}
+
+/// The command palette: a filter line over the commands of the screen under
+/// it, each with its key.
+fn render_palette(f: &mut Frame, area: Rect, app: &App) {
+    let Some(palette) = &app.palette else {
+        return;
     };
-    for (key, desc) in [
-        ("/", "Search (Enter: all of Polymarket)"),
-        ("s", sort_help.as_str()),
-        ("d", date_help.as_str()),
-        ("p", prob_help.as_str()),
-        ("v", vol_help.as_str()),
-        ("D / P / V", typed_help.as_str()),
-        ("c", "Category filter"),
-        ("* / w", "Star market / watchlist-only"),
-        ("g / A", "Group by event / price alerts"),
-        ("e", "Export starred to JSON"),
-        ("Enter", "Open market detail or event (←→)"),
-        ("r", "Refresh"),
-    ] {
-        right.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc.to_string(), d),
-        ]));
+    let rows = palette.matches(app);
+
+    // A fixed size, so the box does not jump while the list narrows.
+    let width = 64.min(area.width.saturating_sub(4));
+    let height = 22.min(area.height.saturating_sub(4));
+    let modal = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    f.render_widget(Clear, modal);
+
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Commands ",
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(theme::CYAN))
+        .style(Style::default().bg(theme::PANEL_BG));
+    let inner = block.inner(modal);
+    f.render_widget(block, modal);
+
+    let sections = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    let mut input = vec![
+        Span::styled(" › ", Style::default().fg(theme::CYAN)),
+        Span::styled(palette.query.clone(), Style::default().fg(theme::TEXT)),
+        Span::styled("▏", Style::default().fg(theme::CYAN)),
+    ];
+    if palette.query.is_empty() {
+        input.push(Span::styled(
+            "type to filter",
+            Style::default().fg(theme::VERY_DIM),
+        ));
     }
-
-    right.push(Line::from(""));
-    right.push(Line::from(Span::styled("  Positions", h)));
-    for (key, desc) in [
-        ("b / s", "Buy more / sell"),
-        ("x", "Close at market price"),
-        ("c", "Cancel highlighted order"),
-        ("C", "Cancel all orders"),
-        ("R", "Redeem won position on-chain"),
-        ("A", "Redeem all redeemable"),
-        ("l", "Show / hide settled losses"),
-        ("h", "Open orders ↔ trade history"),
-        ("r", "Refresh"),
-    ] {
-        right.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    right.push(Line::from(""));
-    right.push(Line::from(Span::styled("  Balance", h)));
-    for (key, desc) in [("t", "Chart range 1d/1w/1m/all"), ("r", "Refresh balance")] {
-        right.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    right.push(Line::from(""));
-    right.push(Line::from(Span::styled("  Viewer", h)));
-    for (key, desc) in [
-        ("/", "Enter address"),
-        ("Enter", "Open market detail"),
-        ("r", "Refresh positions"),
-    ] {
-        right.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    // Analytics goes under the left column, the shorter one, so both columns
-    // fit a 42-row window.
-    left.push(Line::from(""));
-    left.push(Line::from(Span::styled("  Analytics", h)));
-    for (key, desc) in [
-        ("p", "Pull market snapshot"),
-        ("r", "Recompute analytics"),
-        ("c", "Copy DB path"),
-        ("o", "Open data folder"),
-    ] {
-        left.push(Line::from(vec![
-            Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
-        ]));
-    }
-
-    f.render_widget(Paragraph::new(left), cols[0]);
-    f.render_widget(Paragraph::new(right), cols[2]);
-
-    // Footer close hint.
+    f.render_widget(Paragraph::new(Line::from(input)), sections[0]);
     f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("  Esc", Style::default().fg(theme::CYAN)),
-            Span::styled("  close", Style::default().fg(theme::VERY_DIM)),
-        ])),
-        layout[1],
+        Paragraph::new(Span::styled(
+            "─".repeat(inner.width as usize),
+            Style::default().fg(theme::BORDER),
+        )),
+        sections[1],
     );
+
+    // Keep the highlighted row in view.
+    let view = sections[2].height as usize;
+    let selected = palette.selected.min(rows.len().saturating_sub(1));
+    let first = (selected + 1).saturating_sub(view);
+    // " ▸ " + label + keys right-aligned + one column of padding.
+    let label_w = (inner.width as usize).saturating_sub(3 + 12 + 1);
+    let mut lines: Vec<Line<'static>> = rows
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(view)
+        .map(|(i, command)| {
+            let label = format!("{:<label_w$}", command.label);
+            let keys = format!("{:>12} ", command.keys);
+            if i == selected {
+                let on = Style::default()
+                    .fg(theme::CYAN)
+                    .add_modifier(Modifier::BOLD);
+                Line::from(vec![
+                    Span::styled(" ▸ ", on),
+                    Span::styled(label, on),
+                    Span::styled(keys, Style::default().fg(theme::TEXT)),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::raw("   "),
+                    Span::styled(label, Style::default().fg(theme::DIM)),
+                    Span::styled(keys, Style::default().fg(theme::HINT)),
+                ])
+            }
+        })
+        .collect();
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   No command matches",
+            Style::default().fg(theme::DIM),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), sections[2]);
+
+    let position = if rows.is_empty() {
+        String::new()
+    } else {
+        format!("   {} of {}", selected + 1, rows.len())
+    };
+    let footer = Paragraph::new(Line::from(vec![
+        Span::styled(" ↑↓", Style::default().fg(theme::CYAN)),
+        Span::styled(" select   ", Style::default().fg(theme::HINT)),
+        Span::styled("↵", Style::default().fg(theme::CYAN)),
+        Span::styled(" run   ", Style::default().fg(theme::HINT)),
+        Span::styled("Esc", Style::default().fg(theme::CYAN)),
+        Span::styled(" close", Style::default().fg(theme::HINT)),
+        Span::styled(position, Style::default().fg(theme::VERY_DIM)),
+    ]));
+    f.render_widget(footer, sections[3]);
 }
 
 fn render_cancel_all_confirm(f: &mut Frame, area: Rect, app: &App) {
@@ -820,19 +863,24 @@ mod tests {
         assert!(!text.contains("● list"), "{text}");
     }
 
-    fn help_text(app: &mut App) -> String {
+    /// Every page of the help overlay at `w`x`h`, paging down to the end.
+    fn help_pages(app: &mut App, w: u16, h: u16) -> Vec<String> {
         app.screen_stack.push(Screen::Help);
-        let mut terminal = Terminal::new(TestBackend::new(140, 42)).unwrap();
-        terminal.draw(|f| render(f, app)).unwrap();
-        let buf = terminal.backend().buffer();
-        (0..42)
-            .map(|y| {
-                (0..140)
-                    .map(|x| buf[(x, y)].symbol().to_string())
-                    .collect::<String>()
-                    + "\n"
-            })
-            .collect()
+        let mut pages = Vec::new();
+        loop {
+            let at = app.help_scroll;
+            pages.push(screen_text(app, w, h));
+            // What the handler does on PgDn; rendering clamps it.
+            app.help_scroll += 10;
+            screen_text(app, w, h);
+            if app.help_scroll == at {
+                return pages;
+            }
+        }
+    }
+
+    fn help_text(app: &mut App) -> String {
+        help_pages(app, 140, 42).concat()
     }
 
     #[test]
@@ -843,10 +891,12 @@ mod tests {
             "Ends in 3h/6h/9h/12h/24h/7d/30d",
             "Prob 5-95%/80-98%/2-20%",
             "Vol >1K/>10K/>100K",
-            "D / P / V  Type one: 36h · 20-60 · 50k",
-            "g / A  Group by event / price alerts",
-            "Enter  Open market detail or event (←→)",
-            "r  Refresh",
+            "D  Type an end window: 36h",
+            "P  Type a probability range: 20-60",
+            "V  Type a minimum volume: 50k",
+            "g  Group by event",
+            "Enter  Open market or event",
+            "r  Refresh markets",
         ] {
             assert!(text.contains(line), "help is missing {line:?}:\n{text}");
         }
@@ -859,8 +909,13 @@ mod tests {
         app.prob_custom = Some((20.0, 60.0));
         app.volume_custom = Some(50_000.0);
         let text = help_text(&mut app);
-        let line = "D / P / V  Typed, now 36h · 20-60% · >50K";
-        assert!(text.contains(line), "help is missing {line:?}:\n{text}");
+        for line in [
+            "D  Type an end window, now 36h",
+            "P  Type a probability range, now 20-60%",
+            "V  Type a minimum volume, now >50K",
+        ] {
+            assert!(text.contains(line), "help is missing {line:?}:\n{text}");
+        }
     }
 
     #[test]
@@ -921,19 +976,103 @@ mod tests {
     }
 
     #[test]
-    fn help_shows_the_last_row_of_both_columns_at_140x42() {
+    fn help_shows_every_group_and_command_of_the_table() {
+        for (w, h) in [(140u16, 42u16), (80, 24)] {
+            let pages = help_pages(&mut test_app(), w, h);
+            let all = pages.join("\n");
+            for group in Group::ALL {
+                assert!(all.contains(group.label()), "{w}x{h}: {group:?}");
+            }
+            // Each row whole: key, gap, description. Scrolling drops none.
+            let app = test_app();
+            for command in COMMANDS {
+                let row = format!("{}  {}", command.keys, help_desc(command, &app));
+                assert!(all.contains(&row), "{w}x{h}: help is missing {row:?}");
+            }
+            // More than one page, and the footer says where the view is.
+            assert!(pages.len() > 1, "{w}x{h}");
+            assert!(pages[0].contains("scroll · rows 1–"), "{}", pages[0]);
+        }
+    }
+
+    #[test]
+    fn help_reaches_the_last_row_of_both_columns_at_140x42() {
+        let (left, right) = help_columns(&test_app(), true);
+        let text = |line: &Line| -> String { line.spans.iter().map(|s| &*s.content).collect() };
+        let last = help_pages(&mut test_app(), 140, 42).pop().unwrap();
+        for column in [&left, &right] {
+            let row = text(column.last().unwrap());
+            assert!(
+                last.contains(row.trim()),
+                "last page lacks {row:?}:\n{last}"
+            );
+        }
+        // Two columns of about the same length.
+        assert!(left.len().abs_diff(right.len()) < 25, "unbalanced");
+        // The first page starts at the top of both.
+        let first = &help_pages(&mut test_app(), 140, 42)[0];
+        assert!(first.contains("Navigation") && first.contains(text(&right[0]).trim()));
+    }
+
+    #[test]
+    fn palette_renders_over_the_screen_at_80x24_and_140x42() {
+        for (w, h) in [(80u16, 24u16), (140, 42)] {
+            let mut app = test_app();
+            app.palette = Some(Default::default());
+            let rows = screen_rows(&mut app, w, h);
+            let text = rows.join("\n");
+            for needle in [
+                " Commands ",
+                "› ▏type to filter",
+                "▸ Open market or event",
+                "Enter",
+                "Sort markets",
+                "↵ run",
+                "Esc close",
+                "1 of ",
+                // The screen under it is still drawn, and the status bar
+                // carries the palette's keys.
+                "1 Markets",
+                "Enter run",
+            ] {
+                assert!(
+                    text.contains(needle),
+                    "{w}x{h}: missing {needle:?}:\n{text}"
+                );
+            }
+            // Label and key of a row sit on one line, inside the box.
+            let row = rows.iter().find(|r| r.contains("Sort markets")).unwrap();
+            assert!(row.contains("  s │"), "{w}x{h}: {row}");
+
+            // The highlighted row stays in view at the end of the list.
+            let n = app.palette.clone().unwrap().matches(&app).len();
+            app.palette.as_mut().unwrap().selected = n - 1;
+            let text = screen_rows(&mut app, w, h).join("\n");
+            assert!(text.contains("▸ Quit immediately"), "{w}x{h}:\n{text}");
+            assert!(text.contains(&format!("{n} of {n}")), "{w}x{h}:\n{text}");
+
+            // Nothing matches: says so instead of an empty box.
+            app.palette.as_mut().unwrap().query = "zzzz".into();
+            let text = screen_rows(&mut app, w, h).join("\n");
+            assert!(text.contains("› zzzz▏"), "{w}x{h}:\n{text}");
+            assert!(text.contains("No command matches"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn palette_hint_shows_where_the_status_bar_has_room_at_80_columns() {
+        for tab in [Tab::Balance, Tab::Analytics, Tab::Viewer] {
+            let mut app = test_app();
+            app.active_tab = tab.clone();
+            let rows = screen_rows(&mut app, 80, 24);
+            assert!(rows[22].contains(": commands"), "{tab:?}: {}", rows[22]);
+            assert!(rows[22].contains("q menu"), "{tab:?}: {}", rows[22]);
+        }
+        // At 80x24 the help overlay itself covers the status bar.
         let mut app = test_app();
         app.screen_stack.push(Screen::Help);
-        let text = screen_rows(&mut app, 140, 42).join("\n");
-        for line in [
-            "Open orders ↔ trade history",
-            "Show / hide settled losses",
-            "Chart range 1d/1w/1m/all",
-            "Open data folder",
-            "Refresh positions",
-        ] {
-            assert!(text.contains(line), "help is missing {line:?}:\n{text}");
-        }
+        let rows = screen_rows(&mut app, 140, 42);
+        assert!(rows[40].contains(": commands"), "{}", rows[40]);
     }
 
     #[test]

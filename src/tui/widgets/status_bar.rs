@@ -186,8 +186,15 @@ fn push_hint_dyn(spans: &mut Vec<Span<'static>>, key: &'static str, action: Stri
     ));
 }
 
-fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
+pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
     let mut s: Vec<Span<'static>> = vec![Span::raw(" ")];
+
+    if app.palette.is_some() {
+        push_hint(&mut s, "↑↓", "select");
+        push_hint(&mut s, "Enter", "run");
+        push_hint(&mut s, "Esc", "close");
+        return s;
+    }
 
     // Modal overlays take priority regardless of active tab.
     match app.current_screen() {
@@ -233,7 +240,9 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             return s;
         }
         Some(Screen::Help) => {
+            push_hint(&mut s, "↑↓", "scroll");
             push_hint(&mut s, "Esc", "close");
+            push_hint(&mut s, ":", "commands");
             return s;
         }
         Some(Screen::Alerts) => {
@@ -241,6 +250,7 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "d", "delete");
             push_hint(&mut s, "Enter", "open");
             push_hint(&mut s, "Esc", "close");
+            push_hint(&mut s, ":", "commands");
             return s;
         }
         Some(Screen::MarketDetail) if app.alerts.prompt.is_some() => {
@@ -252,6 +262,7 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "↑↓", "scroll");
             push_hint(&mut s, "PgUp/PgDn", "page");
             push_hint(&mut s, "Esc", "close");
+            push_hint(&mut s, ":", "commands");
             return s;
         }
         _ => {}
@@ -294,6 +305,8 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                     push_hint(&mut s, "r", "refresh");
                     push_hint(&mut s, "?", "help");
                     push_hint(&mut s, "q", "menu");
+                    // Past the edge at 80 columns, where the row is full.
+                    push_hint(&mut s, ":", "commands");
                 }
             }
         },
@@ -329,12 +342,14 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "r", "refresh");
             push_hint(&mut s, "q", "menu");
             push_hint(&mut s, "?", "help");
+            push_hint(&mut s, ":", "commands");
         }
         Tab::Analytics => {
             push_hint(&mut s, "r", "recompute");
             push_hint(&mut s, "p", "snapshot");
             push_hint(&mut s, "o", "open folder");
             push_hint(&mut s, "q", "menu");
+            push_hint(&mut s, ":", "commands");
         }
         Tab::Viewer => {
             if app.viewer_address_editing {
@@ -346,6 +361,9 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                     push_hint(&mut s, "↑↓", "navigate");
                     push_hint(&mut s, "Enter", "open");
                     push_hint(&mut s, "r", "refresh");
+                } else {
+                    // With an address the row is full at 80 columns.
+                    push_hint(&mut s, ":", "commands");
                 }
                 push_hint(&mut s, "q", "menu");
             }

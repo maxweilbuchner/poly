@@ -59,6 +59,7 @@ src/
 │   ├── state.rs      App state, enums, AppEvent
 │   ├── alerts.rs     Price alerts: model, prompt parser, crossing check (`App::check_alerts`)
 │   ├── events.rs     Event dispatch (AppEvent → state mutations)
+│   ├── commands.rs   The one table of key bindings: command palette, help overlay, drift tests
 │   ├── keys/         Key bindings and input handling (mod.rs dispatch + per-screen modules)
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
@@ -257,6 +258,7 @@ Uses versioned save/load: a `"version"` field is injected into the JSON. Unknown
 
 ## Conventions
 
+- **Key bindings:** every key a handler in `tui/keys/` acts on has a row in `COMMANDS` (`tui/commands.rs`) — id, label, key text, the key itself, the contexts it works in, help group. The palette and the help overlay are built from it, and tests fail when a row's key does nothing in its context or the status bar advertises a key the table lacks. Add, change or remove the row in the same commit as the handler
 - **Naming:** `spawn_*` for background tasks, `render` for screen drawing, `handle_*` for input/event processing
 - **Screen render signature:** `pub fn render(f: &mut Frame, area: Rect, app: &mut App)`
 - **Filter/sort enums:** implement `.next()` (cycling) and `.label()` (display string)

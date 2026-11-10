@@ -136,10 +136,28 @@ pub(super) fn handle_setup_key(app: &mut App, key: KeyEvent) -> bool {
 
 // ── Help overlay key handler ──────────────────────────────────────────────────
 
+/// Rows `PgUp`/`PgDn` move the help overlay by.
+const HELP_PAGE: u16 = 10;
+
+/// Keys of the help overlay. Scrolling past the end is clamped when the
+/// overlay renders, which knows how many rows fit.
 pub(super) fn handle_help_key(app: &mut App, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
             app.screen_stack.pop();
+            app.help_scroll = 0;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.help_scroll = app.help_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.help_scroll = app.help_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            app.help_scroll = app.help_scroll.saturating_sub(HELP_PAGE);
+        }
+        KeyCode::PageDown => {
+            app.help_scroll = app.help_scroll.saturating_add(HELP_PAGE);
         }
         _ => {}
     }

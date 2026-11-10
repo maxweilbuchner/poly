@@ -70,6 +70,10 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 
 ### Key Bindings
 
+**Command palette**
+- `:` or `Ctrl+K` lists what the current screen can do, each command with its key: type to filter (by name or key), `↑↓` or `Ctrl+N`/`Ctrl+P` to move, `Enter` to run, `Esc` to close. Running a command is the same as pressing its key, so closing a position, cancelling all orders, redeeming and orders that fill at once still ask for confirmation. It opens from every screen except while you are typing (search, filter, alert and address prompts, the order form's size and price fields) and over confirmations
+- `?` shows every key of every screen, from the same list; it scrolls with `↑↓` / `PgUp`/`PgDn`
+
 **Navigation**
 - `1`–`5` switch tabs, `Tab` cycles tabs/panels
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
@@ -261,6 +265,7 @@ src/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent
 │   ├── events.rs     Event dispatch (AppEvent → state mutations)
+│   ├── commands.rs   The one table of key bindings: command palette, help overlay, drift tests
 │   ├── keys/         Key bindings and input handling (mod.rs dispatch + per-screen modules)
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
