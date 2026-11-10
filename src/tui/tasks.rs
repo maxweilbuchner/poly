@@ -1310,6 +1310,15 @@ pub fn spawn_place_order(
     params: PlaceOrderParams,
 ) {
     tokio::spawn(async move {
+        // Last check before signing, as `poly buy` does: a Protocol V2 token
+        // can still get here — a holding whose resolution lookup failed is
+        // not marked `[V2]`, and a market Gamma did not answer for opens as a
+        // stub built from the position — and must not be signed for CTF
+        // Exchange V2. A failed lookup is not a refusal.
+        if let Err(e) = client.get_neg_risk(&params.token_id).await {
+            let _ = tx.send(AppEvent::Error(e));
+            return;
+        }
         match client.place_order(&params).await {
             Ok(id) => {
                 tracing::info!(order_id = %id, "order placed");
@@ -1560,5 +1569,46 @@ mod tests {
         assert!(load_outcome_series(&client, &market, "1d", 60)
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn protocol_v2_token_is_refused_before_signing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .and(query_param("clob_token_ids", "77"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"[{"negRisk":true,"version":"v2"}]"#),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/order"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = Arc::new(PolyClient::new_test(
+            &server.uri(),
+            &server.uri(),
+            &server.uri(),
+        ));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let params = PlaceOrderParams {
+            token_id: "77".into(),
+            price: 0.5,
+            size: 10.0,
+            side: Side::Buy,
+            order_type: crate::types::OrderType::Gtc,
+            expiry: None,
+            neg_risk: false,
+        };
+
+        spawn_place_order(client, tx, params);
+
+        match rx.recv().await {
+            Some(AppEvent::Error(e)) => assert!(e.to_string().contains("Protocol V2"), "{e}"),
+            other => panic!("expected the refusal, got an event: {}", other.is_some()),
+        }
     }
 }
