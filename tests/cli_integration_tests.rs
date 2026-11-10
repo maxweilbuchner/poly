@@ -575,3 +575,28 @@ async fn api_error_falls_back_to_raw_body() {
         other => panic!("expected Api error, got {:?}", other),
     }
 }
+
+// ── poly collect argument parsing ───────────────────────────────────────────
+// Both invocations stop in clap, before any client, network or database use.
+
+#[test]
+fn collect_help_lists_its_flags() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_poly"))
+        .args(["collect", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains("--once"), "{help}");
+    assert!(help.contains("--interval-mins"), "{help}");
+}
+
+#[test]
+fn collect_rejects_a_zero_interval() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_poly"))
+        .args(["collect", "--once", "--interval-mins", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--interval-mins"));
+}

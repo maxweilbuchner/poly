@@ -23,6 +23,7 @@ pub(super) fn handle_analytics_key(
                     tx.clone(),
                     app.db_path.clone(),
                     app.known_resolved_ids.clone(),
+                    true,
                 );
             }
         }

@@ -119,6 +119,7 @@ fn snapshot_meta_round_trip() {
         let meta = SnapshotMeta {
             last_snapshot_at: Some("2026-04-18T12:00:00+00:00".to_string()),
             last_snapshot_count: 7133,
+            started_at: None,
         };
         save_snapshot_meta(&meta);
         let loaded = load_snapshot_meta();

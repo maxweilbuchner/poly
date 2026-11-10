@@ -442,7 +442,9 @@ impl App {
         }
         match self.snapshot_last_at {
             None => self.tick >= 600, // ~30 s at 50 ms/tick
-            Some(last) => (chrono::Utc::now() - last).num_seconds() >= 3600,
+            Some(last) => {
+                (chrono::Utc::now() - last).num_seconds() >= crate::collect::SNAPSHOT_INTERVAL_SECS
+            }
         }
     }
 
@@ -1132,6 +1134,8 @@ pub enum AppEvent {
     SnapshotComplete(usize),
     ResolutionsUpdated(usize, Vec<String>),
     SnapshotError(String),
+    /// A scheduled snapshot did not start: another process already ran it.
+    SnapshotSkipped,
 
     /// Analytics computation finished.
     AnalyticsComputed(Box<AnalyticsStats>),

@@ -146,6 +146,8 @@ poly doctor                                # diagnose config, credentials, on-ch
 poly doctor --json                         # machine-readable health check (for agents)
 poly derive-keys                           # derive CLOB API keys from private key
 poly watch <token-id> --interval 2         # live order book
+poly collect                               # hourly market snapshots without the TUI
+poly collect --once                        # one snapshot, then exit (cron/launchd)
 
 # Shell completions
 poly completions bash > ~/.local/share/bash-completion/completions/poly
@@ -156,6 +158,43 @@ poly completions fish > ~/.config/fish/completions/poly.fish
 poly --json positions                      # JSON output
 poly --dry-run buy <token-id> 10 0.65      # dry-run any trade
 poly --log-file                            # enable structured logging
+```
+
+### Collecting snapshots in the background
+
+The hourly market snapshots behind the Analytics tab are normally taken while the TUI is open. `poly collect` takes them without it, into the same database, and prints one line per run:
+
+```
+2026-11-10 14:00:41  snapshot: 9812 markets, 14 new resolutions, 38.2s
+```
+
+`poly collect` keeps running and snapshots every hour (`--interval-mins` changes that). `poly collect --once` takes one snapshot and exits, non-zero if it failed. The TUI and the collector can run at the same time: whichever starts an hour's snapshot second skips it, and the Analytics tab shows the collector's run as its last pull.
+
+To run it hourly under launchd on macOS, save this as `~/Library/LaunchAgents/com.poly.collect.plist` (with your own home directory in the paths) and load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.poly.collect.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.poly.collect</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.cargo/bin/poly</string>
+    <string>collect</string>
+    <string>--once</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/you/Library/Logs/poly-collect.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/you/Library/Logs/poly-collect.log</string>
+</dict>
+</plist>
 ```
 
 ## Configuration
@@ -202,6 +241,7 @@ src/
 ├── types.rs      Shared data types (Market, Order, Position, etc.)
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
+├── collect.rs    Market snapshot pass shared by the TUI and `poly collect`
 ├── weather.rs    Weather-market metadata: resolving airport, true local end-of-day
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── error.rs      Typed error handling with actionable messages

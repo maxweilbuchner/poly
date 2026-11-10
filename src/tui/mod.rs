@@ -1170,6 +1170,41 @@ mod tests {
     // ── Snapshot scheduling ──────────────────────────────────────────────────
 
     #[test]
+    fn snapshot_taken_by_the_collector_is_not_repeated() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        // Our last pull is over an hour old, so the scheduler started a task…
+        let mut app = test_app();
+        app.snapshot_last_at = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+        assert!(app.snapshot_due());
+        app.snapshot_in_progress = true;
+
+        // …which found that `poly collect` wrote this hour five minutes ago.
+        let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+        let meta = crate::persist::SnapshotMeta {
+            last_snapshot_at: Some(at.to_rfc3339()),
+            last_snapshot_count: 9812,
+            started_at: None,
+        };
+        assert!(!meta.due(crate::collect::SNAPSHOT_INTERVAL_SECS));
+        for event in [
+            AppEvent::SnapshotSkipped,
+            AppEvent::SnapshotMetaLoaded(meta),
+        ] {
+            events::handle_event(&mut app, event, Arc::clone(&client), &tx);
+        }
+        assert!(!app.snapshot_in_progress);
+        assert_eq!(app.snapshot_last_count, 9812);
+
+        // "Last pull" now shows the collector's run, and nothing is due until
+        // an hour after it — also once the one-minute hold-off has passed.
+        assert!(!app.snapshot_due());
+        app.snapshot_retry_at = None;
+        assert!(!app.snapshot_due());
+    }
+
+    #[test]
     fn failed_snapshot_is_not_retried_on_the_next_tick() {
         let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
         let (tx, _rx) = mpsc::unbounded_channel();

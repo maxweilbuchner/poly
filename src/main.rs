@@ -1,5 +1,6 @@
 mod auth;
 mod client;
+mod collect;
 mod config;
 mod db;
 mod display;
@@ -313,6 +314,22 @@ enum Command {
         keep_days: u64,
     },
 
+    /// Collect hourly market snapshots without the TUI.
+    ///
+    /// Writes the same snapshots and resolutions the TUI's Analytics tab
+    /// collects, to the same database, and prints one line per run. Safe to
+    /// run next to the TUI: whichever starts an hour's snapshot second skips it.
+    #[command(display_order = 23)]
+    Collect {
+        /// Run a single pass and exit (non-zero on failure) — for cron/launchd.
+        #[arg(long)]
+        once: bool,
+        /// Skip a pass when the last snapshot is newer than this many minutes
+        /// [default: 60, or 55 with --once so an hourly job never skips its slot]
+        #[arg(long, value_name = "MINS", value_parser = clap::value_parser!(u64).range(1..))]
+        interval_mins: Option<u64>,
+    },
+
     /// Interactive setup wizard — configure credentials for trading
     ///
     /// Walks you through setting up your private key, CLOB API credentials,
@@ -463,6 +480,10 @@ async fn main() {
         }
         Command::Export { what, output } => cmd_export(&client, &what, output.as_deref()).await,
         Command::DeriveKeys => cmd_derive_keys(&client).await,
+        Command::Collect {
+            once,
+            interval_mins,
+        } => cmd_collect(&client, once, interval_mins).await,
         Command::Compact => cmd_compact().await,
         Command::Prune { keep_days } => cmd_prune(keep_days).await,
         Command::Doctor => cmd_doctor(&client, json).await,
@@ -1166,6 +1187,53 @@ async fn cmd_prune(keep_days: u64) -> client::Result<()> {
     Ok(())
 }
 
+async fn cmd_collect(
+    client: &PolyClient,
+    once: bool,
+    interval_mins: Option<u64>,
+) -> client::Result<()> {
+    let client = std::sync::Arc::new(client.clone());
+    let db_path = persist::db_path();
+    let interval_mins = interval_mins.unwrap_or(if once { 55 } else { 60 });
+    let interval_secs = (interval_mins * 60) as i64;
+    let stamp = || chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+
+    loop {
+        let started = std::time::Instant::now();
+        match collect::collect_once(client.clone(), db_path.clone(), interval_secs).await {
+            Ok(Some(pass)) => {
+                println!(
+                    "{}  snapshot: {} markets, {} new resolutions, {:.1}s",
+                    stamp(),
+                    pass.markets,
+                    pass.new_resolved_ids.len(),
+                    started.elapsed().as_secs_f64()
+                );
+                if let Some(e) = pass.resolution_error {
+                    eprintln!("{}  {}", stamp(), e);
+                }
+            }
+            // The loop asks every 30 s, so only a single run reports a skip.
+            Ok(None) if once => println!(
+                "{}  skipped: a snapshot ran in the last {} min or is running now",
+                stamp(),
+                interval_mins
+            ),
+            Ok(None) => {}
+            Err(e) if once => return Err(AppError::Other(format!("snapshot failed: {e}").into())),
+            Err(e) => {
+                eprintln!("{}  snapshot failed: {}", stamp(), e);
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                continue;
+            }
+        }
+        if once {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+}
+
 async fn cmd_compact() -> client::Result<()> {
     let db_path = persist::db_path();
     println!("Database: {}", db_path.display());
@@ -1654,6 +1722,30 @@ mod tests {
             Some(Command::PriceHistory { interval, .. }) => assert_eq!(interval, "1w"),
             _ => panic!("expected PriceHistory"),
         }
+    }
+
+    #[test]
+    fn parses_collect() {
+        let cli = Cli::try_parse_from(["poly", "collect"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Collect {
+                once: false,
+                interval_mins: None
+            })
+        ));
+
+        let cli =
+            Cli::try_parse_from(["poly", "collect", "--once", "--interval-mins", "30"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Collect {
+                once: true,
+                interval_mins: Some(30)
+            })
+        ));
+
+        assert!(Cli::try_parse_from(["poly", "collect", "--interval-mins", "0"]).is_err());
     }
 
     #[test]

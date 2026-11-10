@@ -166,7 +166,7 @@ fn last_pull(app: &App) -> Vec<Span<'static>> {
     match app.snapshot_last_at {
         Some(t) => {
             let elapsed = (chrono::Utc::now() - t).num_seconds().max(0) as u64;
-            let remaining = 3600u64.saturating_sub(elapsed);
+            let remaining = (crate::collect::SNAPSHOT_INTERVAL_SECS as u64).saturating_sub(elapsed);
             vec![
                 text(format!("{} ago", duration(elapsed))),
                 dim(format!(

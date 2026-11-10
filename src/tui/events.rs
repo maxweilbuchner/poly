@@ -112,6 +112,7 @@ pub(super) fn handle_event(
                     tx.clone(),
                     app.db_path.clone(),
                     app.known_resolved_ids.clone(),
+                    false,
                 );
             }
 
@@ -356,6 +357,7 @@ pub(super) fn handle_event(
             crate::persist::save_snapshot_meta(&crate::persist::SnapshotMeta {
                 last_snapshot_at: Some(now.to_rfc3339()),
                 last_snapshot_count: n,
+                started_at: None,
             });
             app.set_flash(format!(
                 "Snapshot complete: {} markets, {} new resolutions",
@@ -411,6 +413,13 @@ pub(super) fn handle_event(
             // Without this the scheduler would start another snapshot on the next tick.
             app.snapshot_retry_at = Some(Instant::now() + SNAPSHOT_RETRY_DELAY);
             app.set_error_flash(format!("Snapshot error: {}", msg));
+        }
+
+        AppEvent::SnapshotSkipped => {
+            // `poly collect` or another TUI ran this pass, or is running it.
+            // The meta that follows carries its time; look again in a minute.
+            app.snapshot_in_progress = false;
+            app.snapshot_retry_at = Some(Instant::now() + Duration::from_secs(60));
         }
 
         AppEvent::AuthChecked(warning) => {

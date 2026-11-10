@@ -69,6 +69,30 @@ pub struct SnapshotMeta {
     pub last_snapshot_at: Option<String>,
     /// Number of markets written in the last snapshot.
     pub last_snapshot_count: usize,
+    /// ISO 8601 start time of a pass that is running right now, in the TUI or
+    /// `poly collect`. Cleared when it ends; one left behind by an interrupted
+    /// pass stops counting after `SNAPSHOT_CLAIM_TTL_SECS`.
+    #[serde(default)]
+    pub started_at: Option<String>,
+}
+
+/// How long a `started_at` claim keeps other processes from starting a pass.
+const SNAPSHOT_CLAIM_TTL_SECS: i64 = 900;
+
+impl SnapshotMeta {
+    /// Whether a new pass should start: none is running, and the last one
+    /// finished at least `interval_secs` ago.
+    pub fn due(&self, interval_secs: i64) -> bool {
+        let now = chrono::Utc::now();
+        let age = |at: &Option<String>| {
+            let at = chrono::DateTime::parse_from_rfc3339(at.as_deref()?).ok()?;
+            Some((now - at.with_timezone(&chrono::Utc)).num_seconds())
+        };
+        if age(&self.started_at).is_some_and(|a| a < SNAPSHOT_CLAIM_TTL_SECS) {
+            return false;
+        }
+        age(&self.last_snapshot_at).is_none_or(|a| a >= interval_secs)
+    }
 }
 
 fn snapshot_meta_path() -> PathBuf {
@@ -98,6 +122,27 @@ pub fn save_snapshot_meta(meta: &SnapshotMeta) {
         let _ = std::fs::create_dir_all(parent);
     }
     save_versioned(meta, SNAPSHOT_META_VERSION, &path);
+}
+
+/// Marks a snapshot pass as started so the TUI and `poly collect` don't both
+/// write the same hour. Re-reads the file each time, so whichever asks second
+/// is refused and gets the meta it read. `interval_secs: None` (a manual pull)
+/// claims whether or not a pass is due.
+pub fn claim_snapshot(interval_secs: Option<i64>) -> Result<(), SnapshotMeta> {
+    let mut meta = load_snapshot_meta();
+    if interval_secs.is_some_and(|i| !meta.due(i)) {
+        return Err(meta);
+    }
+    meta.started_at = Some(chrono::Utc::now().to_rfc3339());
+    save_snapshot_meta(&meta);
+    Ok(())
+}
+
+/// Drops the claim after a failed pass so the retry isn't held back by it.
+pub fn release_snapshot_claim() {
+    let mut meta = load_snapshot_meta();
+    meta.started_at = None;
+    save_snapshot_meta(&meta);
 }
 
 // ── Watchlist ─────────────────────────────────────────────────────────────────

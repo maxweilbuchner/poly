@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod client;
+pub mod collect;
 pub mod config;
 pub mod db;
 pub mod error;

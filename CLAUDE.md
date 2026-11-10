@@ -31,6 +31,7 @@ poly cancel <order-id>
 poly cancel-all
 poly balance
 poly buy <token-id> 10 0.65 --dry-run
+poly collect --once   # when developing, only with XDG_DATA_HOME set to a temp dir — never the real DB
 ```
 
 ## Architecture
@@ -46,6 +47,7 @@ src/
 ├── types.rs      Shared data types (Market, Outcome, Order, Position, etc.)
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
+├── collect.rs    Market snapshot pass shared by the TUI's hourly task and `poly collect`
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
 ├── error.rs      Typed error handling with actionable messages
@@ -219,7 +221,7 @@ SQLite at `$XDG_DATA_HOME/poly/poly.db`. Tables: `snapshots`, `resolutions`, `ne
 
 JSON files in `$XDG_DATA_HOME/poly/`:
 - `ui_state.json` — sort/filter/category preferences (survives restarts)
-- `snapshot_meta.json` — last snapshot timestamp + count
+- `snapshot_meta.json` — last snapshot timestamp + count, plus the `started_at` claim that keeps the TUI and `poly collect` from snapshotting the same hour twice (`claim_snapshot`)
 - `watchlist.json` — starred condition IDs (versioned format)
 
 Uses versioned save/load: a `"version"` field is injected into the JSON. Unknown newer versions fall back to defaults (forward-compatible).
