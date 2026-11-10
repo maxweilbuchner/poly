@@ -320,7 +320,7 @@ fn render_books(f: &mut Frame, area: Rect, app: &mut App) {
             break;
         }
         let selected = i == app.detail_outcome_index;
-        order_book::render_with_selection(f, cols[i], Some(book), label, 10, selected);
+        order_book::render_with_selection(f, cols[i], Some(book), label, &app.orders, selected);
     }
 }
 
@@ -459,6 +459,125 @@ mod tests {
                 "blank row above the header border at {w}x{h}:\n{text}"
             );
         }
+    }
+
+    /// Any cell of a depth bar (full or partial block).
+    fn is_bar(c: char) -> bool {
+        ('\u{2588}'..='\u{258F}').contains(&c)
+    }
+
+    /// A book `levels` deep per side around 0.65: asks from 0.66 up, bids
+    /// from 0.64 down, 100 shares more at each step away from the touch.
+    fn test_book(token_id: &str, levels: usize) -> crate::types::OrderBook {
+        let level = |i: usize, price: f64| crate::types::PriceLevel {
+            price,
+            size: 100.0 * (i + 1) as f64,
+        };
+        crate::types::OrderBook {
+            token_id: token_id.to_string(),
+            asks: (0..levels)
+                .map(|i| level(i, 0.66 + 0.01 * i as f64))
+                .collect(),
+            bids: (0..levels)
+                .map(|i| level(i, 0.64 - 0.01 * i as f64))
+                .collect(),
+        }
+    }
+
+    fn app_with_books(levels: usize) -> App {
+        let mut app = test_app();
+        app.selected_market = Some(test_market("0xabc", "Will it happen?", 1000.0));
+        app.order_books = vec![
+            ("Yes".to_string(), test_book("0xabc-yes", levels)),
+            ("No".to_string(), test_book("0xabc-no", levels)),
+        ];
+        app
+    }
+
+    #[test]
+    fn ladder_stacks_asks_over_spread_over_bids_at_every_size() {
+        let mut app = app_with_books(30);
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = screen_text(&mut app, w, h);
+            let rows: Vec<&str> = text.lines().collect();
+            let row_of = |needle: &str| {
+                rows.iter()
+                    .position(|r| r.contains(needle))
+                    .unwrap_or_else(|| panic!("{needle:?} missing at {w}x{h}:\n{text}"))
+            };
+            // Whole prices on both sides of the touch, in ladder order.
+            let (ask, spread, bid) = (row_of("0.6600"), row_of("0.0200"), row_of("0.6400"));
+            assert!(ask < spread && spread < bid, "order at {w}x{h}:\n{text}");
+            assert!(rows[spread].contains("mid 0.6500"), "{w}x{h}:\n{text}");
+            // The second ask sits above the best one: asks grow upwards.
+            assert_eq!(row_of("0.6700"), ask - 1, "{w}x{h}:\n{text}");
+            assert!(text.contains("▸ Yes"), "selection at {w}x{h}:\n{text}");
+            // Size, cumulative size and a depth bar on the second bid level.
+            let second_bid = rows[bid + 1];
+            assert!(second_bid.contains("200.00"), "{w}x{h}:\n{text}");
+            assert!(second_bid.contains("300.00"), "cum at {w}x{h}:\n{text}");
+            assert!(second_bid.contains(is_bar), "bar at {w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn ladder_fills_the_panel_height() {
+        let mut app = app_with_books(30);
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = screen_text(&mut app, w, h);
+            let rows: Vec<&str> = text.lines().collect();
+            let top = rows.iter().position(|r| r.contains("▸ Yes")).unwrap();
+            // Every row inside the panel is used: a header, the spread row
+            // and a level on each of the rest.
+            let inner = rows.len() - 1 - (top + 1);
+            let levels = rows[top..].iter().filter(|r| r.contains(is_bar)).count();
+            assert_eq!(levels, inner - 2, "{w}x{h}:\n{text}");
+            assert!(levels >= 8, "{levels} levels at {w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn ladder_marks_own_resting_orders_with_their_size() {
+        let mut app = app_with_books(30);
+        app.orders = vec![crate::types::Order {
+            id: "o1".into(),
+            asset_id: "0xabc-yes".into(),
+            side: crate::types::Side::Buy,
+            price: 0.63,
+            original_size: 50.0,
+            size_matched: 12.5,
+            status: crate::types::OrderStatus::Live,
+            outcome: "Yes".into(),
+            market: "0xabc".into(),
+            created_at: String::new(),
+        }];
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = screen_text(&mut app, w, h);
+            let marked: Vec<&str> = text.lines().filter(|r| r.contains('●')).collect();
+            assert_eq!(marked.len(), 1, "{w}x{h}:\n{text}");
+            // The Yes ladder is the left one: its 0.63 bid carries the marker
+            // and the unfilled remainder.
+            let left = marked[0].chars().take(w as usize / 2).collect::<String>();
+            assert!(left.contains("0.6300"), "{w}x{h}:\n{text}");
+            assert!(left.contains("● "), "{w}x{h}:\n{text}");
+            assert!(left.contains("37.50"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn ladder_keeps_whole_prices_with_four_outcomes_at_80_columns() {
+        let mut app = app_with_books(30);
+        let extra: Vec<_> = ["A", "B"]
+            .iter()
+            .map(|n| (n.to_string(), test_book(n, 30)))
+            .collect();
+        app.order_books.extend(extra);
+        let text = screen_text(&mut app, 80, 24);
+        let best_ask = text.lines().find(|r| r.contains("0.6600")).unwrap();
+        assert_eq!(best_ask.matches("0.6600").count(), 4, "{text}");
+        assert_eq!(best_ask.matches("100.00").count(), 4, "{text}");
+        // No room for the cumulative column or a bar: both are dropped.
+        assert!(!text.contains("Cum") && !text.contains('█'), "{text}");
     }
 
     #[test]

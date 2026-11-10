@@ -88,8 +88,7 @@ fn render_book(f: &mut Frame, area: Rect, app: &App) {
     };
     let full_label = format!("{}{}", label, side_note);
 
-    let levels = area.height.saturating_sub(4) as usize;
-    order_book::render_with_selection(f, area, book_ref, &full_label, levels, false);
+    order_book::render_with_selection(f, area, book_ref, &full_label, &app.orders, false);
 }
 
 fn render_form(f: &mut Frame, area: Rect, app: &App) {
