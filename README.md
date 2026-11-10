@@ -6,11 +6,14 @@ A CLI and TUI for trading on [Polymarket](https://polymarket.com). Search market
 
 ![poly TUI — Markets tab](docs/screenshot.png)
 
-*Static mock of the Markets tab. Re-generate with
-`python3 docs/gen_screenshot.py | freeze ...` (see the script header).
-For a live recording, `docs/demo.tape` is a
-[vhs](https://github.com/charmbracelet/vhs) script you can run locally:
-`vhs docs/demo.tape` → `docs/demo.gif`.*
+| Market detail | Order form |
+|---|---|
+| ![Market detail with live order books](docs/screenshot-detail.png) | ![Order form with fill and fee estimate](docs/screenshot-order.png) |
+
+*Captured from the running TUI with `python3 docs/capture_screenshots.py`
+(see the script header for its two dependencies). For a live recording,
+`docs/demo.tape` is a [vhs](https://github.com/charmbracelet/vhs) script you
+can run locally: `vhs docs/demo.tape` → `docs/demo.gif`.*
 
 ## Quick Start
 
@@ -71,7 +74,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
 **Markets**
-- `/` search, `s` sort (volume/date/prob), `d` date filter, `p` probability filter, `v` volume filter
+- `/` search, `s` sort (volume/date/prob), `d` date filter, `p` probability filter, `v` volume filter, `c` category filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
 - `r` refresh
 
