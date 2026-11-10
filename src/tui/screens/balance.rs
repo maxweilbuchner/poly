@@ -194,18 +194,27 @@ fn render_summary_panel(f: &mut Frame, area: Rect, app: &App) {
     ];
     let value_bold = [true, true, true, true, true, true, true];
 
-    let col_w = (inner.width as usize).saturating_sub(2) / labels.len();
+    // Narrow windows drop the shorter return horizons, then Max Payout.
+    let avail = (inner.width as usize).saturating_sub(2);
+    let widths: Vec<usize> = labels
+        .iter()
+        .zip(&value_strs)
+        .map(|(l, v)| l.chars().count().max(v.chars().count()))
+        .collect();
+    let keep = super::util::summary_columns_that_fit(&widths, &[4, 5, 3], avail);
+    let col_w = avail / keep.len().max(1);
 
     let mut label_spans: Vec<Span<'static>> = vec![Span::raw("  ")];
-    for lbl in &labels {
+    for &i in &keep {
         label_spans.push(Span::styled(
-            pad_right(lbl.to_string(), col_w),
+            pad_right(labels[i].to_string(), col_w),
             Style::default().fg(theme::DIM),
         ));
     }
 
     let mut val_spans: Vec<Span<'static>> = vec![Span::raw("  ")];
-    for (i, val) in value_strs.iter().enumerate() {
+    for &i in &keep {
+        let val = &value_strs[i];
         let mut style = Style::default().fg(value_colors[i]);
         if value_bold[i] {
             style = style.add_modifier(Modifier::BOLD);

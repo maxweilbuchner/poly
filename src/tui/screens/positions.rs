@@ -90,24 +90,33 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     labels.push(("Cost", theme::DIM));
     values.push((format!("${:.2}", cost_basis), theme::TEXT, false));
 
-    labels.push(("Unrealized Profit", theme::DIM));
+    labels.push(("Unrealized P&L", theme::DIM));
     values.push((
         format!("{}${:.4}", sign(total_unreal), total_unreal.abs()),
         pnl_color(total_unreal),
         true,
     ));
 
-    labels.push(("Unrealized Return", theme::DIM));
+    labels.push(("Return", theme::DIM));
     values.push((
         format!("{}{:.1}%", sign(return_pct), return_pct.abs()),
         pnl_color(return_pct),
         true,
     ));
 
-    let col_w = (inner.width as usize).saturating_sub(2) / labels.len();
+    // Narrow windows drop Cost (index 2); value and P&L imply it.
+    let avail = (inner.width as usize).saturating_sub(2);
+    let widths: Vec<usize> = labels
+        .iter()
+        .zip(&values)
+        .map(|((l, _), (v, _, _))| l.chars().count().max(v.chars().count()))
+        .collect();
+    let keep = super::util::summary_columns_that_fit(&widths, &[2], avail);
+    let col_w = avail / keep.len().max(1);
 
     let mut label_spans: Vec<Span<'static>> = vec![Span::raw("  ")];
-    for (lbl, color) in &labels {
+    for &i in &keep {
+        let (lbl, color) = &labels[i];
         label_spans.push(Span::styled(
             pad_right(lbl.to_string(), col_w),
             Style::default().fg(*color),
@@ -115,7 +124,8 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let mut value_spans: Vec<Span<'static>> = vec![Span::raw("  ")];
-    for (val, color, bold) in &values {
+    for &i in &keep {
+        let (val, color, bold) = &values[i];
         let mut style = Style::default().fg(*color);
         if *bold {
             style = style.add_modifier(Modifier::BOLD);
@@ -345,107 +355,159 @@ fn build_position_items(
         .max()
         .unwrap_or(11)
         .max("P&L".len());
-    let status_width = status_width.max("Status".len());
-
-    // Single-line layout:
-    //   indent(2) + outcome + sep(4) + question + sep(4) + status + sep(4)
-    //   + size + sep(4) + avg + sep(4) + cur + sep(4) + pnl + badge
-    // Subtract 4 extra for borders(2) + highlight symbol "▸ "(2) not in line content.
+    // ── Responsive layout ────────────────────────────────────────────────────
+    // Line content is indent(2) + columns joined by a separator; borders(2) and
+    // the highlight symbol "▸ "(2) come off the panel width. As the window
+    // narrows: drop Avg → compact (2-space separators, Outcome capped, status
+    // without " left") → drop Shares → drop Status. Cur and P&L always stay.
+    const Q_MIN: usize = 20;
+    const OUTCOME_CAP: usize = 10;
+    let short_status = |s: &str| s.trim_end_matches(" left").to_string();
+    let status_w_full = status_width.max("Status".len());
+    let status_w_short = rows
+        .iter()
+        .map(|r| short_status(&r.status).len())
+        .max()
+        .unwrap_or(0)
+        .max("Status".len());
     let size_hdr_w = max_size.max("Shares".len());
-    let fixed = 2
-        + max_outcome
-        + 4
-        + 4
-        + status_width
-        + 4
-        + size_hdr_w
-        + 4
-        + max_avg
-        + 4
-        + max_cur
-        + 4
-        + max_pnl
-        + badge_width;
-    let q_width = area_width.saturating_sub(4).saturating_sub(fixed).max(20);
+    let avail = area_width.saturating_sub(4);
+
+    // (show_avg, compact, show_shares, show_status)
+    let tiers = [
+        (true, false, true, true),
+        (false, false, true, true),
+        (false, true, true, true),
+        (false, true, false, true),
+        (false, true, false, false),
+    ];
+    let fixed_for = |&(avg, compact, shares, status): &(bool, bool, bool, bool)| -> usize {
+        let sep = if compact { 2 } else { 4 };
+        let outcome_w = if compact {
+            max_outcome.min(OUTCOME_CAP)
+        } else {
+            max_outcome
+        };
+        let status_w = if compact {
+            status_w_short
+        } else {
+            status_w_full
+        };
+        let mut w = 2 + outcome_w + sep /* question */ + sep + max_cur + sep + max_pnl;
+        if status {
+            w += sep + status_w;
+        }
+        if shares {
+            w += sep + size_hdr_w;
+        }
+        if avg {
+            w += sep + max_avg;
+        }
+        w + badge_width
+    };
+    let tier = tiers
+        .iter()
+        .find(|t| fixed_for(t) + Q_MIN <= avail)
+        .unwrap_or(&tiers[tiers.len() - 1]);
+    let &(show_avg, compact, show_shares, show_status) = tier;
+    let q_width = avail.saturating_sub(fixed_for(tier)).max(8);
+    let outcome_w = if compact {
+        max_outcome.min(OUTCOME_CAP)
+    } else {
+        max_outcome
+    };
+    let status_w = if compact {
+        status_w_short
+    } else {
+        status_w_full
+    };
+    let (sep, hdr_sep) = if compact {
+        ("  ", "  ")
+    } else {
+        ("  · ", "    ")
+    };
+    let dim = Style::default().fg(theme::DIM);
+    let very_dim = Style::default().fg(theme::VERY_DIM);
 
     // ── Column header ─────────────────────────────────────────────────────────
-    let header = Line::from(vec![
+    let mut header_spans = vec![
         Span::raw("    "),
-        Span::styled(
-            pad_right("Outcome".to_string(), max_outcome),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
-            pad_right("Market".to_string(), q_width),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
-            pad_right("Status".to_string(), status_width),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
+        Span::styled(pad_right("Outcome".to_string(), outcome_w), dim),
+        Span::raw(hdr_sep),
+        Span::styled(pad_right("Market".to_string(), q_width), dim),
+    ];
+    if show_status {
+        header_spans.push(Span::raw(hdr_sep));
+        header_spans.push(Span::styled(pad_right("Status".to_string(), status_w), dim));
+    }
+    if show_shares {
+        header_spans.push(Span::raw(hdr_sep));
+        header_spans.push(Span::styled(
             pad_left("Shares".to_string(), size_hdr_w),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
-            pad_left("Avg".to_string(), max_avg),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
-            pad_left("Cur".to_string(), max_cur),
-            Style::default().fg(theme::DIM),
-        ),
-        Span::raw("    "),
-        Span::styled(
-            pad_left("P&L".to_string(), max_pnl),
-            Style::default().fg(theme::DIM),
-        ),
-    ]);
+            dim,
+        ));
+    }
+    if show_avg {
+        header_spans.push(Span::raw(hdr_sep));
+        header_spans.push(Span::styled(pad_left("Avg".to_string(), max_avg), dim));
+    }
+    header_spans.push(Span::raw(hdr_sep));
+    header_spans.push(Span::styled(pad_left("Cur".to_string(), max_cur), dim));
+    header_spans.push(Span::raw(hdr_sep));
+    header_spans.push(Span::styled(pad_left("P&L".to_string(), max_pnl), dim));
+    let header = Line::from(header_spans);
 
     // ── Pass 2: build ListItems with padded columns ───────────────────────────
 
     let items = rows
         .into_iter()
         .map(|r| {
-            let outcome_cell = pad_right(truncate(&r.outcome, max_outcome), max_outcome);
+            let outcome_cell = pad_right(truncate(&r.outcome, outcome_w), outcome_w);
             let question_cell = pad_right(truncate(&r.question, q_width), q_width);
-            let status_cell = pad_right(r.status, status_width);
-            let size_cell = pad_left(r.size_num, size_hdr_w);
-            let avg_cell = pad_left(r.avg_str, max_avg);
-            let cur_cell = pad_left(r.cur_str, max_cur);
-            let pnl_cell = pad_left(r.pnl_str, max_pnl);
+            let status = if compact {
+                short_status(&r.status)
+            } else {
+                r.status
+            };
 
             let mut spans = vec![
                 Span::raw("  "),
                 Span::styled(outcome_cell, Style::default().fg(theme::CYAN)),
-                Span::styled("  · ", Style::default().fg(theme::VERY_DIM)),
+                Span::styled(sep, very_dim),
                 Span::styled(question_cell, Style::default().fg(theme::TEXT)),
-                Span::styled("  · ", Style::default().fg(theme::VERY_DIM)),
-                Span::styled(
-                    status_cell,
+            ];
+            if show_status {
+                spans.push(Span::styled(sep, very_dim));
+                spans.push(Span::styled(
+                    pad_right(status, status_w),
                     Style::default()
                         .fg(r.status_color)
                         .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled("  · ", Style::default().fg(theme::VERY_DIM)),
-                Span::styled(size_cell, Style::default().fg(theme::TEXT)),
-                Span::styled("  · ", Style::default().fg(theme::VERY_DIM)),
-                Span::styled(avg_cell, Style::default().fg(theme::DIM)),
-                Span::styled("  · ", Style::default().fg(theme::VERY_DIM)),
-                Span::styled(cur_cell, Style::default().fg(r.cur_color)),
-                Span::styled("  · ", Style::default().fg(theme::VERY_DIM)),
-                Span::styled(
-                    pnl_cell,
-                    Style::default()
-                        .fg(r.pnl_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ];
+                ));
+            }
+            if show_shares {
+                spans.push(Span::styled(sep, very_dim));
+                spans.push(Span::styled(
+                    pad_left(r.size_num, size_hdr_w),
+                    Style::default().fg(theme::TEXT),
+                ));
+            }
+            if show_avg {
+                spans.push(Span::styled(sep, very_dim));
+                spans.push(Span::styled(pad_left(r.avg_str, max_avg), dim));
+            }
+            spans.push(Span::styled(sep, very_dim));
+            spans.push(Span::styled(
+                pad_left(r.cur_str, max_cur),
+                Style::default().fg(r.cur_color),
+            ));
+            spans.push(Span::styled(sep, very_dim));
+            spans.push(Span::styled(
+                pad_left(r.pnl_str, max_pnl),
+                Style::default()
+                    .fg(r.pnl_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
             if r.redeemable {
                 spans.push(Span::styled(
                     "  [R]",
@@ -816,5 +878,76 @@ mod tests {
         let (label, color) = compute_status(&pos(true, None, 0.99), None);
         assert_eq!(label, "pending");
         assert_eq!(color, theme::YELLOW);
+    }
+
+    fn screen_rows(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| render(f, f.area(), app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn held(outcome: &str, question: &str, end_date: &str, pnl: f64) -> Position {
+        Position {
+            outcome: outcome.to_string(),
+            market_question: question.to_string(),
+            end_date: Some(end_date.to_string()),
+            size: 12.76,
+            avg_price: 0.8623,
+            unrealized_pnl: pnl,
+            ..pos(false, None, 0.54)
+        }
+    }
+
+    fn app_with_positions() -> App {
+        let mut app = crate::tui::test_app();
+        app.positions = vec![
+            held(
+                "Tristan Schoolkate",
+                "Brisbane 3: Tristan Schoolkate vs Cruz Hewitt",
+                "2099-01-01T00:00:00Z",
+                -10.9999,
+            ),
+            held(
+                "Yes",
+                "Will ground beef hit $7 per pound in 2026?",
+                "2099-01-01T00:00:00Z",
+                1.8965,
+            ),
+        ];
+        app
+    }
+
+    #[test]
+    fn pnl_stays_on_screen_at_80_columns() {
+        let rows = screen_rows(&mut app_with_positions(), 80, 24);
+        let text = rows.join("\n");
+        assert!(rows.iter().any(|r| r.contains("Cur") && r.contains("P&L")));
+        assert!(text.contains("-10.9999"), "{text}");
+        assert!(text.contains("+1.8965"), "{text}");
+        // Avg is the first column to go; Shares and Status still fit.
+        assert!(!text.contains("Avg"), "{text}");
+        assert!(text.contains("Shares") && text.contains("Status"), "{text}");
+    }
+
+    #[test]
+    fn wide_window_keeps_every_column() {
+        let text = screen_rows(&mut app_with_positions(), 140, 42).join("\n");
+        for col in ["Status", "Shares", "Avg", "Cur", "P&L", " left"] {
+            assert!(text.contains(col), "missing {col:?}:\n{text}");
+        }
+        assert!(text.contains("Tristan Schoolkate  · "), "{text}");
+    }
+
+    #[test]
+    fn summary_headings_never_touch_at_80_columns() {
+        let rows = screen_rows(&mut app_with_positions(), 80, 24);
+        let headings = rows.iter().find(|r| r.contains("Unrealized P&L")).unwrap();
+        assert!(headings.contains("Unrealized P&L  "), "{headings}");
+        assert!(headings.contains("Value  "), "{headings}");
+        assert!(!headings.contains("Cost"), "{headings}");
     }
 }
