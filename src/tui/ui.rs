@@ -723,4 +723,30 @@ mod tests {
         app.screen_stack.push(Screen::OrderEntry);
         render_ok(&mut app);
     }
+
+    #[test]
+    fn analytics_fits_every_calibration_bucket_at_80x24() {
+        let mut app = test_app();
+        app.active_tab = Tab::Analytics;
+        app.screen_stack = vec![Screen::MarketList];
+        app.analytics_stats = Some(crate::tui::AnalyticsStats {
+            calibration: [(1, 2); 10],
+            ..Default::default()
+        });
+        app.snapshot_error = Some("offline".into());
+        app.calibration_fetch_done = 5;
+        app.calibration_fetch_total = 3815;
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let screen: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+
+        for needle in ["0–10%", "90–100%", "Last pull failed", "pricing 5/3,815"] {
+            assert!(screen.contains(needle), "missing {needle:?}");
+        }
+    }
 }

@@ -16,10 +16,31 @@ use crate::tui::{theme, AnalyticsStats, App, CALIBRATION_HOURS};
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const BAR_W: usize = 20;
 
+/// Height at which both panels fit with their spacer lines. Below it the
+/// spacers go and the top panel shrinks to its content, so all ten calibration
+/// buckets still fit an 80x24 terminal.
+const ROOMY_H: u16 = 22;
+
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
-    let rows = Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).split(area);
-    render_collected(f, rows[0], app);
-    render_calibration(f, rows[1], app);
+    let compact = area.height < ROOMY_H;
+    let collected = collected_lines(app, compact);
+    let top = if compact {
+        collected.len() as u16 + 2
+    } else {
+        8
+    };
+    let rows = Layout::vertical([Constraint::Length(top), Constraint::Min(0)]).split(area);
+    render_collected(f, rows[0], collected);
+    render_calibration(f, rows[1], app, compact);
+}
+
+/// The blank line that opens a panel when there is room for it.
+fn lead(compact: bool) -> Vec<Line<'static>> {
+    if compact {
+        vec![]
+    } else {
+        vec![Line::from("")]
+    }
 }
 
 fn panel(title: &str) -> Block<'_> {
@@ -57,12 +78,15 @@ fn dim(s: String) -> Span<'static> {
 
 // ── Data collected ────────────────────────────────────────────────────────────
 
-fn render_collected(f: &mut Frame, area: Rect, app: &App) {
+fn render_collected(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
     let block = panel("Data collected");
     let inner = block.inner(area);
     f.render_widget(block, area);
+    f.render_widget(Paragraph::new(lines), inner);
+}
 
-    let mut lines = vec![Line::from("")];
+fn collected_lines(app: &App, compact: bool) -> Vec<Line<'static>> {
+    let mut lines = lead(compact);
     match &app.analytics_stats {
         Some(s) => {
             let since = s
@@ -119,7 +143,7 @@ fn render_collected(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(theme::ERROR),
         )));
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    lines
 }
 
 fn last_pull(app: &App) -> Vec<Span<'static>> {
@@ -167,28 +191,40 @@ fn loading_or_empty(app: &App) -> Span<'static> {
 
 // ── Calibration ───────────────────────────────────────────────────────────────
 
-fn render_calibration(f: &mut Frame, area: Rect, app: &App) {
-    let title = format!("Calibration · price {}h before close", CALIBRATION_HOURS);
+fn render_calibration(f: &mut Frame, area: Rect, app: &App, compact: bool) {
+    let mut title = format!("Calibration · price {}h before close", CALIBRATION_HOURS);
+    // In the title rather than under the table, where a short terminal clips it.
+    if app.calibration_fetch_total > 0 {
+        title.push_str(&format!(
+            " · {} pricing {}/{}",
+            spinner(app),
+            thousands(app.calibration_fetch_done as u64),
+            thousands(app.calibration_fetch_total as u64)
+        ));
+    }
     let block = panel(&title);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let Some(s) = &app.analytics_stats else {
         f.render_widget(
-            Paragraph::new(vec![
-                Line::from(""),
-                Line::from(vec![Span::raw("  "), loading_or_empty(app)]),
-            ]),
+            Paragraph::new(
+                [
+                    lead(compact),
+                    vec![Line::from(vec![Span::raw("  "), loading_or_empty(app)])],
+                ]
+                .concat(),
+            ),
             inner,
         );
         return;
     };
-    f.render_widget(Paragraph::new(calibration_lines(s, app)), inner);
+    f.render_widget(Paragraph::new(calibration_lines(s, compact)), inner);
 }
 
-fn calibration_lines(s: &AnalyticsStats, app: &App) -> Vec<Line<'static>> {
+fn calibration_lines(s: &AnalyticsStats, compact: bool) -> Vec<Line<'static>> {
     let total: usize = s.calibration.iter().map(|b| b.1).sum();
-    let mut lines = vec![Line::from("")];
+    let mut lines = lead(compact);
     if total == 0 {
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -241,18 +277,6 @@ fn calibration_lines(s: &AnalyticsStats, app: &App) -> Vec<Line<'static>> {
         lines.push(Line::from(spans));
     }
 
-    lines.push(Line::from(""));
-    if app.calibration_fetch_total > 0 {
-        lines.push(Line::from(vec![Span::styled(
-            format!(
-                "  {} Pricing resolved markets {}/{}",
-                spinner(app),
-                thousands(app.calibration_fetch_done as u64),
-                thousands(app.calibration_fetch_total as u64)
-            ),
-            Style::default().fg(theme::YELLOW),
-        )]));
-    }
     lines
 }
 

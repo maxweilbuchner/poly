@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The Analytics calibration table fits an 80x24 terminal.** The last two price bands and the pricing progress were cut off; short terminals now drop the spacer lines, and pricing progress shows in the panel title.
 - **The Analytics tab no longer scans the whole snapshot index on each refresh**, which took over two seconds on a 48M-row database.
 - **A failed market snapshot waits five minutes before the next automatic attempt.** It was retried on every 50 ms tick, which flooded Gamma with requests while offline or rate-limited and kept the "Snapshot error" message on screen. `p` on the Analytics tab still retries at once.
 - **Calibration uses the right snapshot when no stored price exists.** The fallback was meant to take the last snapshot before "3 hours before close", but it compared timestamps in two formats and skipped every snapshot from that calendar day, so it used an older price.
