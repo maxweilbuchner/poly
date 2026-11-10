@@ -1446,7 +1446,6 @@ mod tests {
         let meta = crate::persist::SnapshotMeta {
             last_snapshot_at: Some(at.to_rfc3339()),
             last_snapshot_count: 9812,
-            started_at: None,
         };
         assert!(!meta.due(crate::collect::SNAPSHOT_INTERVAL_SECS));
         for event in [

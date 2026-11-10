@@ -105,7 +105,6 @@ async fn once_writes_a_snapshot_and_the_next_pass_is_skipped() {
     let meta = persist::load_snapshot_meta();
     assert!(meta.last_snapshot_at.is_some());
     assert_eq!(meta.last_snapshot_count, 2);
-    assert!(meta.started_at.is_none());
 
     // A second pass right away — the TUI's or another collector's — is skipped.
     let again = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS)
@@ -121,28 +120,95 @@ async fn pass_running_elsewhere_is_not_doubled() {
     let (_guard, _dir) = temp_data_dir().await;
     let server = gamma().await;
 
-    // Another process started this hour's pass a minute ago and is still at it.
+    // Another pass (the TUI's, or a manual pull) is running this hour's pass.
     persist::save_snapshot_meta(&SnapshotMeta {
         last_snapshot_at: minutes_ago(120),
         last_snapshot_count: 7,
-        started_at: minutes_ago(1),
     });
+    let running = persist::claim_snapshot(None).expect("nothing holds it");
     let skipped = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS)
         .await
         .unwrap();
     assert!(skipped.is_none());
     assert!(!persist::db_path().exists());
 
-    // A claim left behind by an interrupted pass stops counting.
-    persist::save_snapshot_meta(&SnapshotMeta {
-        last_snapshot_at: minutes_ago(120),
-        last_snapshot_count: 7,
-        started_at: minutes_ago(20),
-    });
+    // Released — by an ending, failing or cancelled pass — the next one
+    // starts at once.
+    drop(running);
     let pass = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS)
         .await
         .unwrap();
     assert_eq!(pass.map(|p| p.markets), Some(2));
+}
+
+#[tokio::test]
+async fn simultaneous_claims_have_one_winner() {
+    let (_guard, _dir) = temp_data_dir().await;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let claims: Vec<_> = (0..8)
+        .map(|_| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                persist::claim_snapshot(Some(SNAPSHOT_INTERVAL_SECS)).ok()
+            })
+        })
+        .collect();
+    // Joined before counting: a claim dropped early would let a late thread win.
+    let claims: Vec<_> = claims.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(claims.iter().flatten().count(), 1);
+}
+
+#[tokio::test]
+async fn cancelled_pass_releases_its_claim_and_writes_nothing() {
+    let (_guard, _dir) = temp_data_dir().await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/markets/keyset"))
+        .respond_with(active_page().set_delay(std::time::Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+
+    // Ctrl+C on `poly collect` and quitting the TUI drop the running pass.
+    let pass = collect_once(client(&server), persist::db_path(), SNAPSHOT_INTERVAL_SECS);
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(300), pass).await;
+    assert!(cut.is_err(), "the pass was still fetching");
+
+    assert!(persist::claim_snapshot(Some(SNAPSHOT_INTERVAL_SECS)).is_ok());
+    assert_eq!(count("snapshots"), 0);
+}
+
+/// Holds a claim until killed; run by `killed_holder_does_not_block_the_next_pass`.
+#[test]
+#[ignore = "child process of killed_holder_does_not_block_the_next_pass"]
+fn claim_holder_child() {
+    let _claim = persist::claim_snapshot(None).expect("claim");
+    println!("claimed");
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn killed_holder_does_not_block_the_next_pass() {
+    use std::io::BufRead;
+    let (_guard, dir) = temp_data_dir().await;
+
+    // Another process claims, as a running `poly collect` would…
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["claim_holder_child", "--exact", "--ignored", "--nocapture"])
+        .env("XDG_DATA_HOME", dir.path())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let claimed = stdout.lines().map_while(Result::ok).any(|l| l == "claimed");
+    assert!(claimed, "the child never claimed");
+    assert!(persist::claim_snapshot(None).is_err());
+
+    // …and is killed outright, leaving its lock file behind.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(dir.path().join("poly/snapshot.lock").exists());
+    assert!(persist::claim_snapshot(Some(SNAPSHOT_INTERVAL_SECS)).is_ok());
 }
 
 #[tokio::test]
@@ -164,8 +230,8 @@ async fn failed_pass_writes_nothing_and_stays_due() {
 
     let meta = persist::load_snapshot_meta();
     assert!(meta.last_snapshot_at.is_none());
-    assert!(meta.started_at.is_none());
     assert!(meta.due(SNAPSHOT_INTERVAL_SECS));
+    assert!(persist::claim_snapshot(Some(SNAPSHOT_INTERVAL_SECS)).is_ok());
 }
 
 /// Gamma whose first keyset page is `first` (cursor `page2`); `second`

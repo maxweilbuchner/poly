@@ -228,7 +228,8 @@ SQLite at `$XDG_DATA_HOME/poly/poly.db`. Tables: `snapshots`, `resolutions`, `ne
 
 JSON files in `$XDG_DATA_HOME/poly/`:
 - `ui_state.json` — sort/filter/category preferences and the Positions settled-loss toggle (survives restarts)
-- `snapshot_meta.json` — last snapshot timestamp + count, plus the `started_at` claim that keeps the TUI and `poly collect` from snapshotting the same hour twice (`claim_snapshot`)
+- `snapshot_meta.json` — last snapshot timestamp + count
+- `snapshot.lock` — `flock`ed while a snapshot pass runs, so the TUI and `poly collect` never snapshot the same hour twice (`claim_snapshot`; the kernel releases it when the pass is dropped or the process dies)
 - `watchlist.json` — starred condition IDs (versioned format)
 - `alerts.json` — price alerts, active and triggered (`tui/alerts.rs`)
 

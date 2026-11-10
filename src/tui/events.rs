@@ -525,12 +525,7 @@ pub(super) fn handle_event(
             app.snapshot_fetched_so_far = 0;
             app.snapshot_error = None;
             app.snapshot_retry_at = None;
-            // Persist snapshot timing so the hourly schedule survives restarts.
-            crate::persist::save_snapshot_meta(&crate::persist::SnapshotMeta {
-                last_snapshot_at: Some(now.to_rfc3339()),
-                last_snapshot_count: n,
-                started_at: None,
-            });
+            // The pass saved the meta with its rows, under the claim.
             app.set_flash(format!(
                 "Snapshot complete: {} markets, {} new resolutions",
                 n, app.resolutions_new_last_run

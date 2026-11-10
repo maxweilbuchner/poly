@@ -96,10 +96,17 @@ pub async fn snapshot_pass(
     }
 
     // ── Persist snapshot rows to DB ───────────────────────────────────────
+    // The meta is written with the rows, while the caller still holds the
+    // claim: a pass interrupted after this point has taken its hour.
     let db_p = db_path.clone();
     match tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
         let mut conn = crate::db::open(&db_p)?;
-        crate::db::insert_snapshots(&mut conn, &snapshot_rows)
+        crate::db::insert_snapshots(&mut conn, &snapshot_rows)?;
+        persist::save_snapshot_meta(&SnapshotMeta {
+            last_snapshot_at: Some(chrono::Utc::now().to_rfc3339()),
+            last_snapshot_count: total_markets,
+        });
+        Ok(())
     })
     .await
     {
@@ -289,9 +296,9 @@ pub async fn collect_once(
     db_path: PathBuf,
     interval_secs: i64,
 ) -> Result<Option<SnapshotPass>, String> {
-    if persist::claim_snapshot(Some(interval_secs)).is_err() {
+    let Ok(_claim) = persist::claim_snapshot(Some(interval_secs)) else {
         return Ok(None);
-    }
+    };
     let db_p = db_path.clone();
     let known = tokio::task::spawn_blocking(move || {
         crate::db::open(&db_p)
@@ -301,18 +308,7 @@ pub async fn collect_once(
     .await
     .unwrap_or_default();
 
-    match snapshot_pass(client, db_path, &known, |_| {}).await {
-        Ok(pass) => {
-            persist::save_snapshot_meta(&SnapshotMeta {
-                last_snapshot_at: Some(chrono::Utc::now().to_rfc3339()),
-                last_snapshot_count: pass.markets,
-                started_at: None,
-            });
-            Ok(Some(pass))
-        }
-        Err(e) => {
-            persist::release_snapshot_claim();
-            Err(e)
-        }
-    }
+    snapshot_pass(client, db_path, &known, |_| {})
+        .await
+        .map(Some)
 }

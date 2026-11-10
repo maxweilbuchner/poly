@@ -716,12 +716,17 @@ pub fn spawn_snapshot_markets(
     tokio::spawn(async move {
         // Re-read snapshot_meta.json right before starting: `poly collect` or
         // another TUI may have run this hour's pass, or be running it now.
+        // The claim is held until this task ends or is dropped with the
+        // runtime when the TUI quits.
         let interval = (!forced).then_some(crate::collect::SNAPSHOT_INTERVAL_SECS);
-        if let Err(meta) = crate::persist::claim_snapshot(interval) {
-            let _ = tx.send(AppEvent::SnapshotSkipped);
-            let _ = tx.send(AppEvent::SnapshotMetaLoaded(meta));
-            return;
-        }
+        let _claim = match crate::persist::claim_snapshot(interval) {
+            Ok(claim) => claim,
+            Err(meta) => {
+                let _ = tx.send(AppEvent::SnapshotSkipped);
+                let _ = tx.send(AppEvent::SnapshotMetaLoaded(meta));
+                return;
+            }
+        };
         let progress_tx = tx.clone();
         let on_progress = move |n| {
             let _ = progress_tx.send(AppEvent::SnapshotProgress(n));
@@ -740,7 +745,6 @@ pub fn spawn_snapshot_markets(
                 let _ = tx.send(AppEvent::SnapshotComplete(pass.markets));
             }
             Err(e) => {
-                crate::persist::release_snapshot_claim();
                 let _ = tx.send(AppEvent::SnapshotError(e));
             }
         }
