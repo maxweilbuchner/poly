@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The help screen lists the real sort and filter steps.** It described the date filter as "all → today → 7d → 30d" and the probability filter as a single 80–98% toggle; both now show the steps the `d` and `p` keys actually cycle through. The category filter (`c`) is listed too.
 - **Opening the Viewer tab no longer captures the keyboard.** With no address loaded it went straight into address entry, so `?`, `q` and the tab keys `1`–`4` were typed into the address field. Press `/` to enter an address, as on the Markets tab.
 - **The market detail header no longer leaves blank rows under the description.** It reserved up to five rows for the description but drew only one, which took that space away from the order books.
 - **`poly prune --keep-days` cuts off at the exact time.** It kept up to a day more than asked, because rows from the cutoff's calendar day never counted as older. The Balance tab's net-worth history window had the same off-by-a-day start.

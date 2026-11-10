@@ -11,7 +11,7 @@ use super::{
     screens::{analytics, balance, detail, markets, order, positions, setup, viewer},
     theme,
     widgets::{status_bar, tab_bar},
-    App, Screen, Tab,
+    App, DateFilter, ProbFilter, Screen, SortMode, Tab, VolumeFilter,
 };
 
 pub fn render(f: &mut Frame, app: &mut App) {
@@ -82,6 +82,26 @@ fn render_markets_content(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 // ── Modal helpers ─────────────────────────────────────────────────────────────
+
+/// The labels a cycling sort/filter key steps through, in order, joined by
+/// `/`. Filters pass `include_default = false`: their default is "all" (off).
+fn cycle_labels<T: Default + PartialEq>(
+    next: fn(&T) -> T,
+    label: fn(&T) -> &'static str,
+    include_default: bool,
+) -> String {
+    let first = T::default();
+    let mut labels = Vec::new();
+    if include_default {
+        labels.push(label(&first));
+    }
+    let mut cur = next(&first);
+    while cur != first {
+        labels.push(label(&cur));
+        cur = next(&cur);
+    }
+    labels.join("/")
+}
 
 pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let popup_layout = Layout::vertical([
@@ -371,12 +391,30 @@ fn render_help(f: &mut Frame, area: Rect) {
     let mut right: Vec<Line<'static>> = vec![Line::from("")];
 
     right.push(Line::from(Span::styled("  Markets", h)));
+    // Built from the enums the keys cycle, so the text can't drift from them.
+    let sort_help = format!(
+        "Sort {}",
+        cycle_labels(SortMode::next, SortMode::label, true)
+    );
+    let date_help = format!(
+        "Ends in {}",
+        cycle_labels(DateFilter::next, DateFilter::label, false)
+    );
+    let prob_help = format!(
+        "Prob {}",
+        cycle_labels(ProbFilter::next, ProbFilter::label, false)
+    );
+    let vol_help = format!(
+        "Vol {}",
+        cycle_labels(VolumeFilter::next, VolumeFilter::label, false)
+    );
     for (key, desc) in [
         ("/", "Search"),
-        ("s", "Sort: vol → date → prob"),
-        ("d", "Date: all → today → 7d → 30d"),
-        ("p", "Prob: all ↔ 80–98%"),
-        ("v", "Vol: all → >1K → >10K → >100K"),
+        ("s", sort_help.as_str()),
+        ("d", date_help.as_str()),
+        ("p", prob_help.as_str()),
+        ("v", vol_help.as_str()),
+        ("c", "Category filter"),
         ("*", "Star / unstar market"),
         ("w", "Toggle watchlist-only"),
         ("e", "Export starred to JSON"),
@@ -385,7 +423,7 @@ fn render_help(f: &mut Frame, area: Rect) {
     ] {
         right.push(Line::from(vec![
             Span::styled(format!("  {:>12}  ", key), k),
-            Span::styled(desc, d),
+            Span::styled(desc.to_string(), d),
         ]));
     }
 
@@ -699,6 +737,31 @@ mod tests {
     fn render_ok(app: &mut App) {
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal.draw(|f| render(f, app)).unwrap();
+    }
+
+    #[test]
+    fn help_lists_the_cycles_the_filter_keys_step_through() {
+        let mut app = test_app();
+        app.screen_stack.push(Screen::Help);
+        let mut terminal = Terminal::new(TestBackend::new(140, 42)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..42)
+            .map(|y| {
+                (0..140)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        for line in [
+            "Sort vol/end date/prob",
+            "Ends in 3h/6h/9h/12h/24h/7d/30d",
+            "Prob 90-98%/85-98%/80-98%",
+            "Vol >1K/>10K/>100K",
+        ] {
+            assert!(text.contains(line), "help is missing {line:?}:\n{text}");
+        }
     }
 
     #[test]
