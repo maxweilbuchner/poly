@@ -21,6 +21,14 @@ pub struct UiState {
     pub prob_filter: ProbFilter,
     pub volume_filter: VolumeFilter,
     pub category_filter: Option<String>,
+    // Typed filter values. Optional additions to the v1 schema: files without
+    // them load as `None`, and older binaries ignore them, so no version bump.
+    #[serde(default)]
+    pub date_custom: Option<u32>,
+    #[serde(default)]
+    pub prob_custom: Option<(f64, f64)>,
+    #[serde(default)]
+    pub volume_custom: Option<f64>,
 }
 
 /// `$XDG_DATA_HOME/poly/ui_state.json`, falling back to `~/.local/share/poly/ui_state.json`.
@@ -46,7 +54,8 @@ pub fn load_ui_state() -> UiState {
         // Written by a newer binary — fall back to defaults rather than corrupt app state.
         return UiState::default();
     }
-    // v0 and v1 have identical field schemas; just deserialize.
+    // v0 and v1 have identical field schemas (fields added since are optional);
+    // just deserialize.
     serde_json::from_value(value).unwrap_or_default()
 }
 

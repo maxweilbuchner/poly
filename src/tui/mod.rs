@@ -180,6 +180,9 @@ async fn run_app(
     app.date_filter = ui_state.date_filter;
     app.prob_filter = ui_state.prob_filter;
     app.volume_filter = ui_state.volume_filter;
+    app.date_custom = ui_state.date_custom;
+    app.prob_custom = ui_state.prob_custom;
+    app.volume_custom = ui_state.volume_custom;
     app.category_filter = ui_state.category_filter;
 
     // Auto-show setup wizard on first launch when no credentials are configured.
@@ -329,6 +332,10 @@ pub fn test_app() -> App {
         date_filter: DateFilter::default(),
         prob_filter: ProbFilter::default(),
         volume_filter: VolumeFilter::default(),
+        date_custom: None,
+        prob_custom: None,
+        volume_custom: None,
+        filter_prompt: None,
         category_filter: None,
         selected_market: None,
         order_books: Vec::new(),
@@ -598,11 +605,153 @@ mod tests {
     #[test]
     fn prob_filter_cycles() {
         let mut f = ProbFilter::All;
-        assert_eq!(f.next(), ProbFilter::Prob90_98);
-        f = f.next(); // 90-98
-        f = f.next(); // 85-98
+        assert_eq!(f.next(), ProbFilter::Prob5_95);
+        f = f.next(); // 5-95
         f = f.next(); // 80-98
+        f = f.next(); // 2-20
         assert_eq!(f.next(), ProbFilter::All);
+    }
+
+    // ── Typed filter values ──────────────────────────────────────────────────
+
+    #[test]
+    fn date_window_input_parses_hours_days_and_weeks() {
+        assert_eq!(parse_date_window("36h"), Some(36));
+        assert_eq!(parse_date_window("2d"), Some(48));
+        assert_eq!(parse_date_window(" 1W "), Some(168));
+        for bad in ["", "36", "h", "0h", "-2d", "1.5d", "2 days", "99999w"] {
+            assert_eq!(parse_date_window(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn prob_range_input_parses_a_percent_range() {
+        assert_eq!(parse_prob_range("20-60"), Some((20.0, 60.0)));
+        assert_eq!(parse_prob_range(" 0 - 2.5% "), Some((0.0, 2.5)));
+        for bad in ["", "20", "60-20", "20-20", "20-101", "a-b", "20-", "nan-50"] {
+            assert_eq!(parse_prob_range(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn min_volume_input_parses_plain_k_and_m_amounts() {
+        assert_eq!(parse_min_volume("1500"), Some(1_500.0));
+        assert_eq!(parse_min_volume("50k"), Some(50_000.0));
+        assert_eq!(parse_min_volume("$2M"), Some(2_000_000.0));
+        assert_eq!(parse_min_volume("1.5k"), Some(1_500.0));
+        for bad in ["", "k", "0", "-5k", "50x", "inf", "nan"] {
+            assert_eq!(parse_min_volume(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn typed_filter_labels_read_like_the_input() {
+        let mut app = test_app();
+        app.date_custom = Some(36);
+        assert_eq!(app.date_label(), "36h");
+        app.date_custom = Some(48);
+        assert_eq!(app.date_label(), "2d");
+        app.date_custom = Some(336);
+        assert_eq!(app.date_label(), "2w");
+        app.prob_custom = Some((20.0, 62.5));
+        assert_eq!(app.prob_label(), "20-62.5%");
+        app.volume_custom = Some(1_500.0);
+        assert_eq!(app.volume_label(), ">1.5K");
+        app.volume_custom = Some(2_000_000.0);
+        assert_eq!(app.volume_label(), ">2M");
+        app.volume_custom = Some(500.0);
+        assert_eq!(app.volume_label(), ">500");
+    }
+
+    fn submit(app: &mut App, kind: FilterKind, input: &str) -> bool {
+        app.filter_prompt = Some(FilterPrompt {
+            kind,
+            input: input.into(),
+            invalid: false,
+        });
+        app.submit_filter_prompt()
+    }
+
+    #[test]
+    fn typed_prob_range_filters_on_the_first_outcome() {
+        let mut app = test_app();
+        // test_market prices Yes at 0.65.
+        let mut longshot = test_market("0x2", "Long shot?", 1000.0);
+        longshot.outcomes[0].price = 0.10;
+        longshot.outcomes[1].price = 0.90;
+        app.markets = vec![test_market("0x1", "Likely?", 1000.0), longshot];
+
+        assert!(submit(&mut app, FilterKind::Prob, "60-70"));
+        assert_eq!(app.filter_prompt, None);
+        let ids = |app: &App| -> Vec<String> {
+            app.filtered_markets()
+                .iter()
+                .map(|m| m.condition_id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&app), ["0x1"]);
+
+        assert!(submit(&mut app, FilterKind::Prob, "0-20"));
+        assert_eq!(ids(&app), ["0x2"]);
+
+        // The presets use the same price: 2-20% is the long shot, not its 90% "No".
+        app.prob_custom = None;
+        app.prob_filter = ProbFilter::Prob2_20;
+        app.rebuild_filter();
+        assert_eq!(ids(&app), ["0x2"]);
+        app.prob_filter = ProbFilter::Prob80_98;
+        app.rebuild_filter();
+        assert!(ids(&app).is_empty());
+    }
+
+    #[test]
+    fn typed_date_window_and_min_volume_filter_the_list() {
+        let ends_in = |h: i64| Some((chrono::Utc::now() + chrono::Duration::hours(h)).to_rfc3339());
+        let mut soon = test_market("0x1", "Soon?", 80_000.0);
+        soon.end_date = ends_in(30);
+        let mut later = test_market("0x2", "Later?", 20_000.0);
+        later.end_date = ends_in(60);
+        let mut app = test_app();
+        app.markets = vec![soon, later];
+
+        assert!(submit(&mut app, FilterKind::Date, "36h"));
+        assert_eq!(app.filtered_markets().len(), 1);
+        assert_eq!(app.filtered_markets()[0].condition_id, "0x1");
+        assert!(submit(&mut app, FilterKind::Date, "3d"));
+        assert_eq!(app.filtered_markets().len(), 2);
+
+        assert!(submit(&mut app, FilterKind::Volume, "50k"));
+        assert_eq!(app.filtered_markets().len(), 1);
+        assert_eq!(app.filtered_markets()[0].condition_id, "0x1");
+    }
+
+    #[test]
+    fn typed_value_replaces_the_preset_and_empty_input_clears_both() {
+        let mut app = test_app();
+        app.volume_filter = VolumeFilter::K10;
+        assert!(submit(&mut app, FilterKind::Volume, "50k"));
+        assert_eq!(app.volume_filter, VolumeFilter::All);
+        assert_eq!(app.min_volume(), 50_000.0);
+
+        assert!(submit(&mut app, FilterKind::Volume, ""));
+        assert_eq!(app.volume_custom, None);
+        assert_eq!(app.min_volume(), 0.0);
+
+        app.prob_filter = ProbFilter::Prob80_98;
+        assert!(submit(&mut app, FilterKind::Prob, " "));
+        assert_eq!(app.prob_range(), None);
+    }
+
+    #[test]
+    fn invalid_typed_value_keeps_the_prompt_open_and_the_filter_unchanged() {
+        let mut app = test_app();
+        app.prob_filter = ProbFilter::Prob80_98;
+        assert!(!submit(&mut app, FilterKind::Prob, "60-20"));
+        let prompt = app.filter_prompt.as_ref().expect("prompt stays open");
+        assert!(prompt.invalid);
+        assert_eq!(prompt.input, "60-20");
+        assert_eq!(app.prob_filter, ProbFilter::Prob80_98);
+        assert_eq!(app.prob_custom, None);
     }
 
     // ── Volume filter ────────────────────────────────────────────────────────

@@ -7,11 +7,12 @@ use ratatui::{
 };
 
 use super::util::{pad_left, pad_right, truncate};
-use crate::tui::{market_category, theme, App, RemoteSearch};
+use crate::tui::{market_category, theme, App, FilterPrompt, RemoteSearch};
 use crate::types::Market;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
-    let (list_area, search_area) = if app.search_mode || !app.search_query.is_empty() {
+    let bar = app.filter_prompt.is_some() || app.search_mode || !app.search_query.is_empty();
+    let (list_area, search_area) = if bar {
         let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(area);
         (chunks[1], Some(chunks[0]))
     } else {
@@ -19,7 +20,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     };
 
     if let Some(sa) = search_area {
-        render_search_bar(f, sa, app);
+        match &app.filter_prompt {
+            Some(prompt) => render_filter_prompt(f, sa, prompt),
+            None => render_search_bar(f, sa, app),
+        }
     }
 
     render_market_list(f, list_area, app);
@@ -48,6 +52,39 @@ fn render_search_bar(f: &mut Frame, area: Rect, app: &App) {
 
     let para = Paragraph::new(format!("{}{}", app.search_query, cursor))
         .style(Style::default().fg(theme::TEXT).bg(theme::PANEL_BG))
+        .block(block);
+    f.render_widget(para, area);
+}
+
+/// The `D` / `P` / `V` prompt: same bar as search, with the accepted forms in
+/// the title and a rejected entry flagged after the input.
+fn render_filter_prompt(f: &mut Frame, area: Rect, prompt: &FilterPrompt) {
+    let block = Block::bordered()
+        .title(Line::from(vec![
+            Span::styled(
+                format!(" {} ", prompt.kind.title()),
+                Style::default().fg(theme::CYAN),
+            ),
+            Span::styled(
+                format!("e.g. {} · empty clears ", prompt.kind.example()),
+                Style::default().fg(theme::DIM),
+            ),
+        ]))
+        .border_style(Style::default().fg(theme::BORDER_ACTIVE))
+        .style(Style::default().bg(theme::PANEL_BG));
+
+    let mut line = vec![Span::styled(
+        format!("{}▏", prompt.input),
+        Style::default().fg(theme::TEXT),
+    )];
+    if prompt.invalid {
+        line.push(Span::styled(
+            format!("  not valid — try {}", prompt.kind.example()),
+            Style::default().fg(theme::RED),
+        ));
+    }
+    let para = Paragraph::new(Line::from(line))
+        .style(Style::default().bg(theme::PANEL_BG))
         .block(block);
     f.render_widget(para, area);
 }
@@ -93,8 +130,8 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
 
     let cat_label = app.category_filter.as_deref().unwrap_or("all");
     let cat_active = app.category_filter.is_some();
-    let prob_active = app.prob_filter != crate::tui::ProbFilter::All;
-    let vol_active = app.volume_filter != crate::tui::VolumeFilter::All;
+    let prob_active = app.prob_range().is_some();
+    let vol_active = app.min_volume() > 0.0;
     let filters = Line::from(vec![
         Span::styled("sort:", Style::default().fg(theme::VERY_DIM)),
         Span::styled(
@@ -103,17 +140,17 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         ),
         Span::styled("date:", Style::default().fg(theme::VERY_DIM)),
         Span::styled(
-            format!("{}  ", app.date_filter.label()),
+            format!("{}  ", app.date_label()),
             Style::default().fg(theme::DIM),
         ),
         Span::styled("prob:", Style::default().fg(theme::VERY_DIM)),
         Span::styled(
-            format!("{}  ", app.prob_filter.label()),
+            format!("{}  ", app.prob_label()),
             Style::default().fg(if prob_active { theme::CYAN } else { theme::DIM }),
         ),
         Span::styled("vol:", Style::default().fg(theme::VERY_DIM)),
         Span::styled(
-            format!("{}  ", app.volume_filter.label()),
+            format!("{}  ", app.volume_label()),
             Style::default().fg(if vol_active { theme::CYAN } else { theme::DIM }),
         ),
         Span::styled("cat:", Style::default().fg(theme::VERY_DIM)),
@@ -183,7 +220,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             "No starred markets. Press * to star a market, w to exit watchlist mode."
         } else if !app.search_query.is_empty() {
             "No markets match your search."
-        } else if app.category_filter.is_some() || app.prob_filter != crate::tui::ProbFilter::All {
+        } else if app.category_filter.is_some() || app.prob_range().is_some() {
             "No markets match the active filters."
         } else {
             "No markets found. Press r to refresh."
@@ -765,6 +802,52 @@ mod tests {
                 let text = screen_text(&mut app, w, h);
                 assert!(text.contains(shown), "{w}x{h}:\n{text}");
             }
+        }
+    }
+
+    #[test]
+    fn filter_line_shows_typed_values() {
+        for (w, h) in [(80, 24), (140, 42)] {
+            let mut app = app_with_quoted_market();
+            app.date_custom = Some(36);
+            app.prob_custom = Some((20.0, 70.0));
+            app.volume_custom = Some(25_000.0);
+            app.rebuild_filter();
+            let text = screen_text(&mut app, w, h);
+            for shown in ["date:36h", "prob:20-70%", "vol:>25K", "watch:all"] {
+                assert!(
+                    text.contains(shown),
+                    "{w}x{h} is missing {shown:?}:\n{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filter_prompt_shows_the_accepted_forms_and_a_rejected_entry() {
+        for (w, h) in [(80, 24), (140, 42)] {
+            let mut app = app_with_quoted_market();
+            app.filter_prompt = Some(FilterPrompt {
+                kind: crate::tui::FilterKind::Date,
+                input: "soon".into(),
+                invalid: false,
+            });
+            let text = screen_text(&mut app, w, h);
+            assert!(
+                text.contains(" Ends within e.g. 36h, 2d, 1w · empty clears "),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(
+                text.contains("soon▏") && !text.contains("not valid"),
+                "{text}"
+            );
+
+            app.filter_prompt.as_mut().unwrap().invalid = true;
+            let text = screen_text(&mut app, w, h);
+            assert!(
+                text.contains("soon▏  not valid — try 36h, 2d, 1w"),
+                "{w}x{h}:\n{text}"
+            );
         }
     }
 

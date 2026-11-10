@@ -76,7 +76,8 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 
 **Markets**
-- `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter, `v` volume filter, `c` category filter
+- `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter (5–95% / 80–98% / 2–20%, on the Yes price), `v` volume filter, `c` category filter
+- `D` / `P` / `V` type a value instead of cycling the presets: ends within `36h` / `2d` / `1w`, probability range `20-60`, minimum volume `50k` / `2m` / `1500`; `Enter` on an empty prompt clears the filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
 - `r` refresh
 

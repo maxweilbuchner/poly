@@ -116,32 +116,57 @@ impl DateFilter {
             DateFilter::Month => "30d",
         }
     }
+    /// Width of the "ends within" window in hours; `None` when off.
+    pub fn hours(&self) -> Option<i64> {
+        match self {
+            DateFilter::All => None,
+            DateFilter::Hours3 => Some(3),
+            DateFilter::Hours6 => Some(6),
+            DateFilter::Hours9 => Some(9),
+            DateFilter::Hours12 => Some(12),
+            DateFilter::Hours24 => Some(24),
+            DateFilter::Week => Some(24 * 7),
+            DateFilter::Month => Some(24 * 30),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ProbFilter {
     #[default]
     All,
-    Prob90_98,
-    Prob85_98,
+    Prob5_95,
+    // The aliases are presets that no longer exist but may still be in a
+    // saved ui_state.json; this is the closest one.
+    #[serde(alias = "Prob90_98", alias = "Prob85_98")]
     Prob80_98,
+    Prob2_20,
 }
 
 impl ProbFilter {
     pub fn next(&self) -> Self {
         match self {
-            ProbFilter::All => ProbFilter::Prob90_98,
-            ProbFilter::Prob90_98 => ProbFilter::Prob85_98,
-            ProbFilter::Prob85_98 => ProbFilter::Prob80_98,
-            ProbFilter::Prob80_98 => ProbFilter::All,
+            ProbFilter::All => ProbFilter::Prob5_95,
+            ProbFilter::Prob5_95 => ProbFilter::Prob80_98,
+            ProbFilter::Prob80_98 => ProbFilter::Prob2_20,
+            ProbFilter::Prob2_20 => ProbFilter::All,
         }
     }
     pub fn label(&self) -> &'static str {
         match self {
             ProbFilter::All => "all",
-            ProbFilter::Prob90_98 => "90-98%",
-            ProbFilter::Prob85_98 => "85-98%",
+            ProbFilter::Prob5_95 => "5-95%",
             ProbFilter::Prob80_98 => "80-98%",
+            ProbFilter::Prob2_20 => "2-20%",
+        }
+    }
+    /// Inclusive price range as fractions; `None` when off.
+    pub fn range(&self) -> Option<(f64, f64)> {
+        match self {
+            ProbFilter::All => None,
+            ProbFilter::Prob5_95 => Some((0.05, 0.95)),
+            ProbFilter::Prob80_98 => Some((0.80, 0.98)),
+            ProbFilter::Prob2_20 => Some((0.02, 0.20)),
         }
     }
 }
@@ -179,6 +204,100 @@ impl VolumeFilter {
             VolumeFilter::K10 => 10_000.0,
             VolumeFilter::K100 => 100_000.0,
         }
+    }
+}
+
+// ── Typed filter values ───────────────────────────────────────────────────────
+
+/// Which filter the typed-value prompt (`D` / `P` / `V`) is editing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FilterKind {
+    Date,
+    Prob,
+    Volume,
+}
+
+impl FilterKind {
+    pub fn title(&self) -> &'static str {
+        match self {
+            FilterKind::Date => "Ends within",
+            FilterKind::Prob => "Probability %",
+            FilterKind::Volume => "Minimum volume",
+        }
+    }
+    /// Example input, shown as the prompt's hint and after a rejected entry.
+    pub fn example(&self) -> &'static str {
+        match self {
+            FilterKind::Date => "36h, 2d, 1w",
+            FilterKind::Prob => "20-60",
+            FilterKind::Volume => "50k, 2m, 1500",
+        }
+    }
+}
+
+/// One-line prompt for typing a filter value, shown where the search bar goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterPrompt {
+    pub kind: FilterKind,
+    pub input: String,
+    /// Set when Enter was pressed on input that does not parse.
+    pub invalid: bool,
+}
+
+/// Longest "ends within" window accepted, in hours (ten years).
+const MAX_DATE_WINDOW_HOURS: u32 = 24 * 366 * 10;
+
+/// `36h` / `2d` / `1w` → hours.
+pub fn parse_date_window(text: &str) -> Option<u32> {
+    let s = text.trim().to_lowercase();
+    let (num, per_unit) = if let Some(n) = s.strip_suffix('h') {
+        (n, 1)
+    } else if let Some(n) = s.strip_suffix('d') {
+        (n, 24)
+    } else if let Some(n) = s.strip_suffix('w') {
+        (n, 24 * 7)
+    } else {
+        return None;
+    };
+    let n: u32 = num.trim().parse().ok()?;
+    n.checked_mul(per_unit)
+        .filter(|h| (1..=MAX_DATE_WINDOW_HOURS).contains(h))
+}
+
+/// `20-60` → percent bounds, low below high, both within 0–100.
+pub fn parse_prob_range(text: &str) -> Option<(f64, f64)> {
+    let (lo, hi) = text.split_once('-')?;
+    let pct = |s: &str| {
+        s.trim()
+            .trim_end_matches('%')
+            .trim_end()
+            .parse::<f64>()
+            .ok()
+    };
+    let (lo, hi) = (pct(lo)?, pct(hi)?);
+    (0.0 <= lo && lo < hi && hi <= 100.0).then_some((lo, hi))
+}
+
+/// `50k` / `2m` / `1500` → dollars.
+pub fn parse_min_volume(text: &str) -> Option<f64> {
+    let s = text.trim().trim_start_matches('$').to_lowercase();
+    let (num, scale) = if let Some(n) = s.strip_suffix('k') {
+        (n, 1e3)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 1e6)
+    } else {
+        (s.as_str(), 1.0)
+    };
+    let v = num.trim().parse::<f64>().ok()? * scale;
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+/// Empty input means "clear the filter"; anything else has to parse.
+fn parse_or_clear<T>(text: &str, parse: fn(&str) -> Option<T>) -> Option<Option<T>> {
+    if text.trim().is_empty() {
+        Some(None)
+    } else {
+        parse(text).map(Some)
     }
 }
 
@@ -276,6 +395,15 @@ pub struct App {
     pub date_filter: DateFilter,
     pub prob_filter: ProbFilter,
     pub volume_filter: VolumeFilter,
+    // Typed values (`D` / `P` / `V`). One that is set takes the place of its
+    // preset above, which is reset to `All` when the value is applied.
+    /// Ends within this many hours.
+    pub date_custom: Option<u32>,
+    /// Probability range in percent, (low, high).
+    pub prob_custom: Option<(f64, f64)>,
+    /// Minimum volume in dollars.
+    pub volume_custom: Option<f64>,
+    pub filter_prompt: Option<FilterPrompt>,
     pub category_filter: Option<String>,
 
     // Market detail
@@ -478,6 +606,10 @@ impl App {
             date_filter: DateFilter::default(),
             prob_filter: ProbFilter::default(),
             volume_filter: VolumeFilter::default(),
+            date_custom: None,
+            prob_custom: None,
+            volume_custom: None,
+            filter_prompt: None,
             category_filter: None,
 
             selected_market: None,
@@ -585,7 +717,88 @@ impl App {
             prob_filter: self.prob_filter.clone(),
             volume_filter: self.volume_filter.clone(),
             category_filter: self.category_filter.clone(),
+            date_custom: self.date_custom,
+            prob_custom: self.prob_custom,
+            volume_custom: self.volume_custom,
         });
+    }
+
+    /// The active "ends within" window in hours — typed value or preset.
+    pub fn date_hours(&self) -> Option<i64> {
+        match self.date_custom {
+            Some(h) => Some(i64::from(h)),
+            None => self.date_filter.hours(),
+        }
+    }
+
+    /// The active probability range as fractions — typed value or preset.
+    pub fn prob_range(&self) -> Option<(f64, f64)> {
+        match self.prob_custom {
+            Some((lo, hi)) => Some((lo / 100.0, hi / 100.0)),
+            None => self.prob_filter.range(),
+        }
+    }
+
+    /// The active minimum volume — typed value or preset; 0 when off.
+    pub fn min_volume(&self) -> f64 {
+        self.volume_custom
+            .unwrap_or_else(|| self.volume_filter.min_volume())
+    }
+
+    pub fn date_label(&self) -> String {
+        match self.date_custom {
+            Some(h) if h % (24 * 7) == 0 => format!("{}w", h / (24 * 7)),
+            Some(h) if h % 24 == 0 => format!("{}d", h / 24),
+            Some(h) => format!("{}h", h),
+            None => self.date_filter.label().to_string(),
+        }
+    }
+
+    pub fn prob_label(&self) -> String {
+        match self.prob_custom {
+            Some((lo, hi)) => format!("{}-{}%", lo, hi),
+            None => self.prob_filter.label().to_string(),
+        }
+    }
+
+    pub fn volume_label(&self) -> String {
+        match self.volume_custom {
+            Some(v) if v >= 1e6 => format!(">{}M", v / 1e6),
+            Some(v) if v >= 1e3 => format!(">{}K", v / 1e3),
+            Some(v) => format!(">{}", v),
+            None => self.volume_filter.label().to_string(),
+        }
+    }
+
+    /// Apply the open filter prompt and close it. Empty input clears that
+    /// filter; input that does not parse keeps the prompt open, marked
+    /// invalid. Returns whether the prompt was applied.
+    pub fn submit_filter_prompt(&mut self) -> bool {
+        let Some(prompt) = &mut self.filter_prompt else {
+            return false;
+        };
+        let applied = match prompt.kind {
+            FilterKind::Date => parse_or_clear(&prompt.input, parse_date_window).map(|v| {
+                self.date_custom = v;
+                self.date_filter = DateFilter::All;
+            }),
+            FilterKind::Prob => parse_or_clear(&prompt.input, parse_prob_range).map(|v| {
+                self.prob_custom = v;
+                self.prob_filter = ProbFilter::All;
+            }),
+            FilterKind::Volume => parse_or_clear(&prompt.input, parse_min_volume).map(|v| {
+                self.volume_custom = v;
+                self.volume_filter = VolumeFilter::All;
+            }),
+        };
+        if applied.is_none() {
+            prompt.invalid = true;
+            return false;
+        }
+        self.filter_prompt = None;
+        self.rebuild_filter();
+        self.market_list_state.select(Some(0));
+        true
     }
 
     pub fn current_screen(&self) -> Option<&Screen> {
@@ -634,6 +847,8 @@ impl App {
 
         let now = Local::now();
         let q_lower = self.search_query.to_lowercase();
+        let date_hours = self.date_hours();
+        let prob_range = self.prob_range();
 
         let mut indices: Vec<usize> = self
             .markets
@@ -665,17 +880,8 @@ impl App {
                     return None;
                 }
                 // date filter
-                if self.date_filter != DateFilter::All {
-                    let cutoff: DateTime<Local> = match self.date_filter {
-                        DateFilter::Hours3 => now + Duration::hours(3),
-                        DateFilter::Hours6 => now + Duration::hours(6),
-                        DateFilter::Hours9 => now + Duration::hours(9),
-                        DateFilter::Hours12 => now + Duration::hours(12),
-                        DateFilter::Hours24 => now + Duration::hours(24),
-                        DateFilter::Week => now + Duration::days(7),
-                        DateFilter::Month => now + Duration::days(30),
-                        DateFilter::All => unreachable!(),
-                    };
+                if let Some(hours) = date_hours {
+                    let cutoff: DateTime<Local> = now + Duration::hours(hours);
                     match &m.end_date {
                         Some(end) => {
                             // Try full ISO datetime first, fall back to date-only (treat as midnight UTC)
@@ -708,25 +914,16 @@ impl App {
                         return None;
                     }
                 }
-                // prob filter
-                let (lo, hi) = match self.prob_filter {
-                    ProbFilter::All => (0.0, 1.0),
-                    ProbFilter::Prob90_98 => (0.90, 0.98),
-                    ProbFilter::Prob85_98 => (0.85, 0.98),
-                    ProbFilter::Prob80_98 => (0.80, 0.98),
-                };
-                if lo > 0.0 {
-                    let best = m
-                        .outcomes
-                        .iter()
-                        .map(|o| o.price)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    if best < lo || best > hi {
-                        return None;
+                // prob filter — on the first outcome's price ("Yes" on a
+                // binary market), so 80-98% and 2-20% are different lists.
+                if let Some((lo, hi)) = prob_range {
+                    match m.outcomes.first() {
+                        Some(o) if o.price >= lo && o.price <= hi => {}
+                        _ => return None,
                     }
                 }
                 // volume filter
-                let min_vol = self.volume_filter.min_volume();
+                let min_vol = self.min_volume();
                 if min_vol > 0.0 && m.volume < min_vol {
                     return None;
                 }

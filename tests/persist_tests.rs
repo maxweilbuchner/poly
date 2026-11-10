@@ -39,9 +39,10 @@ fn ui_state_round_trip() {
         let state = UiState {
             sort_mode: SortMode::EndDate,
             date_filter: DateFilter::Month,
-            prob_filter: ProbFilter::Prob85_98,
+            prob_filter: ProbFilter::Prob80_98,
             volume_filter: VolumeFilter::K100,
             category_filter: Some("crypto".to_string()),
+            ..Default::default()
         };
         save_ui_state(&state);
         let loaded = load_ui_state();
@@ -63,6 +64,71 @@ fn ui_state_round_trip() {
             format!("{:?}", loaded.volume_filter)
         );
         assert_eq!(loaded.category_filter, Some("crypto".to_string()));
+    });
+}
+
+#[test]
+fn ui_state_round_trips_typed_filter_values() {
+    with_temp_data_dir(|| {
+        save_ui_state(&UiState {
+            date_custom: Some(36),
+            prob_custom: Some((20.0, 62.5)),
+            volume_custom: Some(50_000.0),
+            ..Default::default()
+        });
+        let loaded = load_ui_state();
+        assert_eq!(loaded.date_custom, Some(36));
+        assert_eq!(loaded.prob_custom, Some((20.0, 62.5)));
+        assert_eq!(loaded.volume_custom, Some(50_000.0));
+    });
+}
+
+/// A file from before typed values existed, holding a preset that has since
+/// been removed: everything else in it must survive.
+#[test]
+fn ui_state_loads_a_file_written_before_typed_values() {
+    with_temp_data_dir(|| {
+        let dir = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("poly");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ui_state.json"),
+            r#"{"version":1,"sort_mode":"EndDate","date_filter":"Week","prob_filter":"Prob90_98","volume_filter":"K10","category_filter":"Crypto"}"#,
+        )
+        .unwrap();
+        let loaded = load_ui_state();
+        assert_eq!(loaded.sort_mode, SortMode::EndDate);
+        assert_eq!(loaded.date_filter, DateFilter::Week);
+        assert_eq!(loaded.prob_filter, ProbFilter::Prob80_98);
+        assert_eq!(loaded.volume_filter, VolumeFilter::K10);
+        assert_eq!(loaded.category_filter.as_deref(), Some("Crypto"));
+        assert_eq!(loaded.date_custom, None);
+        assert_eq!(loaded.prob_custom, None);
+        assert_eq!(loaded.volume_custom, None);
+    });
+}
+
+/// What an older binary sees: the version it accepts (it resets everything on
+/// a newer one), its own fields intact, and the typed values as extra keys it
+/// ignores.
+#[test]
+fn ui_state_with_typed_values_stays_readable_by_older_binaries() {
+    with_temp_data_dir(|| {
+        save_ui_state(&UiState {
+            sort_mode: SortMode::EndDate,
+            prob_custom: Some((20.0, 60.0)),
+            ..Default::default()
+        });
+        let path = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap())
+            .join("poly")
+            .join("ui_state.json");
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["sort_mode"], "EndDate");
+        assert_eq!(json["date_filter"], "All");
+        assert_eq!(json["prob_filter"], "All");
+        assert_eq!(json["volume_filter"], "All");
+        assert_eq!(json["prob_custom"], serde_json::json!([20.0, 60.0]));
     });
 }
 

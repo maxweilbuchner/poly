@@ -8,7 +8,7 @@ use crate::client::PolyClient;
 use crate::types::{OrderType, PlaceOrderParams, Side};
 
 use super::screens;
-use super::state::{App, AppEvent, OrderForm, RemoteSearch, Screen, Tab};
+use super::state::{App, AppEvent, FilterKind, FilterPrompt, OrderForm, RemoteSearch, Screen, Tab};
 use super::tasks;
 use super::theme;
 
@@ -400,6 +400,38 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Enter), test_client(), &tx);
         assert!(!app.search_mode);
         assert_eq!(app.remote_search, RemoteSearch::Searching);
+    }
+
+    #[tokio::test]
+    async fn shift_filter_keys_open_a_prompt_that_takes_text() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (c, kind) in [
+            ('D', FilterKind::Date),
+            ('P', FilterKind::Prob),
+            ('V', FilterKind::Volume),
+        ] {
+            let mut app = test_app();
+            let shifted = KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT);
+            handle_key(&mut app, shifted, test_client(), &tx);
+            assert_eq!(app.filter_prompt.as_ref().map(|p| p.kind), Some(kind));
+
+            // Keys are text here: 'q' must not open the menu, 'd' must not cycle.
+            for typed in ['q', 'd'] {
+                handle_key(&mut app, key(KeyCode::Char(typed)), test_client(), &tx);
+            }
+            assert_eq!(app.filter_prompt.as_ref().unwrap().input, "qd");
+            assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+            assert_eq!(app.date_filter, crate::tui::DateFilter::All);
+
+            // Not a value: Enter flags it and stays; typing clears the flag.
+            handle_key(&mut app, key(KeyCode::Enter), test_client(), &tx);
+            assert!(app.filter_prompt.as_ref().unwrap().invalid);
+            handle_key(&mut app, key(KeyCode::Backspace), test_client(), &tx);
+            assert!(!app.filter_prompt.as_ref().unwrap().invalid);
+
+            handle_key(&mut app, key(KeyCode::Esc), test_client(), &tx);
+            assert_eq!(app.filter_prompt, None);
+        }
     }
 
     #[tokio::test]

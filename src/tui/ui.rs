@@ -59,7 +59,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     match app.current_screen() {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),
-        Some(Screen::Help) => render_help(f, full),
+        Some(Screen::Help) => render_help(f, full, app),
         // Inside the content area: the tab bar's feed indicators and the
         // status bar's key hints stay visible while an order is being entered.
         Some(Screen::OrderEntry) => order::render(f, content, app),
@@ -293,7 +293,7 @@ fn render_close_confirm(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(footer, sections[2]);
 }
 
-fn render_help(f: &mut Frame, area: Rect) {
+fn render_help(f: &mut Frame, area: Rect, app: &App) {
     let modal = centered_rect(80, 90, area);
     f.render_widget(Clear, modal);
 
@@ -410,12 +410,27 @@ fn render_help(f: &mut Frame, area: Rect) {
         "Vol {}",
         cycle_labels(VolumeFilter::next, VolumeFilter::label, false)
     );
+    // `D` / `P` / `V` take a typed value; show the ones in effect.
+    let typed: Vec<String> = [
+        app.date_custom.map(|_| app.date_label()),
+        app.prob_custom.map(|_| app.prob_label()),
+        app.volume_custom.map(|_| app.volume_label()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let typed_help = if typed.is_empty() {
+        "Type one: 36h · 20-60 · 50k".to_string()
+    } else {
+        format!("Typed, now {}", typed.join(" · "))
+    };
     for (key, desc) in [
         ("/", "Search (Enter: all of Polymarket)"),
         ("s", sort_help.as_str()),
         ("d", date_help.as_str()),
         ("p", prob_help.as_str()),
         ("v", vol_help.as_str()),
+        ("D / P / V", typed_help.as_str()),
         ("c", "Category filter"),
         ("*", "Star / unstar market"),
         ("w", "Toggle watchlist-only"),
@@ -785,29 +800,44 @@ mod tests {
         assert!(!text.contains("● list"), "{text}");
     }
 
-    #[test]
-    fn help_lists_the_cycles_the_filter_keys_step_through() {
-        let mut app = test_app();
+    fn help_text(app: &mut App) -> String {
         app.screen_stack.push(Screen::Help);
         let mut terminal = Terminal::new(TestBackend::new(140, 42)).unwrap();
-        terminal.draw(|f| render(f, &mut app)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
         let buf = terminal.backend().buffer();
-        let text: String = (0..42)
+        (0..42)
             .map(|y| {
                 (0..140)
                     .map(|x| buf[(x, y)].symbol().to_string())
                     .collect::<String>()
                     + "\n"
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn help_lists_the_cycles_the_filter_keys_step_through() {
+        let text = help_text(&mut test_app());
         for line in [
             "Sort vol/24h vol/24h chg/end date/prob",
             "Ends in 3h/6h/9h/12h/24h/7d/30d",
-            "Prob 90-98%/85-98%/80-98%",
+            "Prob 5-95%/80-98%/2-20%",
             "Vol >1K/>10K/>100K",
+            "D / P / V  Type one: 36h · 20-60 · 50k",
         ] {
             assert!(text.contains(line), "help is missing {line:?}:\n{text}");
         }
+    }
+
+    #[test]
+    fn help_shows_the_typed_filter_values_in_effect() {
+        let mut app = test_app();
+        app.date_custom = Some(36);
+        app.prob_custom = Some((20.0, 60.0));
+        app.volume_custom = Some(50_000.0);
+        let text = help_text(&mut app);
+        let line = "D / P / V  Typed, now 36h · 20-60% · >50K";
+        assert!(text.contains(line), "help is missing {line:?}:\n{text}");
     }
 
     #[test]

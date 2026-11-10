@@ -247,7 +247,10 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 push_hint(&mut s, "?", "help");
             }
             _ => {
-                if app.search_mode {
+                if app.filter_prompt.is_some() {
+                    push_hint(&mut s, "Esc", "cancel");
+                    push_hint(&mut s, "Enter", "apply");
+                } else if app.search_mode {
                     push_hint(&mut s, "Esc", "cancel");
                     push_hint(&mut s, "Enter", "search Polymarket");
                 } else {

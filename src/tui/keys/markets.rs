@@ -8,6 +8,29 @@ pub(super) fn handle_markets_key(
     client: Arc<PolyClient>,
     tx: &UnboundedSender<AppEvent>,
 ) {
+    if let Some(prompt) = &mut app.filter_prompt {
+        match key.code {
+            KeyCode::Esc => {
+                app.filter_prompt = None;
+            }
+            KeyCode::Enter => {
+                if app.submit_filter_prompt() {
+                    app.save_ui_state();
+                }
+            }
+            KeyCode::Backspace => {
+                prompt.input.pop();
+                prompt.invalid = false;
+            }
+            KeyCode::Char(c) => {
+                prompt.input.push(c);
+                prompt.invalid = false;
+            }
+            _ => {}
+        }
+        return;
+    }
+
     if app.search_mode {
         match key.code {
             KeyCode::Esc => {
@@ -66,22 +89,36 @@ pub(super) fn handle_markets_key(
             app.save_ui_state();
         }
         KeyCode::Char('d') => {
+            app.date_custom = None;
             app.date_filter = app.date_filter.next();
             app.rebuild_filter();
             app.market_list_state.select(Some(0));
             app.save_ui_state();
         }
         KeyCode::Char('p') => {
+            app.prob_custom = None;
             app.prob_filter = app.prob_filter.next();
             app.rebuild_filter();
             app.market_list_state.select(Some(0));
             app.save_ui_state();
         }
         KeyCode::Char('v') => {
+            app.volume_custom = None;
             app.volume_filter = app.volume_filter.next();
             app.rebuild_filter();
             app.market_list_state.select(Some(0));
             app.save_ui_state();
+        }
+        KeyCode::Char(c @ ('D' | 'P' | 'V')) => {
+            app.filter_prompt = Some(FilterPrompt {
+                kind: match c {
+                    'D' => FilterKind::Date,
+                    'P' => FilterKind::Prob,
+                    _ => FilterKind::Volume,
+                },
+                input: String::new(),
+                invalid: false,
+            });
         }
         KeyCode::Char('c') => {
             let cats = app.cached_categories.clone();
