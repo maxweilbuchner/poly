@@ -272,6 +272,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             question: m.question.clone(),
             tail: String::new(),
             starred: app.watchlist.contains(&m.condition_id),
+            alert: app.has_active_alert(&m.condition_id),
             lead,
             quote_str,
             chg_str,
@@ -322,6 +323,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
                     question: format!("{} {}", if open { "−" } else { "+" }, ms[0].event_title),
                     tail: format!(" ({})", ms.len()),
                     starred: ms.iter().any(|m| app.watchlist.contains(&m.condition_id)),
+                    alert: ms.iter().any(|m| app.has_active_alert(&m.condition_id)),
                     lead: lead.outcomes.first().map(|o| LeadCell {
                         label: member_label(lead).to_string(),
                         ..lead_cell(o)
@@ -530,6 +532,8 @@ struct MRow {
     /// Shown after the question and never truncated — an event's market count.
     tail: String,
     starred: bool,
+    /// Has a price alert waiting to fire; marked in the gap after the gutter.
+    alert: bool,
     lead: Option<LeadCell>,
     quote_str: String,
     chg_str: String,
@@ -586,7 +590,7 @@ fn build_row(
         None => Span::raw(" "),
     };
 
-    let mut spans: Vec<Span> = vec![star_span, held_span, Span::raw(" ")];
+    let mut spans: Vec<Span> = vec![star_span, held_span, super::alerts::gutter_span(r.alert)];
 
     spans.push(Span::styled(
         q_truncated,

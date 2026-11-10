@@ -10,9 +10,10 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use poly::persist::{
-    load_snapshot_meta, load_ui_state, load_watchlist, save_snapshot_meta, save_ui_state,
-    save_watchlist, SnapshotMeta, UiState,
+    alerts_path, load_alerts, load_snapshot_meta, load_ui_state, load_watchlist, save_alerts,
+    save_snapshot_meta, save_ui_state, save_watchlist, SnapshotMeta, UiState,
 };
+use poly::tui::alerts::{Alert, AlertState, Direction};
 use poly::tui::{DateFilter, ProbFilter, SortMode, VolumeFilter};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -283,5 +284,80 @@ fn watchlist_defaults_on_corrupt_json() {
         std::fs::write(dir.join("watchlist.json"), "garbage").unwrap();
         let loaded = load_watchlist();
         assert!(loaded.is_empty());
+    });
+}
+
+// ── Price alerts ─────────────────────────────────────────────────────────────
+
+fn sample_alerts() -> Vec<Alert> {
+    vec![
+        Alert {
+            condition_id: "0xabc".into(),
+            token_id: "111".into(),
+            outcome: "Yes".into(),
+            question: "Will it happen?".into(),
+            direction: Direction::Above,
+            threshold: 0.65,
+            created_at: 1_794_000_000,
+            triggered_at: None,
+        },
+        Alert {
+            condition_id: "0xdef".into(),
+            token_id: "222".into(),
+            outcome: "No".into(),
+            question: "Will it not?".into(),
+            direction: Direction::Below,
+            threshold: 0.4,
+            created_at: 1_794_000_100,
+            triggered_at: Some(1_794_000_200),
+        },
+    ]
+}
+
+#[test]
+fn alerts_round_trip() {
+    with_temp_data_dir(|| {
+        let path = alerts_path();
+        assert!(path.ends_with("poly/alerts.json"));
+        assert!(load_alerts(&path).is_empty(), "no file yet");
+
+        let alerts = sample_alerts();
+        save_alerts(&path, &alerts);
+        assert_eq!(load_alerts(&path), alerts);
+
+        // What the TUI starts with after a restart.
+        let state = AlertState::load();
+        assert_eq!(state.items, alerts);
+        assert_eq!(state.path, Some(path.clone()));
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["items"][1]["triggered_at"], 1_794_000_200);
+    });
+}
+
+#[test]
+fn alerts_saving_none_empties_the_file() {
+    with_temp_data_dir(|| {
+        let path = alerts_path();
+        save_alerts(&path, &sample_alerts());
+        save_alerts(&path, &[]);
+        assert!(load_alerts(&path).is_empty());
+    });
+}
+
+#[test]
+fn alerts_default_on_corrupt_json_and_future_version() {
+    with_temp_data_dir(|| {
+        let path = alerts_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "garbage").unwrap();
+        assert!(load_alerts(&path).is_empty());
+
+        save_alerts(&path, &sample_alerts());
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace(r#""version":1"#, r#""version":999"#)).unwrap();
+        assert!(load_alerts(&path).is_empty());
     });
 }

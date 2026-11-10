@@ -1,4 +1,5 @@
 pub mod screens {
+    pub mod alerts;
     pub mod analytics;
     pub mod balance;
     pub mod detail;
@@ -16,6 +17,7 @@ pub mod widgets {
     pub mod tab_bar;
 }
 
+pub mod alerts;
 pub mod theme;
 mod ui;
 
@@ -173,6 +175,7 @@ async fn run_app(
     app.refresh_interval_secs = tui_cfg.refresh_interval_secs.unwrap_or(30);
     app.max_markets = tui_cfg.max_markets.unwrap_or(MAX_MARKETS);
     app.order_form.dry_run = tui_cfg.default_dry_run.unwrap_or(false);
+    app.alerts.bell = tui_cfg.alert_bell.unwrap_or(true);
 
     // Restore persisted filter/sort state.
     let ui_state = crate::persist::load_ui_state();
@@ -371,6 +374,7 @@ pub fn test_app() -> App {
         cached_categories: Vec::new(),
         watchlist: HashSet::new(),
         watchlist_only: false,
+        alerts: Default::default(),
         price_history: std::collections::HashMap::new(),
         trades: std::collections::HashMap::new(),
         trades_failed: std::collections::HashSet::new(),

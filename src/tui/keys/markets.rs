@@ -121,6 +121,7 @@ pub(super) fn handle_markets_key(
                 invalid: false,
             });
         }
+        KeyCode::Char('A') => open_alerts(app),
         KeyCode::Char('c') => {
             let cats = app.cached_categories.clone();
             if !cats.is_empty() {

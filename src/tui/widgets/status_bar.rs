@@ -231,6 +231,18 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "Esc", "close");
             return s;
         }
+        Some(Screen::Alerts) => {
+            push_hint(&mut s, "↑↓", "select");
+            push_hint(&mut s, "d", "delete");
+            push_hint(&mut s, "Enter", "open");
+            push_hint(&mut s, "Esc", "close");
+            return s;
+        }
+        Some(Screen::MarketDetail) if app.alerts.prompt.is_some() => {
+            push_hint(&mut s, "Esc", "cancel");
+            push_hint(&mut s, "Enter", "save");
+            return s;
+        }
         Some(Screen::MarketRules) => {
             push_hint(&mut s, "↑↓", "scroll");
             push_hint(&mut s, "PgUp/PgDn", "page");

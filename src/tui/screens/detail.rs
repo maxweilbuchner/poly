@@ -33,6 +33,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     // The calibration line rides with the strip, so it too takes its row
     // from the description preview rather than from the chart and ladders.
     strip.extend(calibration_line(app, area.width));
+    strip.extend(super::alerts::detail_strip(app));
     let desc_lines = description_line_count(app, area.width, area.height, strip.len());
     let desc_rows: u16 = if desc_lines > 0 {
         1 + desc_lines as u16 // blank + lines

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::config::data_dir;
+use crate::tui::alerts::Alert;
 use crate::tui::{DateFilter, ProbFilter, SortMode, VolumeFilter};
 use crate::types::Market;
 
@@ -11,6 +12,7 @@ use crate::types::Market;
 const UI_STATE_VERSION: u32 = 1;
 const SNAPSHOT_META_VERSION: u32 = 1;
 const WATCHLIST_VERSION: u32 = 1;
+const ALERTS_VERSION: u32 = 1;
 
 // ── UiState ───────────────────────────────────────────────────────────────────
 
@@ -211,6 +213,46 @@ pub fn save_watchlist(watchlist: &HashSet<String>) {
     if let Ok(json) = serde_json::to_string(&wf) {
         let _ = std::fs::write(&path, json);
     }
+}
+
+// ── Price alerts ──────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct AlertsFile {
+    items: Vec<Alert>,
+}
+
+/// `$XDG_DATA_HOME/poly/alerts.json`.
+pub fn alerts_path() -> PathBuf {
+    data_dir().join("alerts.json")
+}
+
+pub fn load_alerts(path: &std::path::Path) -> Vec<Alert> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    let value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if version > ALERTS_VERSION {
+        return Vec::new();
+    }
+    serde_json::from_value::<AlertsFile>(value)
+        .map(|f| f.items)
+        .unwrap_or_default()
+}
+
+pub fn save_alerts(path: &std::path::Path, alerts: &[Alert]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = AlertsFile {
+        items: alerts.to_vec(),
+    };
+    save_versioned(&file, ALERTS_VERSION, path);
 }
 
 // ── Viewer recent addresses (MRU) ─────────────────────────────────────────────

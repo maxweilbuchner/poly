@@ -8,7 +8,7 @@ use ratatui::{
 
 use super::{
     root_menu_items,
-    screens::{analytics, balance, detail, markets, order, positions, setup, viewer},
+    screens::{alerts, analytics, balance, detail, markets, order, positions, setup, viewer},
     theme,
     widgets::{status_bar, tab_bar},
     App, DateFilter, ProbFilter, Screen, SortMode, Tab, VolumeFilter,
@@ -39,7 +39,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // Render content based on active tab.
     // MarketDetail can be pushed from any tab, so check the screen stack first.
-    let content = chunks[1];
+    let content = alerts::render_prompt(f, chunks[1], app);
     match app.current_screen().cloned() {
         Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry) => {
             detail::render(f, content, app);
@@ -64,6 +64,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),
         Some(Screen::Help) => render_help(f, full, app),
+        Some(Screen::Alerts) => alerts::render(f, full, app),
         // Inside the content area: the tab bar's feed indicators and the
         // status bar's key hints stay visible while an order is being entered.
         Some(Screen::OrderEntry) => order::render(f, content, app),
@@ -364,9 +365,9 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
         ("← →  /  Tab", "Cycle outcomes"),
         ("t", "Chart range (1h … all)"),
         ("b / s", "Buy / sell"),
-        ("c", "Copy condition ID"),
+        ("c / o", "Copy link / open in browser"),
         ("e", "Rules (scrollable)"),
-        ("o", "Open in browser"),
+        ("a / A", "Set price alert / list alerts"),
         ("v", "Select mode (native text selection)"),
         ("r", "Refresh"),
     ] {
@@ -437,8 +438,8 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
         ("v", vol_help.as_str()),
         ("D / P / V", typed_help.as_str()),
         ("c", "Category filter"),
-        ("*", "Star / unstar market"),
-        ("w / g", "Watchlist-only / group by event"),
+        ("* / w", "Star market / watchlist-only"),
+        ("g / A", "Group by event / price alerts"),
         ("e", "Export starred to JSON"),
         ("Enter", "Open market detail or event (←→)"),
         ("r", "Refresh"),
@@ -835,7 +836,7 @@ mod tests {
             "Prob 5-95%/80-98%/2-20%",
             "Vol >1K/>10K/>100K",
             "D / P / V  Type one: 36h · 20-60 · 50k",
-            "w / g  Watchlist-only / group by event",
+            "g / A  Group by event / price alerts",
             "Enter  Open market detail or event (←→)",
             "r  Refresh",
         ] {

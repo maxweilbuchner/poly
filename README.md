@@ -80,11 +80,13 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `D` / `P` / `V` type a value instead of cycling the presets: ends within `36h` / `2d` / `1w`, probability range `20-60`, minimum volume `50k` / `2m` / `1500`; `Enter` on an empty prompt clears the filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
 - `g` group by event: markets of one event (a price ladder, a city's temperature buckets, the candidates for one nomination) share a row showing the market count, combined volume, soonest end and the leading market; `Enter` or `→` opens the event to its markets, `←` or `Enter` on the event row closes it. An opened neg-risk event also shows the sum of its Yes prices (`Σ 103%`)
+- `A` price alerts — active and triggered ones (`↑↓` select, `d` / `Delete` remove, `Enter` opens the market, `Esc` closes); rows with an alert waiting are marked `◆`
 - `r` refresh
 
 **Market Detail**
 - `←→` / `Tab` cycle outcomes, `t` chart range (1h/6h/1d/1w/1m/all)
 - `b` buy, `s` sell, `c` copy condition ID, `o` open the market on polymarket.com
+- `a` set a price alert on the selected outcome: `>0.65`, `<0.40`, or a bare `0.65` (above or below, whichever side of the current price it is on). It fires once, when the price reaches the level — status-bar message plus terminal bell — and is then kept as triggered; a level the price is already past is refused. Alerts survive restarts and their markets stay priced live while off screen. `A` lists them
 - `e` rules — the full description in a scrollable overlay (`↑↓` / `jk`, `PgUp`/`PgDn`, `Esc` closes)
 - `v` select mode — releases the mouse to the terminal so text can be selected and copied natively. The screen stops updating while it is on so a selection isn't wiped by live prices, and scrolling doesn't change the outcome; press `v` again or navigate away to restore
 
@@ -219,6 +221,7 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 # refresh_interval_secs = 30
 # max_markets = 2500
 # default_dry_run = false
+# alert_bell = true        # ring the terminal bell when a price alert fires
 ```
 
 Environment variables (`POLY_PRIVATE_KEY`, `POLY_API_KEY`, etc.) and `.env` files always take priority over the config file.

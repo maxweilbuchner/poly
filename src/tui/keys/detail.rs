@@ -45,6 +45,8 @@ pub(super) fn handle_detail_key(
                 app.set_flash("Opened on polymarket.com");
             }
         }
+        KeyCode::Char('a') => app.open_alert_prompt(),
+        KeyCode::Char('A') => open_alerts(app),
         KeyCode::Char('v') => {
             // Select mode: the run loop releases terminal mouse reporting so
             // native text selection works over the description (and the rest

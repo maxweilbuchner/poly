@@ -14,6 +14,7 @@ use super::state::{
 use super::tasks;
 use super::theme;
 
+mod alerts;
 mod analytics;
 mod balance;
 mod detail;
@@ -25,6 +26,7 @@ mod viewer;
 
 pub use modals::root_menu_items;
 
+use alerts::{handle_alert_prompt_key, handle_alerts_key, open_alerts};
 use analytics::handle_analytics_key;
 use balance::handle_balance_key;
 use detail::{handle_detail_key, handle_rules_key};
@@ -90,6 +92,13 @@ pub(super) fn handle_key(
     }
     if let Some(Screen::RedeemAllConfirm) = app.current_screen() {
         handle_redeem_all_confirm_key(app, key, client, tx);
+        return false;
+    }
+    if let Some(Screen::Alerts) = app.current_screen() {
+        handle_alerts_key(app, key, client, tx);
+        return false;
+    }
+    if handle_alert_prompt_key(app, key) {
         return false;
     }
 

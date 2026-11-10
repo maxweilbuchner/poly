@@ -17,6 +17,8 @@ pub struct TuiConfig {
     pub max_markets: Option<usize>,
     /// Open order forms in dry-run mode by default. Default: false.
     pub default_dry_run: Option<bool>,
+    /// Ring the terminal bell when a price alert fires. Default: true.
+    pub alert_bell: Option<bool>,
 }
 
 // ── Domain enums ──────────────────────────────────────────────────────────────
@@ -47,6 +49,7 @@ pub enum Screen {
     Help,
     QuitConfirm,
     Setup,
+    Alerts, // price alerts list over the Markets tab or market detail
 }
 
 // ── Sort / filter modes ───────────────────────────────────────────────────────
@@ -538,6 +541,9 @@ pub struct App {
     pub watchlist: HashSet<String>,
     pub watchlist_only: bool,
 
+    /// Price alerts, persisted across sessions (`alerts.rs`).
+    pub alerts: super::alerts::AlertState,
+
     // Price history for the detail chart — keyed by condition_id + range
     // Value: Vec<(outcome_name, prices)>
     pub price_history: HashMap<String, Vec<OutcomeSeries>>,
@@ -742,6 +748,8 @@ impl App {
 
             watchlist: crate::persist::load_watchlist(),
             watchlist_only: false,
+
+            alerts: super::alerts::AlertState::load(),
 
             price_history: HashMap::new(),
             trades: HashMap::new(),
@@ -1168,9 +1176,10 @@ impl App {
         self.cached_categories = cats;
     }
 
-    /// Tokens the list price feed should cover, sorted: open positions, the
-    /// first outcome of the markets around the selected row, then starred
-    /// markets — in that priority, up to `LIST_FEED_MAX_ASSETS`.
+    /// Tokens the list price feed should cover, sorted: open positions,
+    /// untriggered price alerts, the first outcome of the markets around the
+    /// selected row, then starred markets — in that priority, up to
+    /// `LIST_FEED_MAX_ASSETS`.
     pub fn list_feed_assets(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut push = |id: &str| {
@@ -1180,6 +1189,14 @@ impl App {
         };
         for p in self.positions.iter().filter(|p| !p.market_closed) {
             push(&p.token_id);
+        }
+        for a in self
+            .alerts
+            .items
+            .iter()
+            .filter(|a| a.triggered_at.is_none())
+        {
+            push(&a.token_id);
         }
         let sel = self.market_list_state.selected().unwrap_or(0);
         let lo = sel.saturating_sub(LIST_FEED_WINDOW);
@@ -1366,7 +1383,7 @@ const LIST_FEED_WINDOW: usize = 50;
 
 /// The price Polymarket displays for a quote: the midpoint, unless a side is
 /// empty or the spread is wider than 10¢ (then the last trade stands).
-fn live_price((bid, ask): (Option<f64>, Option<f64>)) -> Option<f64> {
+pub(super) fn live_price((bid, ask): (Option<f64>, Option<f64>)) -> Option<f64> {
     let (bid, ask) = (bid?, ask?);
     (ask - bid <= 0.10 + 1e-9).then_some((bid + ask) / 2.0)
 }

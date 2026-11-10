@@ -35,6 +35,9 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 # Open order forms in dry-run mode by default (default: false)
 # default_dry_run = false
 
+# Ring the terminal bell when a price alert fires (default: true)
+# alert_bell = true
+
 # ── Backward compatibility ────────────────────────────────────────────────────
 #
 # The flat format (top-level keys without [auth]) still works:

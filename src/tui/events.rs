@@ -169,10 +169,12 @@ pub(super) fn handle_event(
             if app.market_list_state.selected().is_none() && !app.markets.is_empty() {
                 app.market_list_state.select(Some(0));
             }
+            app.check_alerts(&Default::default());
         }
 
         AppEvent::MarketsAppended(more, is_final) => {
             app.merge_markets(more);
+            app.check_alerts(&Default::default());
             // Only pay the O(n log n) rebuild cost once per final batch,
             // not on every intermediate 100-market page.
             if is_final {
@@ -251,6 +253,7 @@ pub(super) fn handle_event(
         }
 
         AppEvent::OrderBookUpdated(books) => {
+            app.check_alerts(&super::alerts::book_quotes(&books));
             // Only apply if we're still on the detail/order screen
             if matches!(
                 app.current_screen(),
@@ -548,6 +551,7 @@ pub(super) fn handle_event(
 
         AppEvent::ListQuotes(quotes) => {
             app.apply_list_quotes(&quotes);
+            app.check_alerts(&quotes);
         }
 
         AppEvent::ListWsConnected => {

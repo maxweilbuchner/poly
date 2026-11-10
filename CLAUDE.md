@@ -57,6 +57,7 @@ src/
 ├── tui/
 │   ├── mod.rs        Event loop entry point, tests
 │   ├── state.rs      App state, enums, AppEvent
+│   ├── alerts.rs     Price alerts: model, prompt parser, crossing check (`App::check_alerts`)
 │   ├── events.rs     Event dispatch (AppEvent → state mutations)
 │   ├── keys/         Key bindings and input handling (mod.rs dispatch + per-screen modules)
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
@@ -227,6 +228,7 @@ JSON files in `$XDG_DATA_HOME/poly/`:
 - `ui_state.json` — sort/filter/category preferences and the Positions settled-loss toggle (survives restarts)
 - `snapshot_meta.json` — last snapshot timestamp + count, plus the `started_at` claim that keeps the TUI and `poly collect` from snapshotting the same hour twice (`claim_snapshot`)
 - `watchlist.json` — starred condition IDs (versioned format)
+- `alerts.json` — price alerts, active and triggered (`tui/alerts.rs`)
 
 Uses versioned save/load: a `"version"` field is injected into the JSON. Unknown newer versions fall back to defaults (forward-compatible).
 
