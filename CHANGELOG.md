@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **Opening the Viewer tab no longer captures the keyboard.** With no address loaded it went straight into address entry, so `?`, `q` and the tab keys `1`–`4` were typed into the address field. Press `/` to enter an address, as on the Markets tab.
 - **The market detail header no longer leaves blank rows under the description.** It reserved up to five rows for the description but drew only one, which took that space away from the order books.
 - **`poly prune --keep-days` cuts off at the exact time.** It kept up to a day more than asked, because rows from the cutoff's calendar day never counted as older. The Balance tab's net-worth history window had the same off-by-a-day start.
 - **Resolved markets with no price history are no longer requested again on every Analytics refresh.** Each launch, hourly snapshot and `r` re-asked the price-history API about every market it had no price for (several thousand requests on a large database). Those markets are now remembered and asked about again after 30 days.

@@ -980,6 +980,35 @@ mod tests {
         assert!(app.prev_live_order_ids.is_empty());
     }
 
+    // ── Viewer tab ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn viewer_tab_keeps_global_keys_until_slash() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let press = |app: &mut App, c: char| {
+            keys::handle_key(
+                app,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                Arc::clone(&client),
+                &tx,
+            )
+        };
+
+        let mut app = test_app();
+        press(&mut app, '5');
+        assert_eq!(app.active_tab, Tab::Viewer);
+        press(&mut app, '?');
+        assert_eq!(app.current_screen(), Some(&Screen::Help));
+        assert!(app.viewer_address_input.is_empty());
+
+        // `/` is the way into address entry; from there keys are text.
+        app.screen_stack.pop();
+        press(&mut app, '/');
+        press(&mut app, '?');
+        assert_eq!(app.viewer_address_input, "?");
+    }
+
     // ── Snapshot scheduling ──────────────────────────────────────────────────
 
     #[test]

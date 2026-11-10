@@ -186,12 +186,7 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
                 tasks::request_analytics(app, tx, &client);
             }
         }
-        Tab::Viewer => {
-            // Activate address editing if no address has been entered yet.
-            if app.viewer_address.is_none() && app.viewer_address_input.is_empty() {
-                app.viewer_address_editing = true;
-            }
-        }
+        Tab::Viewer => {}
     }
 }
 
