@@ -467,13 +467,13 @@ fn chart_data(app: &App) -> (String, ChartData<'_>) {
         };
         return (selected.unwrap_or("Price").to_string(), state);
     };
-    // Only two-outcome markets carry a series per outcome; any other market
-    // has the first outcome's alone, and the title names what is drawn.
-    match series
-        .iter()
-        .find(|(name, _)| Some(name.as_str()) == selected)
-        .or(series.first())
-    {
+    // Every outcome has its own series: one without a series has nothing to
+    // chart, never another outcome's line.
+    let found = match selected {
+        Some(selected) => series.iter().find(|(name, _)| name == selected),
+        None => series.first(),
+    };
+    match found {
         Some((name, points)) if points.len() >= 2 => (name.clone(), ChartData::Series(points)),
         Some((name, _)) => (name.clone(), ChartData::Empty),
         None => (selected.unwrap_or("Price").to_string(), ChartData::Empty),
@@ -1292,6 +1292,47 @@ mod tests {
                 "{w}x{h}:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn chart_follows_the_third_outcome_of_a_three_outcome_market() {
+        let mut app = app_with_history();
+        let market = app.selected_market.as_mut().unwrap();
+        let mut draw = market.outcomes[1].clone();
+        draw.name = "Draw".into();
+        market.outcomes.push(draw);
+        let line = |from: f64, to: f64| -> Vec<PricePoint> {
+            (0..30u64)
+                .map(|i| {
+                    (
+                        1_794_240_000 + i * 2_880,
+                        from + (to - from) * i as f64 / 29.0,
+                    )
+                })
+                .collect()
+        };
+        app.price_history.insert(
+            "0xabc:1d".to_string(),
+            vec![
+                ("Yes".to_string(), line(0.40, 0.65)),
+                ("No".to_string(), line(0.50, 0.25)),
+                ("Draw".to_string(), line(0.10, 0.10)),
+            ],
+        );
+        app.detail_outcome_index = 2;
+        for (w, h) in [(140, 42), (100, 30), (80, 24)] {
+            let text = terminal_text(&mut app, w, h);
+            assert!(
+                text.contains("Draw 0.1000 +0.0000 (+0.0%) H 0.1000 L 0.1000"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(!text.contains(YES_SUMMARY), "{w}x{h}:\n{text}");
+        }
+        // An outcome the load has no series for charts nothing, not Yes.
+        app.price_history.get_mut("0xabc:1d").unwrap().pop();
+        let text = terminal_text(&mut app, 100, 30);
+        assert!(text.contains("No price history for this range"), "{text}");
+        assert!(!text.contains(YES_SUMMARY), "{text}");
     }
 
     #[test]

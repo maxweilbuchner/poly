@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
 use crate::client::PolyClient;
-use crate::types::{Market, MarketStatus, OrderBook, PlaceOrderParams, PricePoint, Side, Trade};
+use crate::types::{Market, MarketStatus, OrderBook, OutcomeSeries, PlaceOrderParams, Side, Trade};
 
 use super::state::{AnalyticsStats, App, AppEvent, CALIBRATION_HOURS};
 
@@ -260,58 +260,68 @@ pub fn spawn_load_price_history(
     interval: &'static str,
 ) {
     let condition_id = market.condition_id.clone();
-    let outcome_names: Vec<String> = market.outcomes.iter().map(|o| o.name.clone()).collect();
-    // prices-history takes token ids only: chart the first (Yes) outcome.
-    let Some(token_id) = market
+    let outcomes: Vec<(String, String)> = market
         .outcomes
-        .first()
-        .map(|o| o.token_id.clone())
-        .filter(|t| !t.is_empty())
-    else {
-        let _ = tx.send(AppEvent::PriceHistoryFailed(
-            condition_id,
-            interval.to_string(),
-        ));
-        return;
-    };
+        .iter()
+        .map(|o| (o.name.clone(), o.token_id.clone()))
+        .collect();
     let fidelity = chart_fidelity_minutes(interval);
     tokio::spawn(async move {
-        let result = client
-            .get_price_history(&token_id, interval, fidelity)
-            .await;
-        if let Ok(points) = result {
-            // One token's history: binary markets derive the No series as
-            // 1 − p; anything else gets a single "Price" series.
-            let data = if outcome_names.len() == 2 {
-                // Binary: Yes price = p, No price = 1 - p
-                let yes: Vec<PricePoint> = points.clone();
-                let no: Vec<PricePoint> = points.iter().map(|&(t, p)| (t, 1.0 - p)).collect();
-                let yes_name = outcome_names
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "Yes".to_string());
-                let no_name = outcome_names
-                    .get(1)
-                    .cloned()
-                    .unwrap_or_else(|| "No".to_string());
-                vec![(yes_name, yes), (no_name, no)]
-            } else {
-                let name = outcome_names.into_iter().next();
-                vec![(name.unwrap_or_else(|| "Price".to_string()), points)]
-            };
-            let _ = tx.send(AppEvent::PriceHistoryLoaded(
-                condition_id,
-                interval.to_string(),
-                data,
-            ));
-        } else {
-            // The chart says so; `r` retries.
-            let _ = tx.send(AppEvent::PriceHistoryFailed(
-                condition_id,
-                interval.to_string(),
-            ));
+        match load_outcome_series(&client, &outcomes, interval, fidelity).await {
+            Some(data) => {
+                let _ = tx.send(AppEvent::PriceHistoryLoaded(
+                    condition_id,
+                    interval.to_string(),
+                    data,
+                ));
+            }
+            None => {
+                // The chart says so; `r` retries.
+                let _ = tx.send(AppEvent::PriceHistoryFailed(
+                    condition_id,
+                    interval.to_string(),
+                ));
+            }
         }
     });
+}
+
+/// One series per outcome, by name, for the detail chart. prices-history
+/// takes token ids only: a binary market fetches its first token and derives
+/// the second as 1 − p; any other market fetches every outcome's token, so
+/// the chart can follow whichever outcome is selected. `None` when a fetch
+/// fails or the market has no token to chart.
+async fn load_outcome_series(
+    client: &PolyClient,
+    outcomes: &[(String, String)],
+    interval: &str,
+    fidelity: u32,
+) -> Option<Vec<OutcomeSeries>> {
+    use futures_util::future::join_all;
+
+    if let [(yes_name, yes_token), (no_name, _)] = outcomes {
+        if yes_token.is_empty() {
+            return None;
+        }
+        let yes = client
+            .get_price_history(yes_token, interval, fidelity)
+            .await
+            .ok()?;
+        let no = yes.iter().map(|&(t, p)| (t, 1.0 - p)).collect();
+        return Some(vec![(yes_name.clone(), yes), (no_name.clone(), no)]);
+    }
+    let charted: Vec<&(String, String)> = outcomes.iter().filter(|(_, t)| !t.is_empty()).collect();
+    if charted.is_empty() {
+        return None;
+    }
+    let fetches = charted
+        .iter()
+        .map(|(_, token)| client.get_price_history(token, interval, fidelity));
+    let mut data = Vec::with_capacity(charted.len());
+    for ((name, _), points) in charted.iter().zip(join_all(fetches).await) {
+        data.push((name.clone(), points.ok()?));
+    }
+    Some(data)
 }
 
 /// Minutes per point for a chart range (`CHART_RANGES`): 60 to 250 points
@@ -1470,4 +1480,81 @@ pub fn spawn_cancel_all(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) 
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn mock_history(server: &MockServer, token: &str, price: f64) {
+        let body = format!(
+            r#"{{"data":[{{"timestamp":1,"price":{price}}},{{"timestamp":2,"price":{price}}}],"pagination":{{"next_cursor":null}}}}"#
+        );
+        Mock::given(method("GET"))
+            .and(path("/v2/prices-history"))
+            .and(query_param("token_id", token))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    fn outcomes(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.to_string()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn three_outcome_market_loads_a_series_per_outcome_token() {
+        let server = MockServer::start().await;
+        mock_history(&server, "t-home", 0.5).await;
+        mock_history(&server, "t-draw", 0.2).await;
+        mock_history(&server, "t-away", 0.3).await;
+        let client = PolyClient::new_test(&server.uri(), &server.uri(), &server.uri());
+        let market = outcomes(&[("Home", "t-home"), ("Draw", "t-draw"), ("Away", "t-away")]);
+
+        let data = load_outcome_series(&client, &market, "1d", 60)
+            .await
+            .unwrap();
+
+        let names: Vec<&str> = data.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Home", "Draw", "Away"]);
+        assert_eq!(data[2].1, vec![(1, 0.3), (2, 0.3)]);
+    }
+
+    #[tokio::test]
+    async fn binary_market_fetches_one_token_and_derives_the_other() {
+        let server = MockServer::start().await;
+        mock_history(&server, "t-yes", 0.25).await;
+        let client = PolyClient::new_test(&server.uri(), &server.uri(), &server.uri());
+        let market = outcomes(&[("Yes", "t-yes"), ("No", "t-no")]);
+
+        let data = load_outcome_series(&client, &market, "1d", 60)
+            .await
+            .unwrap();
+
+        assert_eq!(data[1], ("No".to_string(), vec![(1, 0.75), (2, 0.75)]));
+    }
+
+    #[tokio::test]
+    async fn one_failed_outcome_fails_the_load() {
+        let server = MockServer::start().await;
+        mock_history(&server, "t-home", 0.5).await;
+        Mock::given(method("GET"))
+            .and(path("/v2/prices-history"))
+            .and(query_param("token_id", "t-draw"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let client = PolyClient::new_test(&server.uri(), &server.uri(), &server.uri());
+        let market = outcomes(&[("Home", "t-home"), ("Draw", "t-draw"), ("Away", "")]);
+
+        assert!(load_outcome_series(&client, &market, "1d", 60)
+            .await
+            .is_none());
+    }
 }
