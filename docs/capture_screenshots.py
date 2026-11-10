@@ -11,9 +11,9 @@ order form (dry-run on, never submitted).
     python3 docs/capture_screenshots.py
 
 Writes docs/screenshot.png, docs/screenshot-detail.png and
-docs/screenshot-order.png. Only public market data is on those screens — do
-not add the Positions, Balance or Viewer tabs here. The TUI runs against an
-empty temporary data folder, so the filter it sets for the capture never
+docs/screenshot-order.png. The TUI runs without credentials (throwaway home
+directory, POLY_* variables removed), so only public market data can appear,
+and against an empty temporary data folder, so the filter it sets for the capture never
 reaches your saved state or snapshot database.
 """
 import fcntl
@@ -90,7 +90,14 @@ def main():
     if pid == 0:
         os.environ["TERM"] = "xterm-256color"
         os.environ["COLORTERM"] = "truecolor"
+        # No credentials: a throwaway home, no POLY_* variables and no .env in
+        # the working directory, so no screen can show an account's figures.
+        for key in [k for k in os.environ if k.startswith("POLY")]:
+            del os.environ[key]
         os.environ["XDG_DATA_HOME"] = data_home
+        os.environ["XDG_CONFIG_HOME"] = data_home
+        os.environ["HOME"] = data_home
+        os.chdir(data_home)
         os.execv(poly, ["poly"])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
 
@@ -123,6 +130,8 @@ def main():
         print("wrote", path)
 
     try:
+        pump(3)
+        keys(b"\x1b", 1)        # dismiss the first-run setup wizard
         pump(8)                 # markets load
         keys(b"ddddd", 1)       # date filter → 24h: a livelier mix than the default
         shot("screenshot.png")
