@@ -231,7 +231,6 @@ pub struct AnalyticsStats {
     pub snapshot_rows: u64,
     pub markets_tracked: u64,
     pub first_snapshot: Option<String>,
-    pub last_snapshot: Option<String>,
     pub db_bytes: u64,
     pub res_yes: usize,
     pub res_no: usize,

@@ -233,20 +233,16 @@ fn dataset_summary_counts_rows_markets_and_span() {
     ];
     db::insert_snapshots(&mut conn, &rows).unwrap();
 
-    let (n, markets, first, last) = db::query_dataset_summary(&conn).unwrap();
+    let (n, markets, first) = db::query_dataset_summary(&conn).unwrap();
     assert_eq!(n, 3);
     assert_eq!(markets, 2);
     assert_eq!(first.as_deref(), Some("2025-01-01T00:00:00Z"));
-    assert_eq!(last.as_deref(), Some("2025-01-02T00:00:00Z"));
 }
 
 #[test]
 fn dataset_summary_empty_db() {
     let (conn, _) = temp_db();
-    assert_eq!(
-        db::query_dataset_summary(&conn).unwrap(),
-        (0, 0, None, None)
-    );
+    assert_eq!(db::query_dataset_summary(&conn).unwrap(), (0, 0, None));
 }
 
 // ── query_resolution_counts ─────────────────────────────────────────────────

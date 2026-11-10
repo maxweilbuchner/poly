@@ -269,20 +269,16 @@ pub fn load_resolved_ids(conn: &Connection) -> rusqlite::Result<HashSet<String>>
 type UnresolvedRow = (String, String, String, Option<String>);
 
 /// What the database holds, cheap enough to run on a multi-GB file:
-/// `(approx_snapshot_rows, markets, first_snapshot_at, last_snapshot_at)`.
+/// `(approx_snapshot_rows, markets, first_snapshot_at)`.
 /// The row count is the highest rowid — exact until `poly prune` deletes
 /// rows, an overestimate after — because `COUNT(*)` scans the whole table.
-pub fn query_dataset_summary(
-    conn: &Connection,
-) -> rusqlite::Result<(u64, u64, Option<String>, Option<String>)> {
+pub fn query_dataset_summary(conn: &Connection) -> rusqlite::Result<(u64, u64, Option<String>)> {
     let rows: Option<i64> = conn.query_row("SELECT MAX(rowid) FROM snapshots", [], |r| r.get(0))?;
     let markets: i64 = conn.query_row("SELECT COUNT(*) FROM markets", [], |r| r.get(0))?;
-    let (first, last) = conn.query_row(
-        "SELECT MIN(snapshot_at), MAX(snapshot_at) FROM snapshots",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok((rows.unwrap_or(0) as u64, markets as u64, first, last))
+    // MIN on its own is a single index seek; MIN and MAX in one statement
+    // scan the whole index.
+    let first = conn.query_row("SELECT MIN(snapshot_at) FROM snapshots", [], |r| r.get(0))?;
+    Ok((rows.unwrap_or(0) as u64, markets as u64, first))
 }
 
 /// Resolution outcome counts: `(yes, no, other)`.

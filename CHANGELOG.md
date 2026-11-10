@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The Analytics tab no longer scans the whole snapshot index on each refresh**, which took over two seconds on a 48M-row database.
 - **A failed market snapshot waits five minutes before the next automatic attempt.** It was retried on every 50 ms tick, which flooded Gamma with requests while offline or rate-limited and kept the "Snapshot error" message on screen. `p` on the Analytics tab still retries at once.
 - **Calibration uses the right snapshot when no stored price exists.** The fallback was meant to take the last snapshot before "3 hours before close", but it compared timestamps in two formats and skipped every snapshot from that calendar day, so it used an older price.
 - **Positions load again** after Polymarket retired Data API v1 on 2026-11-02, which made every positions view fail with `HTTP 410: Data API v1 has been retired`. This covers the Positions and Balance tabs, `poly positions` and the wallet viewer. Positions now come from Data API v2. Up to 5,000 positions are listed, largest first, instead of v1's 500, and positions in archived markets are still listed.

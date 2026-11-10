@@ -592,11 +592,10 @@ async fn compute_analytics_stats(db_path: std::path::PathBuf) -> AnalyticsStats 
         let Ok(conn) = crate::db::open(&db_path) else {
             return s;
         };
-        if let Ok((rows, markets, first, last)) = crate::db::query_dataset_summary(&conn) {
+        if let Ok((rows, markets, first)) = crate::db::query_dataset_summary(&conn) {
             s.snapshot_rows = rows;
             s.markets_tracked = markets;
             s.first_snapshot = first;
-            s.last_snapshot = last;
         }
         if let Ok((yes, no, other)) = crate::db::query_resolution_counts(&conn) {
             (s.res_yes, s.res_no, s.res_other) = (yes, no, other);
