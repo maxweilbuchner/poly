@@ -107,6 +107,9 @@ pub(super) fn handle_event(
                 }
             }
 
+            // Live prices may have reordered a probability-sorted list.
+            app.resort_list_if_due(Instant::now());
+
             // Hourly market snapshot.
             if app.snapshot_due() {
                 app.snapshot_in_progress = true;
@@ -162,6 +165,8 @@ pub(super) fn handle_event(
             // Likewise the markets an expanded event brought in.
             let event_extra = app.event_extra.values().flatten().cloned().collect();
             app.merge_markets(event_extra);
+            // Gamma's quotes are older than the ones the feed just sent.
+            app.keep_live_quotes();
             app.rebuild_filter();
             app.loading = false;
             app.markets_loading_more = !is_final;
@@ -177,6 +182,7 @@ pub(super) fn handle_event(
 
         AppEvent::MarketsAppended(more, is_final) => {
             app.merge_markets(more);
+            app.keep_live_quotes();
             app.check_alerts(&Default::default());
             // Only pay the O(n log n) rebuild cost once per final batch,
             // not on every intermediate 100-market page.

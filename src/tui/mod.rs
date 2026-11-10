@@ -392,6 +392,10 @@ pub fn test_app() -> App {
         list_ws_cancel: None,
         list_ws_assets: None,
         list_ws_connected: None,
+        live_quotes: Default::default(),
+        list_order_stale: false,
+        list_resorted_at: None,
+        list_nav_at: None,
         loading: false,
         markets_loading_more: false,
         last_error: None,
@@ -1596,6 +1600,144 @@ mod tests {
         send(&mut app, AppEvent::MarketsLoaded(page(), true));
         assert_eq!(app.markets.len(), 1);
         assert!(app.market_id_set.contains("0x1") && !app.market_id_set.contains("0x2"));
+    }
+
+    fn quote(token: &str, bid: f64, ask: f64) -> ListQuotes {
+        ListQuotes::from([(token.to_string(), (Some(bid), Some(ask)))])
+    }
+
+    fn market<'a>(app: &'a App, id: &str) -> &'a Market {
+        app.markets.iter().find(|m| m.condition_id == id).unwrap()
+    }
+
+    #[test]
+    fn a_reload_keeps_a_fresher_live_quote_and_replaces_a_stale_one() {
+        let gamma = |id: &str, volume_24h: f64| {
+            let mut m = test_market(id, id, 1000.0);
+            (m.best_bid, m.best_ask) = (Some(0.64), Some(0.66));
+            m.volume_24h = volume_24h;
+            m
+        };
+        let mut app = test_app();
+        send(
+            &mut app,
+            AppEvent::MarketsLoaded(vec![gamma("0xa", 1.0), gamma("0xb", 1.0)], true),
+        );
+        let mut quotes = quote("0xa-yes", 0.70, 0.72);
+        quotes.extend(quote("0xb-yes", 0.80, 0.82));
+        send(&mut app, AppEvent::ListQuotes(quotes));
+        // 0xb's quote is older than a reload may be.
+        app.live_quotes.get_mut("0xb-yes").unwrap().0 = Instant::now()
+            .checked_sub(LIVE_QUOTE_KEEP + Duration::from_secs(1))
+            .unwrap();
+
+        // A reload over two pages; 0xa comes back on the second.
+        send(
+            &mut app,
+            AppEvent::MarketsLoaded(vec![gamma("0xb", 2.0)], false),
+        );
+        send(
+            &mut app,
+            AppEvent::MarketsAppended(vec![gamma("0xa", 2.0)], true),
+        );
+
+        let a = market(&app, "0xa");
+        assert_eq!((a.best_bid, a.best_ask), (Some(0.70), Some(0.72)));
+        assert!((a.outcomes[0].price - 0.71).abs() < 1e-9);
+        assert!((a.outcomes[1].price - 0.29).abs() < 1e-9);
+        // Gamma-only fields always take the reload's values.
+        assert_eq!(a.volume_24h, 2.0);
+
+        let b = market(&app, "0xb");
+        assert_eq!((b.best_bid, b.best_ask), (Some(0.64), Some(0.66)));
+        assert_eq!(b.outcomes[0].price, 0.65);
+        assert!(!app.live_quotes.contains_key("0xb-yes"));
+    }
+
+    /// Markets priced `yes`, sorted by probability.
+    fn app_by_probability(markets: &[(&str, &str, f64)]) -> App {
+        let mut app = test_app();
+        app.markets = markets
+            .iter()
+            .map(|&(id, event, yes)| {
+                let mut m = test_market(id, id, 1.0);
+                m.event_id = event.into();
+                m.event_title = event.into();
+                m.outcomes[0].price = yes;
+                m.outcomes[1].price = 1.0 - yes;
+                m
+            })
+            .collect();
+        app.sort_mode = SortMode::Probability;
+        app.rebuild_filter();
+        app
+    }
+
+    fn row_ids(app: &App) -> Vec<String> {
+        app.list_rows
+            .iter()
+            .map(|r| match r {
+                ListRow::Market(i) | ListRow::Member(i) => app.markets[*i].condition_id.clone(),
+                ListRow::Event(ms) => app.markets[ms[0]].event_id.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_prices_resort_the_list_with_the_cursor_on_its_market() {
+        let mut app = app_by_probability(&[("a", "", 0.90), ("b", "", 0.80), ("c", "", 0.70)]);
+        app.market_list_state.select(Some(1));
+        send(&mut app, AppEvent::ListQuotes(quote("c-yes", 0.94, 0.96)));
+        // Priced at once, re-sorted on the next tick.
+        assert_eq!(row_ids(&app), ["a", "b", "c"]);
+        let t0 = Instant::now();
+        app.resort_list_if_due(t0);
+        assert_eq!(row_ids(&app), ["c", "a", "b"]);
+        assert_eq!(app.selected_row_market().unwrap().condition_id, "b");
+
+        // At most one re-sort per LIST_RESORT_EVERY.
+        send(&mut app, AppEvent::ListQuotes(quote("b-yes", 0.98, 0.99)));
+        app.resort_list_if_due(t0 + LIST_RESORT_EVERY - Duration::from_millis(1));
+        assert_eq!(row_ids(&app), ["c", "a", "b"]);
+        app.resort_list_if_due(t0 + LIST_RESORT_EVERY);
+        assert_eq!(row_ids(&app), ["b", "c", "a"]);
+        assert_eq!(app.market_list_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn no_resort_while_the_selection_is_moving() {
+        let mut app = app_by_probability(&[("a", "", 0.90), ("b", "", 0.80), ("c", "", 0.70)]);
+        app.market_list_state.select(Some(0));
+        send(&mut app, AppEvent::ListQuotes(quote("c-yes", 0.94, 0.96)));
+        send(
+            &mut app,
+            AppEvent::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+        );
+        let moved = app.list_nav_at.unwrap();
+        app.resort_list_if_due(moved + LIST_NAV_QUIET - Duration::from_millis(1));
+        assert_eq!(row_ids(&app), ["a", "b", "c"]);
+        app.resort_list_if_due(moved + LIST_NAV_QUIET);
+        assert_eq!(row_ids(&app), ["c", "a", "b"]);
+        assert_eq!(app.selected_row_market().unwrap().condition_id, "b");
+
+        // Other sorts do not depend on the price: nothing to re-sort.
+        app.sort_mode = SortMode::Volume;
+        send(&mut app, AppEvent::ListQuotes(quote("a-yes", 0.98, 0.99)));
+        assert!(!app.list_order_stale);
+    }
+
+    #[test]
+    fn grouped_resort_keeps_the_event_open_and_the_cursor_on_its_member() {
+        let mut app = app_by_probability(&[("s1", "", 0.90), ("e1", "E", 0.85), ("e2", "E", 0.55)]);
+        app.group_events = true;
+        app.set_event_expanded("E", true);
+        assert_eq!(row_ids(&app), ["s1", "E", "e1", "e2"]);
+        app.market_list_state.select(Some(3));
+
+        send(&mut app, AppEvent::ListQuotes(quote("e1-yes", 0.97, 0.99)));
+        app.resort_list_if_due(Instant::now());
+        assert_eq!(row_ids(&app), ["E", "e1", "e2", "s1"]);
+        assert_eq!(app.selected_row_market().unwrap().condition_id, "e2");
     }
 
     #[test]

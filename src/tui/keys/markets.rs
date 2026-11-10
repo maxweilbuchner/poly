@@ -201,6 +201,7 @@ pub(super) fn handle_markets_key(
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
+            app.list_nav_at = Some(std::time::Instant::now());
             let filtered_len = app.list_rows.len();
             if filtered_len > 0 {
                 let i = app.market_list_state.selected().unwrap_or(0);
@@ -209,6 +210,7 @@ pub(super) fn handle_markets_key(
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
+            app.list_nav_at = Some(std::time::Instant::now());
             let i = app.market_list_state.selected().unwrap_or(0);
             app.market_list_state.select(Some(i.saturating_sub(1)));
         }

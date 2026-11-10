@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyEvent, MouseEvent};
 
@@ -598,6 +598,15 @@ pub struct App {
     /// `None` until the feed first connects or fails. `Some(false)` = down:
     /// list prices are from the last Gamma reload.
     pub list_ws_connected: Option<bool>,
+    /// The feed's latest quote per token and when it arrived. A Gamma reload
+    /// puts back the ones younger than `LIVE_QUOTE_KEEP` (`keep_live_quotes`).
+    pub live_quotes: HashMap<String, (Instant, Quote)>,
+    /// The feed has moved prices since the list was last sorted by them.
+    pub list_order_stale: bool,
+    /// When the Markets list was last re-sorted for live prices.
+    pub list_resorted_at: Option<Instant>,
+    /// When a key last moved the Markets selection.
+    pub list_nav_at: Option<Instant>,
 
     // Root menu cursor position
     pub menu_index: usize,
@@ -801,6 +810,10 @@ impl App {
             list_ws_cancel: None,
             list_ws_assets: None,
             list_ws_connected: None,
+            live_quotes: HashMap::new(),
+            list_order_stale: false,
+            list_resorted_at: None,
+            list_nav_at: None,
 
             loading: false,
             markets_loading_more: false,
@@ -1275,10 +1288,58 @@ impl App {
         out
     }
 
-    /// Applies live top-of-book quotes (token id → best bid, best ask) to the
-    /// matching markets and positions. `Market` quotes its first outcome, so
-    /// in a two-outcome market a quote for the second token is complemented.
+    /// Applies live top-of-book quotes from the feed and remembers them, so
+    /// a list reload does not set them back (`keep_live_quotes`). Under the
+    /// probability sort the list is then out of order (`resort_list_if_due`).
     pub fn apply_list_quotes(&mut self, quotes: &ListQuotes) {
+        let now = Instant::now();
+        for (token, &q) in quotes {
+            self.live_quotes.insert(token.clone(), (now, q));
+        }
+        self.set_list_quotes(quotes);
+        if self.sort_mode == SortMode::Probability && !quotes.is_empty() {
+            self.list_order_stale = true;
+        }
+    }
+
+    /// After a Gamma reload replaced markets: put back the feed's quotes
+    /// younger than `LIVE_QUOTE_KEEP`, which are newer than the reload's.
+    /// Older ones are dropped, and the reload's values stand.
+    pub fn keep_live_quotes(&mut self) {
+        self.live_quotes
+            .retain(|_, (at, _)| at.elapsed() < LIVE_QUOTE_KEEP);
+        let fresh: ListQuotes = self
+            .live_quotes
+            .iter()
+            .map(|(token, &(_, q))| (token.clone(), q))
+            .collect();
+        if !fresh.is_empty() {
+            self.set_list_quotes(&fresh);
+        }
+    }
+
+    /// Re-sort the list for live prices, at most every `LIST_RESORT_EVERY`
+    /// and not within `LIST_NAV_QUIET` of a selection move, so rows do not
+    /// shift under the cursor. The selection stays on the same row.
+    pub fn resort_list_if_due(&mut self, now: Instant) {
+        let since =
+            |t: Option<Instant>| t.map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+        if !self.list_order_stale
+            || self.sort_mode != SortMode::Probability
+            || since(self.list_resorted_at) < LIST_RESORT_EVERY
+            || since(self.list_nav_at) < LIST_NAV_QUIET
+        {
+            return;
+        }
+        self.list_order_stale = false;
+        self.list_resorted_at = Some(now);
+        self.rebuild_keeping_selection();
+    }
+
+    /// Writes quotes (token id → best bid, best ask) into the matching
+    /// markets and positions. `Market` quotes its first outcome, so in a
+    /// two-outcome market a quote for the second token is complemented.
+    fn set_list_quotes(&mut self, quotes: &ListQuotes) {
         for m in &mut self.markets {
             let two = m.outcomes.len() == 2;
             let first = m.outcomes.first().and_then(|o| quotes.get(&o.token_id));
@@ -1359,14 +1420,28 @@ impl App {
         }
     }
 
-    /// Apply an event's own market list, fetched when it was expanded: new
-    /// markets join the list, loaded ones take the fresher data, and the
-    /// event counts as fully loaded from here on.
-    pub fn apply_event_markets(&mut self, id: String, markets: Vec<Market>) {
+    /// `rebuild_filter`, with the selection kept on the row it was on (the
+    /// same market, or the same event) rather than at the same index.
+    fn rebuild_keeping_selection(&mut self) {
         let selected = self.selected_row().map(|r| {
             let (event, key) = self.row_key(r);
             (event, key.to_string())
         });
+        self.rebuild_filter();
+        let row = selected.and_then(|(event, key)| {
+            self.list_rows
+                .iter()
+                .position(|r| self.row_key(r) == (event, key.as_str()))
+        });
+        if row.is_some() {
+            self.market_list_state.select(row);
+        }
+    }
+
+    /// Apply an event's own market list, fetched when it was expanded: new
+    /// markets join the list, loaded ones take the fresher data, and the
+    /// event counts as fully loaded from here on.
+    pub fn apply_event_markets(&mut self, id: String, markets: Vec<Market>) {
         let before = self.event_extra.remove(&id).unwrap_or_default();
         let mut extra = Vec::new();
         for m in markets {
@@ -1384,16 +1459,9 @@ impl App {
             }
         }
         self.event_extra.insert(id, extra);
-        self.rebuild_filter();
+        self.keep_live_quotes();
         // The new rows may sit above the selection: keep it on the same row.
-        let row = selected.and_then(|(event, key)| {
-            self.list_rows
-                .iter()
-                .position(|r| self.row_key(r) == (event, key.as_str()))
-        });
-        if row.is_some() {
-            self.market_list_state.select(row);
-        }
+        self.rebuild_keeping_selection();
     }
 
     /// Sum of the Yes prices across a neg-risk event — the overround, 1.0
@@ -1422,7 +1490,10 @@ impl App {
 }
 
 /// Live top of book per token id: (best bid, best ask); `None` = empty side.
-pub type ListQuotes = HashMap<String, (Option<f64>, Option<f64>)>;
+pub type ListQuotes = HashMap<String, Quote>;
+
+/// (best bid, best ask) of one token; `None` = empty side.
+pub type Quote = (Option<f64>, Option<f64>);
 
 /// Most tokens the list price feed subscribes to. Polymarket documents no
 /// limit, but a 2,000-token subscription was closed by the server within
@@ -1431,6 +1502,20 @@ pub const LIST_FEED_MAX_ASSETS: usize = 200;
 
 /// Rows either side of the selected one that the list price feed covers.
 const LIST_FEED_WINDOW: usize = 50;
+
+/// How long a feed quote outranks a Gamma reload. A quote this young is
+/// taken to be at least as new as the reload's, which Gamma may serve from
+/// cache; an older one may belong to a token that has since left the
+/// subscription or to a feed that dropped, so the reload's value wins. One
+/// default auto-reload period (`refresh_interval_secs` × 2): a quote outlives
+/// the next reload, not the one after.
+pub const LIVE_QUOTE_KEEP: Duration = Duration::from_secs(60);
+
+/// Live prices re-sort the probability-sorted list at most this often.
+pub const LIST_RESORT_EVERY: Duration = Duration::from_secs(2);
+
+/// No live re-sort for this long after a key moved the selection.
+pub const LIST_NAV_QUIET: Duration = Duration::from_millis(1500);
 
 /// The price Polymarket displays for a quote: the midpoint, unless a side is
 /// empty or the spread is wider than 10¢ (then the last trade stands).
