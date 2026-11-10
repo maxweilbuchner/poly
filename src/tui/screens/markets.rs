@@ -687,7 +687,7 @@ fn member_label(m: &Market) -> &str {
 }
 
 /// Index of the outcome the row leads with: the highest-priced one.
-fn lead_index(m: &Market) -> Option<usize> {
+pub(crate) fn lead_index(m: &Market) -> Option<usize> {
     m.outcomes
         .iter()
         .enumerate()

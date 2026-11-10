@@ -122,6 +122,7 @@ pub(super) fn handle_markets_key(
             });
         }
         KeyCode::Char('A') => open_alerts(app),
+        KeyCode::Char('a') => app.open_list_alert_prompt(),
         KeyCode::Char('c') => {
             let cats = app.cached_categories.clone();
             if !cats.is_empty() {

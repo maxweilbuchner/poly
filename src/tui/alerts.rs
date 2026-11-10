@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::state::{live_price, App, ListQuotes};
-use crate::types::OrderBook;
+use super::state::{live_price, App, ListQuotes, ListRow, Screen, Tab};
+use crate::types::{Market, OrderBook};
 
 /// Accepted prompt input, shown as its hint and after a rejected entry.
 pub const ALERT_EXAMPLE: &str = ">0.65 · <0.40 · 0.65";
@@ -64,12 +64,16 @@ pub struct Alert {
     pub triggered_at: Option<i64>,
 }
 
-/// One-line prompt for a new alert on the detail screen's selected outcome.
+/// One-line prompt for a new alert, on the detail screen's selected outcome
+/// or a Markets row's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AlertPrompt {
     pub input: String,
     /// Why Enter was refused; cleared by the next keystroke.
     pub error: Option<String>,
+    /// Opened from the Markets list: (condition id, outcome index) of the
+    /// row. `None` = the detail screen's selected outcome.
+    pub target: Option<(String, usize)>,
 }
 
 /// Everything `App` holds about alerts.
@@ -219,27 +223,82 @@ impl App {
 
     /// Open the prompt for the detail screen's selected outcome.
     pub fn open_alert_prompt(&mut self) {
-        let has_token = self.selected_market.as_ref().is_some_and(|m| {
-            m.outcomes
-                .get(
-                    self.detail_outcome_index
-                        .min(m.outcomes.len().saturating_sub(1)),
-                )
-                .is_some_and(|o| !o.token_id.is_empty())
+        self.open_alert_prompt_on(None);
+    }
+
+    /// Open the prompt for the selected Markets row: the outcome the row
+    /// prices — a plain row's leading outcome, an event member's Yes. An
+    /// event row is several markets, so it only says to open the event.
+    pub fn open_list_alert_prompt(&mut self) {
+        let (i, idx) = match self.selected_row() {
+            Some(ListRow::Market(i)) => {
+                let lead = super::screens::markets::lead_index(&self.markets[*i]);
+                (*i, lead.unwrap_or(0))
+            }
+            Some(ListRow::Member(i)) => (*i, 0),
+            Some(ListRow::Event(_)) => {
+                self.set_flash("Open the event with Enter to set an alert on one of its markets");
+                return;
+            }
+            None => return,
+        };
+        let cid = self.markets[i].condition_id.clone();
+        self.open_alert_prompt_on(Some((cid, idx)));
+    }
+
+    fn open_alert_prompt_on(&mut self, target: Option<(String, usize)>) {
+        self.alerts.prompt = Some(AlertPrompt {
+            target,
+            ..Default::default()
         });
-        if has_token {
-            self.alerts.prompt = Some(AlertPrompt::default());
+        let has_token = self
+            .alert_prompt_target()
+            .and_then(|(m, idx)| m.outcomes.get(idx))
+            .is_some_and(|o| !o.token_id.is_empty());
+        if !has_token {
+            self.alerts.prompt = None;
         }
     }
 
-    /// The selected outcome's current price, as the prompt judges input by.
+    /// The market and outcome index the prompt is for: its list row's, or
+    /// (with no prompt open, too) the detail screen's selected outcome.
+    pub fn alert_prompt_target(&self) -> Option<(&Market, usize)> {
+        let (market, idx) = match self.alerts.prompt.as_ref().and_then(|p| p.target.as_ref()) {
+            Some((cid, idx)) => (self.markets.iter().find(|m| m.condition_id == *cid)?, *idx),
+            None => (self.selected_market.as_ref()?, self.detail_outcome_index),
+        };
+        Some((market, idx.min(market.outcomes.len().saturating_sub(1))))
+    }
+
+    /// The prompt's outcome's current price, as the prompt judges input by.
+    /// On detail the open book prices it; from the list, the row's price.
     pub fn alert_prompt_price(&self) -> Option<f64> {
-        let market = self.selected_market.as_ref()?;
-        let idx = self
-            .detail_outcome_index
-            .min(market.outcomes.len().saturating_sub(1));
+        let (market, idx) = self.alert_prompt_target()?;
         let token_id = &market.outcomes.get(idx)?.token_id;
-        self.alert_price(token_id, &book_quotes(&self.order_books))
+        let on_list = self
+            .alerts
+            .prompt
+            .as_ref()
+            .is_some_and(|p| p.target.is_some());
+        let books = if on_list {
+            ListQuotes::new()
+        } else {
+            book_quotes(&self.order_books)
+        };
+        self.alert_price(token_id, &books)
+    }
+
+    /// Whether the open prompt belongs to the screen showing: a list prompt
+    /// to the Markets list, a detail prompt to market detail.
+    pub fn alert_prompt_shown(&self) -> bool {
+        match self.alerts.prompt.as_ref().map(|p| p.target.is_some()) {
+            Some(true) => {
+                self.active_tab == Tab::Markets
+                    && matches!(self.current_screen(), Some(Screen::MarketList))
+            }
+            Some(false) => matches!(self.current_screen(), Some(Screen::MarketDetail)),
+            None => false,
+        }
     }
 
     /// Save the open prompt as an alert and close it. Input that is refused
@@ -248,13 +307,10 @@ impl App {
         let Some(input) = self.alerts.prompt.as_ref().map(|p| p.input.clone()) else {
             return false;
         };
-        let Some(market) = self.selected_market.as_ref() else {
+        let Some((market, idx)) = self.alert_prompt_target() else {
             self.alerts.prompt = None;
             return false;
         };
-        let idx = self
-            .detail_outcome_index
-            .min(market.outcomes.len().saturating_sub(1));
         let Some(outcome) = market.outcomes.get(idx) else {
             self.alerts.prompt = None;
             return false;
@@ -472,6 +528,7 @@ mod tests {
             app.alerts.prompt = Some(AlertPrompt {
                 input: text.into(),
                 error: None,
+                target: None,
             });
             app.submit_alert_prompt()
         };

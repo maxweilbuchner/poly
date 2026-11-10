@@ -82,6 +82,7 @@ impl Ctx {
             _ => {}
         }
         match app.active_tab {
+            Tab::Markets if app.alert_prompt_shown() => Ctx::AlertPrompt,
             Tab::Markets if app.filter_prompt.is_some() => Ctx::FilterPrompt,
             Tab::Markets if app.search_mode => Ctx::Search,
             Tab::Markets => Ctx::Markets,
@@ -922,7 +923,7 @@ pub static COMMANDS: &[Command] = &[
         "Set price alert",
         "a",
         ch('a'),
-        &[Detail],
+        &[Markets, Detail],
         Group::Alerts,
     ),
     cmd(

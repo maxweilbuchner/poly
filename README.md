@@ -86,6 +86,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `D` / `P` / `V` type a value instead of cycling the presets: ends within `36h` / `2d` / `1w`, probability range `20-60`, minimum volume `50k` / `2m` / `1500`; `Enter` on an empty prompt clears the filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
 - `g` group by event: markets of one event (a price ladder, a city's temperature buckets, the candidates for one nomination) share a row showing the market count, combined volume, soonest end and the leading market; `Enter` or `→` opens the event to its markets, `←` or `Enter` on the event row closes it. An opened neg-risk event also shows the sum of its Yes prices (`Σ 103%`). Under the volume sorts an event sits by its combined volume, and search matches event titles
+- `a` set a price alert on the selected row's leading outcome (a market under an opened event: its Yes outcome), same prompt as on market detail; on an event row, open the event first
 - `A` price alerts — active and triggered ones (`↑↓` select, `d` / `Delete` remove, `Enter` opens the market, `Esc` closes); rows with an alert waiting are marked `◆`
 - `r` refresh
 

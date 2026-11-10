@@ -8,7 +8,7 @@ use ratatui::{
 
 use super::util::{pad_left, pad_right, truncate};
 use crate::tui::alerts::{fmt_price, Alert, ALERT_EXAMPLE};
-use crate::tui::{theme, App, Screen};
+use crate::tui::{theme, App};
 
 // Column widths of the overlay's rows.
 const OUTCOME_W: usize = 8;
@@ -168,26 +168,21 @@ fn format_time(unix_secs: i64) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
-/// The alert prompt on market detail: the same bar as the Markets search and
-/// filter prompts, taken off the top of `area`. Returns what is left of it.
+/// The alert prompt on market detail or the Markets list: the same bar as the
+/// Markets search and filter prompts, taken off the top of `area`. Returns
+/// what is left of it.
 pub fn render_prompt(f: &mut Frame, area: Rect, app: &App) -> Rect {
     let Some(prompt) = &app.alerts.prompt else {
         return area;
     };
-    if !matches!(app.current_screen(), Some(Screen::MarketDetail)) {
+    if !app.alert_prompt_shown() {
         return area;
     }
     let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(area);
 
     let outcome = app
-        .selected_market
-        .as_ref()
-        .and_then(|m| {
-            m.outcomes.get(
-                app.detail_outcome_index
-                    .min(m.outcomes.len().saturating_sub(1)),
-            )
-        })
+        .alert_prompt_target()
+        .and_then(|(m, idx)| m.outcomes.get(idx))
         .map(|o| truncate(&o.name, 16))
         .unwrap_or_default();
     let now = app
@@ -405,6 +400,7 @@ mod tests {
             app.alerts.prompt = Some(AlertPrompt {
                 input: ">0.5".into(),
                 error: None,
+                target: None,
             });
             let text = screen_rows(&mut app, w, h).join("\n");
             assert!(

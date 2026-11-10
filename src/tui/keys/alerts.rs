@@ -1,11 +1,11 @@
 use super::*;
 
-// ── Alert prompt (market detail) ──────────────────────────────────────────────
+// ── Alert prompt (market detail and the Markets list) ─────────────────────────
 
 /// Keys of the alert prompt. Returns `false` when no prompt is open; one left
-/// behind by leaving the detail screen (a tab-bar click) is dropped.
+/// behind by leaving its screen (a tab-bar click) is dropped.
 pub(super) fn handle_alert_prompt_key(app: &mut App, key: KeyEvent) -> bool {
-    if !matches!(app.current_screen(), Some(Screen::MarketDetail)) {
+    if !app.alert_prompt_shown() {
         app.alerts.prompt = None;
     }
     let Some(prompt) = &mut app.alerts.prompt else {
@@ -196,6 +196,89 @@ mod tests {
         assert_eq!(app.alerts.items.len(), 1);
         assert_eq!(app.alerts.items[0].token_id, "0xabc-yes");
         assert_eq!(app.flash.as_ref().unwrap().0, "Alert set: Yes above 0.70");
+    }
+
+    fn screen_text(app: &mut App, w: u16, h: u16) -> String {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| crate::tui::ui::render(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_on_the_list_prompts_for_the_outcome_the_row_prices() {
+        let mut app = test_app();
+        let mut no_leads = test_market("0xabc", "Will it happen?", 1.0);
+        no_leads.outcomes[0].price = 0.35;
+        no_leads.outcomes[1].price = 0.65;
+        app.markets = vec![no_leads];
+        app.rebuild_filter();
+        app.market_list_state.select(Some(0));
+
+        press(&mut app, KeyCode::Char('a'));
+        // The bar names the row's leading outcome and its price, over the list.
+        for (w, h) in [(80, 24), (140, 42)] {
+            let text = screen_text(&mut app, w, h);
+            assert!(
+                text.contains(" Alert on No now 0.65 · e.g. >0.65 · <0.40 · 0.65 "),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(text.contains("Will it happen?"), "{w}x{h}:\n{text}");
+            assert!(
+                text.contains("Esc cancel") && text.contains("Enter save"),
+                "{w}x{h}:\n{text}"
+            );
+        }
+        // List keys are typed, not acted on.
+        type_text(&mut app, "q1");
+        assert_eq!(app.screen_stack, [Screen::MarketList]);
+        assert_eq!(app.alerts.prompt.as_ref().unwrap().input, "q1");
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+
+        type_text(&mut app, ">0.7");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.alerts.prompt.is_none());
+        assert_eq!(app.alerts.items[0].token_id, "0xabc-no");
+        assert_eq!(app.flash.as_ref().unwrap().0, "Alert set: No above 0.70");
+        // The row is marked at once.
+        let text = screen_text(&mut app, 80, 24);
+        assert!(text.contains("◆Will it happen?"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_on_an_event_alerts_a_member_on_yes_and_not_the_event_row() {
+        let mut app = test_app();
+        app.markets = ["e1", "e2"]
+            .into_iter()
+            .map(|id| {
+                let mut m = test_market(id, id, 1.0);
+                m.event_id = "E".into();
+                m.event_title = "Event".into();
+                m.outcomes[0].price = 0.20; // No leads, but members price Yes
+                m.outcomes[1].price = 0.80;
+                m
+            })
+            .collect();
+        app.group_events = true;
+        app.rebuild_filter();
+        app.market_list_state.select(Some(0));
+
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.alerts.prompt.is_none());
+        assert!(app.flash.as_ref().unwrap().0.starts_with("Open the event"));
+
+        app.set_event_expanded("E", true);
+        app.market_list_state.select(Some(2));
+        press(&mut app, KeyCode::Char('a'));
+        let text = screen_text(&mut app, 80, 24);
+        assert!(text.contains(" Alert on Yes now 0.20 "), "{text}");
+        type_text(&mut app, "0.5");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.alerts.items[0].token_id, "e2-yes");
     }
 
     #[tokio::test]
