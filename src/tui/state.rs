@@ -44,6 +44,7 @@ pub enum Screen {
     OrderEntry,
     OrderConfirm, // confirm an order that executes at once (market, or a limit that crosses)
     CloseConfirm, // fast-path: confirm closing a full position without the order form
+    CancelOrderConfirm, // confirm cancelling the highlighted open order
     CancelAllConfirm, // confirm cancelling all open orders
     RedeemConfirm, // confirm on-chain redemption of a single resolved position
     RedeemAllConfirm, // confirm on-chain redemption of all redeemable positions
@@ -605,6 +606,8 @@ pub struct App {
     pub close_confirm_pos_idx: Option<usize>,
     // Which position is being redeemed (set when RedeemConfirm is pushed)
     pub redeem_confirm_pos_idx: Option<usize>,
+    // Which open order is being cancelled (set when CancelOrderConfirm is pushed)
+    pub cancel_confirm_order_id: Option<String>,
 
     // Selected outcome index in the detail screen
     pub detail_outcome_index: usize,
@@ -806,6 +809,7 @@ impl App {
             menu_index: 0,
             close_confirm_pos_idx: None,
             redeem_confirm_pos_idx: None,
+            cancel_confirm_order_id: None,
             detail_outcome_index: 0,
             rules_scroll: 0,
             help_scroll: 0,

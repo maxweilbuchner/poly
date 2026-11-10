@@ -37,8 +37,8 @@ use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
 use order::{handle_order_confirm_key, handle_order_key, open_order_form};
 use palette::handle_palette_key;
 use positions::{
-    handle_cancel_all_confirm_key, handle_close_confirm_key, handle_positions_key,
-    handle_redeem_all_confirm_key, handle_redeem_confirm_key,
+    handle_cancel_all_confirm_key, handle_cancel_order_confirm_key, handle_close_confirm_key,
+    handle_positions_key, handle_redeem_all_confirm_key, handle_redeem_confirm_key,
 };
 use viewer::handle_viewer_key;
 
@@ -63,8 +63,9 @@ pub(super) fn handle_key(
         return false;
     }
 
-    // c copies the visible error message to clipboard (no modifiers, error flash showing).
-    if key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
+    // c copies the visible error message to clipboard (no modifiers, error
+    // flash showing) — unless keys are being typed, where it is the letter.
+    if key.code == KeyCode::Char('c') && key.modifiers.is_empty() && !commands::keys_are_text(app) {
         if let Some((msg, _, true)) = &app.flash {
             let text = msg.strip_prefix("Error: ").unwrap_or(msg).to_string();
             tasks::copy_to_clipboard(&text);
@@ -99,6 +100,10 @@ pub(super) fn handle_key(
     if let Some(Screen::CloseConfirm) = app.current_screen() {
         return handle_close_confirm_key(app, key, client, tx);
     }
+    if let Some(Screen::CancelOrderConfirm) = app.current_screen() {
+        handle_cancel_order_confirm_key(app, key, client, tx);
+        return false;
+    }
     if let Some(Screen::CancelAllConfirm) = app.current_screen() {
         handle_cancel_all_confirm_key(app, key, client, tx);
         return false;
@@ -119,11 +124,11 @@ pub(super) fn handle_key(
         return false;
     }
 
-    // Global `/` — jump to Markets tab and activate search from any screen.
-    // (Viewer tab handles `/` locally for address input.)
+    // Global `/` — jump to Markets search from market detail and from every
+    // tab but Markets (searches itself) and Viewer (`/` enters an address).
     if key.code == KeyCode::Char('/')
-        && app.active_tab != Tab::Markets
-        && app.active_tab != Tab::Viewer
+        && (matches!(app.current_screen(), Some(Screen::MarketDetail))
+            || (app.active_tab != Tab::Markets && app.active_tab != Tab::Viewer))
     {
         switch_tab(app, Tab::Markets, Arc::clone(&client), tx);
         app.begin_search();
@@ -170,6 +175,11 @@ pub fn is_auth_error(err: &crate::error::AppError) -> bool {
 
 fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSender<AppEvent>) {
     if app.active_tab == tab {
+        // Already on it: from a screen pushed over the tab, back to its root.
+        if app.screen_stack.len() > 1 {
+            stop_ws(app);
+            app.screen_stack.truncate(1);
+        }
         return;
     }
     stop_ws(app); // disconnect WS when leaving detail screen via tab switch
@@ -709,6 +719,162 @@ mod tests {
         let quit = handle_key(&mut app, key(KeyCode::Esc), test_client(), &tx);
         assert!(!quit);
         assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+    }
+
+    #[tokio::test]
+    async fn quit_menu_y_quits_as_the_status_bar_says() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for c in ['y', 'Y'] {
+            let mut app = test_app();
+            app.screen_stack.push(Screen::QuitConfirm);
+            assert!(handle_key(
+                &mut app,
+                key(KeyCode::Char(c)),
+                test_client(),
+                &tx
+            ));
+        }
+    }
+
+    fn app_with_open_order() -> App {
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.positions_focus_orders = true;
+        app.orders = vec![crate::types::Order {
+            id: "order-1".into(),
+            asset_id: "tok".into(),
+            side: Side::Buy,
+            price: 0.5,
+            original_size: 10.0,
+            size_matched: 0.0,
+            status: crate::types::OrderStatus::Live,
+            outcome: "Yes".into(),
+            market: "m".into(),
+            created_at: String::new(),
+        }];
+        app.orders_list_state.select(Some(0));
+        app
+    }
+
+    #[tokio::test]
+    async fn c_on_orders_asks_before_cancelling() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = app_with_open_order();
+        handle_key(&mut app, key(KeyCode::Char('c')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::CancelOrderConfirm));
+        assert_eq!(app.cancel_confirm_order_id.as_deref(), Some("order-1"));
+        assert!(!app.loading, "nothing sent before confirming");
+
+        // Esc keeps the order.
+        handle_key(&mut app, key(KeyCode::Esc), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        assert!(!app.loading);
+        assert_eq!(app.cancel_confirm_order_id, None);
+
+        // The order went away under the dialog: y says so and sends nothing.
+        handle_key(&mut app, key(KeyCode::Char('c')), test_client(), &tx);
+        app.orders.clear();
+        handle_key(&mut app, key(KeyCode::Char('y')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        assert!(!app.loading);
+        assert!(matches!(&app.flash, Some((m, _, true)) if m.contains("no longer open")));
+
+        // Enter confirms (the test client has no credentials and no server).
+        let mut app = app_with_open_order();
+        handle_key(&mut app, key(KeyCode::Char('c')), test_client(), &tx);
+        handle_key(&mut app, key(KeyCode::Enter), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        assert!(app.loading);
+    }
+
+    #[tokio::test]
+    async fn c_is_typed_not_an_error_copy_in_text_prompts() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let typed = |setup: fn(&mut App), read: fn(&App) -> String| {
+            let mut app = test_app();
+            setup(&mut app);
+            app.set_error_flash("boom");
+            handle_key(&mut app, key(KeyCode::Char('c')), test_client(), &tx);
+            assert!(
+                matches!(&app.flash, Some((m, _, true)) if m.contains("boom")),
+                "copied: {:?}",
+                app.flash
+            );
+            read(&app)
+        };
+        let search = typed(|a| a.search_mode = true, |a| a.search_query.clone());
+        assert_eq!(search, "c");
+        let filter = typed(
+            |a| {
+                a.filter_prompt = Some(FilterPrompt {
+                    kind: FilterKind::Date,
+                    input: String::new(),
+                    invalid: false,
+                })
+            },
+            |a| a.filter_prompt.as_ref().unwrap().input.clone(),
+        );
+        assert_eq!(filter, "c");
+        let alert = typed(
+            |a| {
+                a.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
+                a.screen_stack.push(Screen::MarketDetail);
+                a.open_alert_prompt();
+            },
+            |a| a.alerts.prompt.as_ref().unwrap().input.clone(),
+        );
+        assert_eq!(alert, "c");
+        let address = typed(
+            |a| {
+                a.active_tab = Tab::Viewer;
+                a.viewer_address_editing = true;
+            },
+            |a| a.viewer_address_input.clone(),
+        );
+        assert_eq!(address, "c");
+        // The order form's size field: the key is the form's, not a copy.
+        typed(
+            |a| {
+                a.order_form = OrderForm {
+                    side: Some(Side::Buy),
+                    ..Default::default()
+                };
+                a.screen_stack.push(Screen::OrderEntry);
+            },
+            |a| a.order_form.size_input.clone(),
+        );
+    }
+
+    #[tokio::test]
+    async fn tab_digits_and_slash_leave_detail_the_same_way_from_every_tab() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let on_detail = |tab: Tab| {
+            let mut app = test_app();
+            app.active_tab = tab;
+            app.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
+            app.screen_stack.push(Screen::MarketDetail);
+            app
+        };
+        for (tab, digit) in [
+            (Tab::Markets, '1'),
+            (Tab::Positions, '2'),
+            (Tab::Balance, '3'),
+            (Tab::Analytics, '4'),
+            (Tab::Viewer, '5'),
+        ] {
+            // The digit of the tab detail was opened from goes back to it.
+            let mut app = on_detail(tab.clone());
+            handle_key(&mut app, key(KeyCode::Char(digit)), test_client(), &tx);
+            assert_eq!(app.active_tab, tab);
+            assert_eq!(app.screen_stack, vec![Screen::MarketList], "{tab:?}");
+
+            // `/` jumps to Markets search, whichever tab is underneath.
+            let mut app = on_detail(tab.clone());
+            handle_key(&mut app, key(KeyCode::Char('/')), test_client(), &tx);
+            assert_eq!(app.active_tab, Tab::Markets, "{tab:?}");
+            assert_eq!(app.screen_stack, vec![Screen::MarketList], "{tab:?}");
+            assert!(app.search_mode, "{tab:?}");
+        }
     }
 
     #[tokio::test]

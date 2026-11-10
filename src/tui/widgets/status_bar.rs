@@ -219,6 +219,11 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "Esc", "cancel");
             return s;
         }
+        Some(Screen::CancelOrderConfirm) => {
+            push_hint(&mut s, "y", "cancel order");
+            push_hint(&mut s, "Esc", "abort");
+            return s;
+        }
         Some(Screen::CancelAllConfirm) => {
             push_hint(&mut s, "y", "cancel all");
             push_hint(&mut s, "Esc", "abort");
@@ -265,51 +270,51 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, ":", "commands");
             return s;
         }
+        // Detail can be pushed from any tab; its hints don't depend on which.
+        Some(Screen::MarketDetail) => {
+            // Kept to what fits at 80 columns; copy, refresh, select
+            // mode and Esc are on the help screen.
+            push_hint(&mut s, "←→", "outcome");
+            push_hint(&mut s, "t", "range");
+            push_hint(&mut s, "b", "buy");
+            push_hint(&mut s, "s", "sell");
+            push_hint(&mut s, "e", "rules");
+            push_hint(&mut s, "o", "open");
+            push_hint(&mut s, "?", "help");
+            return s;
+        }
         _ => {}
     }
 
     match app.active_tab {
-        Tab::Markets => match app.current_screen() {
-            Some(Screen::MarketDetail) => {
-                // Kept to what fits at 80 columns; copy, refresh, select
-                // mode and Esc are on the help screen.
-                push_hint(&mut s, "←→", "outcome");
-                push_hint(&mut s, "t", "range");
-                push_hint(&mut s, "b", "buy");
-                push_hint(&mut s, "s", "sell");
-                push_hint(&mut s, "e", "rules");
-                push_hint(&mut s, "o", "open");
+        Tab::Markets => {
+            if app.filter_prompt.is_some() {
+                push_hint(&mut s, "Esc", "cancel");
+                push_hint(&mut s, "Enter", "apply");
+            } else if app.search_mode {
+                push_hint(&mut s, "Esc", "cancel");
+                push_hint(&mut s, "Enter", "search Polymarket");
+            } else {
+                push_hint(&mut s, "/", "search");
+                push_hint(&mut s, "↑↓", "navigate");
+                push_hint(&mut s, "Enter", "open");
+                push_hint(&mut s, "s", "sort");
+                push_hint(&mut s, "d", "date");
+                push_hint(&mut s, "p", "prob");
+                push_hint(&mut s, "v", "vol");
+                let cat_label = match app.category_filter.as_deref() {
+                    Some(cat) => format!("cat:{}", cat),
+                    None => "cat".to_string(),
+                };
+                push_hint_dyn(&mut s, "c", cat_label);
+                push_hint(&mut s, "e", "export ★");
+                push_hint(&mut s, "r", "refresh");
                 push_hint(&mut s, "?", "help");
+                push_hint(&mut s, "q", "menu");
+                // Past the edge at 80 columns, where the row is full.
+                push_hint(&mut s, ":", "commands");
             }
-            _ => {
-                if app.filter_prompt.is_some() {
-                    push_hint(&mut s, "Esc", "cancel");
-                    push_hint(&mut s, "Enter", "apply");
-                } else if app.search_mode {
-                    push_hint(&mut s, "Esc", "cancel");
-                    push_hint(&mut s, "Enter", "search Polymarket");
-                } else {
-                    push_hint(&mut s, "/", "search");
-                    push_hint(&mut s, "↑↓", "navigate");
-                    push_hint(&mut s, "Enter", "open");
-                    push_hint(&mut s, "s", "sort");
-                    push_hint(&mut s, "d", "date");
-                    push_hint(&mut s, "p", "prob");
-                    push_hint(&mut s, "v", "vol");
-                    let cat_label = match app.category_filter.as_deref() {
-                        Some(cat) => format!("cat:{}", cat),
-                        None => "cat".to_string(),
-                    };
-                    push_hint_dyn(&mut s, "c", cat_label);
-                    push_hint(&mut s, "e", "export ★");
-                    push_hint(&mut s, "r", "refresh");
-                    push_hint(&mut s, "?", "help");
-                    push_hint(&mut s, "q", "menu");
-                    // Past the edge at 80 columns, where the row is full.
-                    push_hint(&mut s, ":", "commands");
-                }
-            }
-        },
+        }
         Tab::Positions => {
             // Kept to what fits beside the version at 80 columns; the rest
             // (↑↓, A, Tab, r, q) is on the help screen.

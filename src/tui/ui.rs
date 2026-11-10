@@ -41,11 +41,16 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // Render content based on active tab.
     // MarketDetail can be pushed from any tab, so check the screen stack first.
     let content = alerts::render_prompt(f, chunks[1], app);
+    let under = app.screen_stack.iter().rev().nth(1).cloned();
     match app.current_screen().cloned() {
         Some(Screen::MarketDetail)
         | Some(Screen::MarketRules)
         | Some(Screen::OrderEntry)
         | Some(Screen::OrderConfirm) => {
+            detail::render(f, content, app);
+        }
+        // The alerts overlay draws over the detail it was opened from.
+        Some(Screen::Alerts) if under == Some(Screen::MarketDetail) => {
             detail::render(f, content, app);
         }
         _ => match &app.active_tab {
@@ -79,6 +84,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             order::render_confirm(f, full, app);
         }
         Some(Screen::CloseConfirm) => render_close_confirm(f, full, app),
+        Some(Screen::CancelOrderConfirm) => render_cancel_order_confirm(f, full, app),
         Some(Screen::CancelAllConfirm) => render_cancel_all_confirm(f, full, app),
         Some(Screen::RedeemConfirm) => render_redeem_confirm(f, full, app),
         Some(Screen::RedeemAllConfirm) => render_redeem_all_confirm(f, full, app),
@@ -571,6 +577,94 @@ fn render_palette(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(footer, sections[3]);
 }
 
+fn render_cancel_order_confirm(f: &mut Frame, area: Rect, app: &App) {
+    let modal = centered_rect(50, 40, area);
+    f.render_widget(Clear, modal);
+
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Cancel Order ",
+            Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Rgb(140, 60, 60)))
+        .style(Style::default().bg(theme::PANEL_BG));
+
+    let inner = block.inner(modal);
+    f.render_widget(block, modal);
+
+    let sections = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    let order = app
+        .cancel_confirm_order_id
+        .as_ref()
+        .and_then(|id| app.orders.iter().find(|o| &o.id == id));
+    let mut lines = Vec::new();
+    if let Some(o) = order {
+        let label = if o.market.is_empty() {
+            &o.id
+        } else {
+            &o.market
+        };
+        let width = (inner.width as usize).saturating_sub(4);
+        let label: String = if label.chars().count() > width {
+            label
+                .chars()
+                .take(width.saturating_sub(1))
+                .collect::<String>()
+                + "…"
+        } else {
+            label.clone()
+        };
+        let side_color = match o.side {
+            crate::types::Side::Buy => theme::GREEN,
+            crate::types::Side::Sell => theme::RED,
+        };
+        let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(label, bold(theme::TEXT)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{}", o.side), bold(side_color)),
+            Span::raw(" "),
+            Span::styled(o.outcome.clone(), Style::default().fg(theme::TEXT)),
+            Span::styled(" @ ", Style::default().fg(theme::VERY_DIM)),
+            Span::styled(format!("{:.4}", o.price), bold(theme::TEXT)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled("  Remaining  ", Style::default().fg(theme::VERY_DIM)),
+            Span::styled(
+                format!("{:.2} shares", o.original_size - o.size_matched),
+                bold(theme::TEXT),
+            ),
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "  Order is no longer open.",
+            Style::default().fg(theme::DIM),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), sections[1]);
+
+    let footer = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "y/Enter",
+            Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" confirm   ", Style::default().fg(theme::HINT)),
+        Span::styled("Esc/n", Style::default().fg(theme::DIM)),
+        Span::styled(" cancel", Style::default().fg(theme::HINT)),
+    ]))
+    .alignment(Alignment::Center);
+    f.render_widget(footer, sections[2]);
+}
+
 fn render_cancel_all_confirm(f: &mut Frame, area: Rect, app: &App) {
     let modal = centered_rect(44, 30, area);
     f.render_widget(Clear, modal);
@@ -942,6 +1036,80 @@ mod tests {
                 text.contains("Esc cancel"),
                 "hints clipped at {w}x{h}:\n{text}"
             );
+        }
+    }
+
+    /// Market detail on top: its hints, whichever tab it was opened from.
+    #[test]
+    fn detail_shows_its_own_hints_over_every_tab() {
+        for tab in [Tab::Markets, Tab::Positions, Tab::Viewer] {
+            let mut app = test_app();
+            app.active_tab = tab.clone();
+            app.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
+            app.screen_stack.push(Screen::MarketDetail);
+            for (w, h) in [(80u16, 24u16), (140, 42)] {
+                let rows = screen_rows(&mut app, w, h);
+                let status = &rows[h as usize - 2];
+                assert!(
+                    status.contains("←→ outcome") && status.contains("b buy"),
+                    "{tab:?} {w}x{h}: {status}"
+                );
+                assert!(
+                    !status.contains("history") && !status.contains("address"),
+                    "{tab:?} {w}x{h}: {status}"
+                );
+            }
+        }
+    }
+
+    /// The alerts overlay opened on detail keeps detail behind it.
+    #[test]
+    fn alerts_overlay_draws_over_the_screen_it_was_opened_from() {
+        let mut app = test_app();
+        let list_marker = "No markets found";
+        let mut market = crate::tui::test_market("0xabc", "Will the detail stay?", 1.0);
+        market.slug = "detail".into();
+        for (w, h) in [(80u16, 24u16), (140, 42)] {
+            app.screen_stack = vec![Screen::MarketList, Screen::Alerts];
+            let text = screen_text(&mut app, w, h);
+            assert!(text.contains(list_marker), "{w}x{h}:\n{text}");
+
+            app.selected_market = Some(market.clone());
+            app.screen_stack = vec![Screen::MarketList, Screen::MarketDetail, Screen::Alerts];
+            let text = screen_text(&mut app, w, h);
+            assert!(text.contains("Will the detail stay?"), "{w}x{h}:\n{text}");
+            assert!(!text.contains(list_marker), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn cancel_order_confirm_names_the_order() {
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.positions_focus_orders = true;
+        app.orders = vec![crate::types::Order {
+            id: "order-1".into(),
+            asset_id: "tok".into(),
+            side: crate::types::Side::Sell,
+            price: 0.62,
+            original_size: 10.0,
+            size_matched: 2.5,
+            status: crate::types::OrderStatus::Live,
+            outcome: "Yes".into(),
+            market: "Will it happen?".into(),
+            created_at: String::new(),
+        }];
+        app.cancel_confirm_order_id = Some("order-1".into());
+        app.screen_stack.push(Screen::CancelOrderConfirm);
+        for (w, h) in [(80u16, 24u16), (140, 42)] {
+            let text = screen_text(&mut app, w, h);
+            for want in [
+                "Cancel Order",
+                "SELL Yes @ 0.6200",
+                "Remaining  7.50 shares",
+            ] {
+                assert!(text.contains(want), "{w}x{h} missing {want:?}:\n{text}");
+            }
         }
     }
 

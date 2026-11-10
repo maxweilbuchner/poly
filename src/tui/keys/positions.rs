@@ -80,9 +80,9 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('c') if app.positions_focus_orders => {
             if let Some(idx) = app.orders_list_state.selected() {
                 if let Some(order) = app.orders.get(idx) {
-                    let order_id = order.id.clone();
-                    app.loading = true;
-                    tasks::spawn_cancel_order(client, tx.clone(), order_id);
+                    // By id: the list may refresh under the dialog.
+                    app.cancel_confirm_order_id = Some(order.id.clone());
+                    app.screen_stack.push(Screen::CancelOrderConfirm);
                 }
             }
         }
@@ -337,6 +337,33 @@ fn open_order_from_position(
 }
 
 // ── Viewer key handler ───────────────────────────────────────────────────────
+
+pub(super) fn handle_cancel_order_confirm_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+) {
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+            app.screen_stack.pop();
+            let id = app.cancel_confirm_order_id.take();
+            // Filled or cancelled elsewhere while the dialog was open.
+            match id.filter(|id| app.orders.iter().any(|o| &o.id == id)) {
+                Some(order_id) => {
+                    app.loading = true;
+                    tasks::spawn_cancel_order(client, tx.clone(), order_id);
+                }
+                None => app.set_error_flash("Order is no longer open"),
+            }
+        }
+        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+            app.screen_stack.pop();
+            app.cancel_confirm_order_id = None;
+        }
+        _ => {}
+    }
+}
 
 pub(super) fn handle_cancel_all_confirm_key(
     app: &mut App,

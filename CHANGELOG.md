@@ -52,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **Cancelling one open order asks first.** `c` on the Orders panel (or "Cancel highlighted order" in the command palette) shows the order's side, outcome, price and remaining size; `y`/`Enter` cancels it, `Esc` keeps it.
+- **`y` in the quit menu quits**, as the status bar says; `Esc` still closes the menu.
+- **Market detail shows its own key hints** when opened from the Positions or Viewer tab, where the status bar showed that tab's keys.
+- **Typing `c` in a prompt types the letter while an error is shown**, in search, filters, alerts, the wallet address and the order form's size and price, instead of copying the error.
+- **Tab keys and `/` work the same on market detail from every tab.** The digit of the tab detail was opened from goes back to that tab's list, and `/` always jumps to Markets search.
+- **The price-alerts list opened from market detail draws over the detail screen** instead of the Markets list.
+- **The README describes market detail's `c` correctly:** it copies the market link, not the condition ID.
 - **The Markets list and the hourly snapshots reach past 2,000 markets again.** Polymarket stopped serving its market list beyond the first 2,000 rows the old way, so the list ended near 2,100 markets and every snapshot since mid-June 2026 recorded only those. The list now loads up to `max_markets` (2,500 unless set, at most 5,000): the 100 busiest markets appear at once and the rest follow within about five seconds. If a later page fails, the markets already loaded stay and the error is shown.
 - **A snapshot now records every open market that traded in the last 24 hours** (about 15,000, in under a minute), busiest first. A snapshot that fails part-way still writes nothing.
 - **New resolutions are collected beyond the latest 100.** Each snapshot read only the first page of recently resolved markets; it now reads on until it reaches ones it already has, up to 10,000.

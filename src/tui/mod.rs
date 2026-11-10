@@ -398,6 +398,7 @@ pub fn test_app() -> App {
         menu_index: 0,
         close_confirm_pos_idx: None,
         redeem_confirm_pos_idx: None,
+        cancel_confirm_order_id: None,
         detail_outcome_index: 0,
         rules_scroll: 0,
         help_scroll: 0,

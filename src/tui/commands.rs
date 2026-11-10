@@ -27,7 +27,7 @@ pub enum Ctx {
     Order,
     /// The order form with a limit price focused.
     OrderPrice,
-    /// Order, cancel-all and redeem confirmations.
+    /// Order, cancel-order, cancel-all and redeem confirmations.
     Confirm,
     CloseConfirm,
     /// Positions tab, positions panel focused.
@@ -66,6 +66,7 @@ impl Ctx {
             Some(Screen::CloseConfirm) => return Ctx::CloseConfirm,
             Some(
                 Screen::OrderConfirm
+                | Screen::CancelOrderConfirm
                 | Screen::CancelAllConfirm
                 | Screen::RedeemConfirm
                 | Screen::RedeemAllConfirm,
@@ -316,7 +317,9 @@ pub static COMMANDS: &[Command] = &[
         "Search markets",
         "/",
         ch('/'),
-        &[Markets, Positions, Orders, History, Balance, Analytics],
+        &[
+            Markets, Detail, Positions, Orders, History, Balance, Analytics,
+        ],
         Group::Navigation,
     ),
     cmd(
@@ -1021,7 +1024,14 @@ pub static COMMANDS: &[Command] = &[
         Group::Menu,
     ),
     cmd("menu.help", "Help", "?", ch('?'), &[QuitMenu], Group::Menu),
-    cmd("menu.quit", "Quit", "q", ch('q'), &[QuitMenu], Group::Menu),
+    cmd(
+        "menu.quit",
+        "Quit",
+        "q / y",
+        ch('q'),
+        &[QuitMenu],
+        Group::Menu,
+    ),
     // ── Setup ─────────────────────────────────────────────────────────────
     cmd(
         "setup.next",
@@ -1063,12 +1073,15 @@ impl Command {
         if !self.ctx.contains(&Ctx::of(app)) {
             return false;
         }
-        // While an error is shown `c` copies it, whatever the screen.
+        // While an error is shown `c` copies it, whatever the screen, unless
+        // keys are being typed.
         if self.key == ch('c') && self.mods.is_empty() {
             let error_shown = matches!(app.flash, Some((_, _, true)));
-            return (self.id == COPY_ERROR_ID) == error_shown;
+            return (self.id == COPY_ERROR_ID) == (error_shown && !keys_are_text(app));
         }
-        // The digit of the tab already open does nothing.
+        // The digit of the tab already open does nothing on the tab itself;
+        // from a screen pushed over it, it goes back to the tab.
+        let on_tab_root = app.screen_stack.len() == 1;
         let own_digit = match app.active_tab {
             Tab::Markets => '1',
             Tab::Positions => '2',
@@ -1076,7 +1089,7 @@ impl Command {
             Tab::Analytics => '4',
             Tab::Viewer => '5',
         };
-        !(self.group == Group::Navigation && self.key == ch(own_digit))
+        !(on_tab_root && self.group == Group::Navigation && self.key == ch(own_digit))
     }
 }
 
@@ -1096,17 +1109,21 @@ pub fn is_open_key(key: &KeyEvent) -> bool {
     (key.code == ch(':') && !ctrl) || (key.code == ch('k') && ctrl)
 }
 
+/// Whether keys are typed into a prompt or form field rather than commands.
+pub fn keys_are_text(app: &App) -> bool {
+    match Ctx::of(app) {
+        Search | FilterPrompt | AlertPrompt | OrderPrice | ViewerAddress | Setup => true,
+        // Size and price are typed; the order-type field is not.
+        Order => app.order_form.focused_field != 2,
+        Markets | Detail | Rules | Alerts | Confirm | CloseConfirm | Positions | Orders
+        | History | Balance | Analytics | Viewer | QuitMenu | Help => false,
+    }
+}
+
 /// The palette opens wherever keys are commands: not while they are typed
 /// into a prompt or form field, and not over a confirmation or the menu.
 pub fn can_open(app: &App) -> bool {
-    match Ctx::of(app) {
-        Markets | Detail | Rules | Alerts | Positions | Orders | History | Balance | Analytics
-        | Viewer | Help => true,
-        // Size and price are typed; the order-type field is not.
-        Order => app.order_form.focused_field == 2,
-        Search | FilterPrompt | AlertPrompt | OrderPrice | Confirm | CloseConfirm
-        | ViewerAddress | QuitMenu | Setup => false,
-    }
+    !keys_are_text(app) && !matches!(Ctx::of(app), Confirm | CloseConfirm | QuitMenu)
 }
 
 impl Palette {
@@ -1505,10 +1522,6 @@ mod tests {
         hint.split('/').map(String::from).collect()
     }
 
-    /// Advertised in the status bar but bound to nothing — reported, and left
-    /// for a separate fix. Remove the entry when the hint is corrected.
-    const DEAD_HINTS: &[(Ctx, &str)] = &[(QuitMenu, "y")];
-
     #[test]
     fn every_key_the_status_bar_advertises_is_in_the_table() {
         for &ctx in CONTEXTS {
@@ -1528,9 +1541,6 @@ mod tests {
                 .filter(|s| s.style.fg == Some(theme::CYAN))
                 .flat_map(|s| hint_keys(&s.content));
             for key in advertised {
-                if DEAD_HINTS.contains(&(ctx, key.as_str())) {
-                    continue;
-                }
                 assert!(
                     known.contains(&key.as_str()),
                     "{ctx:?}: status bar advertises {key:?}, which no command of that context has"
@@ -1546,7 +1556,6 @@ mod tests {
         (COPY_ERROR_ID, "writes the system clipboard"),
         ("detail.open", "opens the browser"),
         ("analytics.open", "opens the file manager"),
-        ("orders.cancel", "starts a cancel request"),
         ("confirm.yes", "starts the confirmed request"),
     ];
 
@@ -1755,6 +1764,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         for (ctx, typed, confirm) in [
+            (Orders, "cancel highlighted", Screen::CancelOrderConfirm),
             (Orders, "cancel all", Screen::CancelAllConfirm),
             (Positions, "close position", Screen::CloseConfirm),
             (Positions, "redeem won", Screen::RedeemConfirm),

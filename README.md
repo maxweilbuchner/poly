@@ -75,9 +75,11 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `?` shows every key of every screen, from the same list; it scrolls with `↑↓` / `PgUp`/`PgDn`
 
 **Navigation**
-- `1`–`5` switch tabs, `Tab` cycles tabs/panels
+- `1`–`5` switch tabs (from market detail, the open tab's digit goes back to its list), `Tab` cycles tabs/panels
+- `/` jumps to Markets search from every tab but Viewer, where it enters an address, and from market detail
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
-- `q` opens the menu, `?` opens help, `Esc` goes back, `Ctrl+C` force quits
+- `q` opens the menu (`q` or `y` again quits, `Esc` cancels), `?` opens help, `Esc` goes back, `Ctrl+C` force quits
+- While an error shows in the status bar, `c` copies it — except while you are typing, where `c` is the letter
 
 **Markets**
 - `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter (5–95% / 80–98% / 2–20%, on the Yes price), `v` volume filter, `c` category filter
@@ -89,7 +91,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 
 **Market Detail**
 - `←→` / `Tab` cycle outcomes, `t` chart range (1h/6h/1d/1w/1m/all)
-- `b` buy, `s` sell, `c` copy condition ID, `o` open the market on polymarket.com
+- `b` buy, `s` sell, `c` copy the market link, `o` open the market on polymarket.com
 - `a` set a price alert on the selected outcome: `>0.65`, `<0.40`, or a bare `0.65` (above or below, whichever side of the current price it is on). It fires once, when the price reaches the level — status-bar message plus terminal bell — and is then kept as triggered; a level the price is already past is refused. Alerts survive restarts and their markets stay priced live while off screen. `A` lists them
 - `e` rules — the full description in a scrollable overlay (`↑↓` / `jk`, `PgUp`/`PgDn`, `Esc` closes)
 - `v` select mode — releases the mouse to the terminal so text can be selected and copied natively. The screen stops updating while it is on so a selection isn't wiped by live prices, and scrolling doesn't change the outcome; press `v` again or navigate away to restore
@@ -105,7 +107,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 
 **Positions**
 - `b`/`s` buy more / sell, `x` close at market
-- `c` cancel order, `C` cancel all orders
+- `c` cancel the highlighted order, `C` cancel all orders — both ask for confirmation
 - `R` redeem resolved position, `A` redeem all redeemable
 - `h` switch the bottom panel between open orders and trade history (latest 200 fills)
 - `l` show or hide settled losses (resolved against you, nothing to redeem); hidden by default, the panel title counts them, and the choice is remembered

@@ -59,7 +59,9 @@ pub(super) fn handle_quit_confirm_key(app: &mut App, key: KeyEvent) -> bool {
         }
         KeyCode::Enter => return execute_menu_item(app, app.menu_index),
         // Direct shortcuts
-        KeyCode::Char('q') | KeyCode::Char('Q') => return true,
+        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Char('y') | KeyCode::Char('Y') => {
+            return true
+        }
         KeyCode::Char('?') => {
             app.screen_stack.pop();
             app.screen_stack.push(Screen::Help);
