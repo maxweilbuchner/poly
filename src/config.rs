@@ -27,6 +27,11 @@ use std::path::PathBuf;
 
 /// `$XDG_DATA_HOME/poly`, falling back to `~/.local/share/poly`.
 pub fn data_dir() -> PathBuf {
+    // Unit tests press keys that save state (`*`, `g`): keep those writes
+    // away from the real data folder.
+    if cfg!(test) {
+        return std::env::temp_dir().join("poly-unit-tests");
+    }
     let base = std::env::var("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {

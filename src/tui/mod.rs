@@ -185,6 +185,7 @@ async fn run_app(
     app.volume_custom = ui_state.volume_custom;
     app.category_filter = ui_state.category_filter;
     app.show_settled_losses = ui_state.show_settled_losses;
+    app.group_events = ui_state.group_events;
 
     // Auto-show setup wizard on first launch when no credentials are configured.
     if !crate::setup::has_config() && !client.has_credentials() {
@@ -339,6 +340,9 @@ pub fn test_app() -> App {
         volume_custom: None,
         filter_prompt: None,
         category_filter: None,
+        group_events: false,
+        expanded_events: HashSet::new(),
+        event_extra: std::collections::HashMap::new(),
         selected_market: None,
         order_books: Vec::new(),
         positions: Vec::new(),
@@ -362,6 +366,7 @@ pub fn test_app() -> App {
         flash: None,
         order_form: OrderForm::default(),
         filtered_indices: Vec::new(),
+        list_rows: Vec::new(),
         market_id_set: HashSet::new(),
         cached_categories: Vec::new(),
         watchlist: HashSet::new(),
@@ -431,6 +436,10 @@ fn test_market(id: &str, question: &str, volume: f64) -> Market {
         description: None,
         slug: question.to_lowercase().replace(' ', "-"),
         group_slug: String::new(),
+        event_id: String::new(),
+        event_slug: String::new(),
+        event_title: String::new(),
+        group_item_title: String::new(),
         status: MarketStatus::Active,
         end_date: Some("2026-12-31T00:00:00Z".to_string()),
         volume,

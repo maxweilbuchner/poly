@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::ListRow;
 
 // ── Markets screen key handler ────────────────────────────────────────────────
 
@@ -139,21 +140,33 @@ pub(super) fn handle_markets_key(
             }
         }
         KeyCode::Char('*') => {
-            let filtered = app.filtered_markets();
-            if let Some(idx) = app.market_list_state.selected() {
-                if let Some(market) = filtered.get(idx) {
-                    let cid = market.condition_id.clone();
-                    if app.watchlist.contains(&cid) {
-                        app.watchlist.remove(&cid);
-                    } else {
-                        app.watchlist.insert(cid);
-                    }
-                    crate::persist::save_watchlist(&app.watchlist);
-                    // Rebuild so watchlist_only filter stays consistent
-                    app.rebuild_filter();
+            if let Some(ListRow::Event(_)) = app.selected_row() {
+                app.set_flash("Open the event with Enter to star one of its markets");
+            }
+            if let Some(cid) = app.selected_row_market().map(|m| m.condition_id.clone()) {
+                if app.watchlist.contains(&cid) {
+                    app.watchlist.remove(&cid);
+                } else {
+                    app.watchlist.insert(cid);
                 }
+                crate::persist::save_watchlist(&app.watchlist);
+                // Rebuild so watchlist_only filter stays consistent
+                app.rebuild_filter();
             }
         }
+        KeyCode::Char('g') => {
+            app.group_events = !app.group_events;
+            app.rebuild_filter();
+            app.market_list_state.select(Some(0));
+            app.save_ui_state();
+        }
+        // → opens the event row; ← closes it, also from a row under it.
+        KeyCode::Right => {
+            if let Some(ListRow::Event(_)) = app.selected_row() {
+                set_selected_event_expanded(app, true, client, tx);
+            }
+        }
+        KeyCode::Left => set_selected_event_expanded(app, false, client, tx),
         KeyCode::Char('w') => {
             app.watchlist_only = !app.watchlist_only;
             app.rebuild_filter();
@@ -186,7 +199,7 @@ pub(super) fn handle_markets_key(
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            let filtered_len = app.filtered_markets().len();
+            let filtered_len = app.list_rows.len();
             if filtered_len > 0 {
                 let i = app.market_list_state.selected().unwrap_or(0);
                 app.market_list_state
@@ -197,11 +210,16 @@ pub(super) fn handle_markets_key(
             let i = app.market_list_state.selected().unwrap_or(0);
             app.market_list_state.select(Some(i.saturating_sub(1)));
         }
-        KeyCode::Enter => {
-            let filtered = app.filtered_markets();
-            if let Some(idx) = app.market_list_state.selected() {
-                if let Some(market) = filtered.get(idx) {
-                    let market = (*market).clone();
+        KeyCode::Enter => match app.selected_row().cloned() {
+            Some(ListRow::Event(members)) => {
+                let open = app
+                    .markets
+                    .get(members[0])
+                    .is_some_and(|m| app.expanded_events.contains(&m.event_id));
+                set_selected_event_expanded(app, !open, client, tx);
+            }
+            Some(ListRow::Market(idx) | ListRow::Member(idx)) => {
+                if let Some(market) = app.markets.get(idx).cloned() {
                     app.selected_market = None;
                     app.order_books.clear();
                     app.order_book_updated_at = None;
@@ -236,7 +254,261 @@ pub(super) fn handle_markets_key(
                     }
                 }
             }
-        }
+            None => {}
+        },
         _ => {}
+    }
+}
+
+/// Show or hide the markets of the event on the selected row (or the event
+/// the selected row sits under). Opening one also fetches the event's own
+/// market list, which is what tells us every market of it is loaded.
+fn set_selected_event_expanded(
+    app: &mut App,
+    expanded: bool,
+    client: Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+) {
+    let Some((id, slug)) = app.selected_row_event() else {
+        return;
+    };
+    app.set_event_expanded(&id, expanded);
+    if expanded && !slug.is_empty() {
+        tasks::spawn_load_event(client, tx.clone(), id, slug);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::{test_app, test_market};
+    use crossterm::event::KeyModifiers;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// Sorted by volume the flat list is s1, e1, s2, e2. e1 and e2 belong to
+    /// event E, so grouped it is s1, E, s2 and with E open s1, E, e1, e2, s2:
+    /// rows 1 to 4 no longer line up with the flat list. No token ids and no
+    /// event slug, so nothing here goes to the network.
+    fn grouped_app() -> App {
+        let mut app = test_app();
+        app.markets = [("s1", 900.0), ("e1", 800.0), ("s2", 600.0), ("e2", 500.0)]
+            .into_iter()
+            .map(|(id, volume)| {
+                let mut m = test_market(id, id, volume);
+                m.outcomes.iter_mut().for_each(|o| o.token_id.clear());
+                if id.starts_with('e') {
+                    m.event_id = "E".into();
+                    m.event_title = "Event".into();
+                }
+                m
+            })
+            .collect();
+        app.market_id_set = app.markets.iter().map(|m| m.condition_id.clone()).collect();
+        app.group_events = true;
+        app.rebuild_filter();
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode, tx: &UnboundedSender<AppEvent>) {
+        let client = Arc::new(PolyClient::new_test(
+            "http://127.0.0.1:9",
+            "http://127.0.0.1:9",
+            "http://127.0.0.1:9",
+        ));
+        handle_markets_key(app, KeyEvent::new(code, KeyModifiers::NONE), client, tx);
+    }
+
+    /// Press Enter on `row` and return the market whose detail it opened.
+    async fn open_row(
+        app: &mut App,
+        row: usize,
+        tx: &UnboundedSender<AppEvent>,
+        rx: &mut UnboundedReceiver<AppEvent>,
+    ) -> String {
+        app.market_list_state.select(Some(row));
+        press(app, KeyCode::Enter, tx);
+        assert_eq!(app.screen_stack.pop(), Some(Screen::MarketDetail));
+        loop {
+            if let Some(AppEvent::MarketDetailLoaded(m, _)) = rx.recv().await {
+                return m.condition_id;
+            }
+        }
+    }
+
+    fn rows(app: &App) -> Vec<String> {
+        app.list_rows
+            .iter()
+            .map(|r| match r {
+                ListRow::Market(i) => app.markets[*i].condition_id.clone(),
+                ListRow::Member(i) => format!("  {}", app.markets[*i].condition_id),
+                ListRow::Event(ms) => format!("{} x{}", app.markets[ms[0]].event_id, ms.len()),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn enter_acts_on_the_selected_row_when_grouped() {
+        let mut app = grouped_app();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(rows(&app), ["s1", "E x2", "s2"]);
+
+        // Collapsed: the event takes row 1, s2 follows it.
+        assert_eq!(open_row(&mut app, 2, &tx, &mut rx).await, "s2");
+
+        // Enter on the event row opens it in place instead of a detail screen.
+        app.market_list_state.select(Some(1));
+        press(&mut app, KeyCode::Enter, &tx);
+        assert_eq!(app.screen_stack, vec![Screen::MarketList]);
+        assert_eq!(rows(&app), ["s1", "E x2", "  e1", "  e2", "s2"]);
+        assert_eq!(app.market_list_state.selected(), Some(1));
+
+        // Expanded: every row opens the market it shows.
+        assert_eq!(open_row(&mut app, 0, &tx, &mut rx).await, "s1");
+        assert_eq!(open_row(&mut app, 2, &tx, &mut rx).await, "e1");
+        assert_eq!(open_row(&mut app, 3, &tx, &mut rx).await, "e2");
+        assert_eq!(open_row(&mut app, 4, &tx, &mut rx).await, "s2");
+
+        // Enter on the event row again closes it.
+        app.market_list_state.select(Some(1));
+        press(&mut app, KeyCode::Enter, &tx);
+        assert_eq!(rows(&app), ["s1", "E x2", "s2"]);
+    }
+
+    #[tokio::test]
+    async fn arrows_open_and_close_the_event() {
+        let mut app = grouped_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        // → on a plain market row does nothing.
+        app.market_list_state.select(Some(0));
+        press(&mut app, KeyCode::Right, &tx);
+        assert_eq!(rows(&app).len(), 3);
+
+        app.market_list_state.select(Some(1));
+        press(&mut app, KeyCode::Right, &tx);
+        assert_eq!(rows(&app), ["s1", "E x2", "  e1", "  e2", "s2"]);
+
+        // ← from a row under the event closes it and lands on the event row.
+        app.market_list_state.select(Some(3));
+        press(&mut app, KeyCode::Left, &tx);
+        assert_eq!(rows(&app), ["s1", "E x2", "s2"]);
+        assert_eq!(app.market_list_state.selected(), Some(1));
+
+        // ↓ stops on the last row, not on the last market of the flat list.
+        for _ in 0..10 {
+            press(&mut app, KeyCode::Down, &tx);
+        }
+        assert_eq!(app.market_list_state.selected(), Some(2));
+    }
+
+    #[tokio::test]
+    async fn star_acts_on_the_selected_row_when_grouped() {
+        let mut app = grouped_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let starred = |app: &App| {
+            let mut ids: Vec<String> = app.watchlist.iter().cloned().collect();
+            ids.sort();
+            ids
+        };
+
+        // An event row is not a market: nothing is starred, and it says why.
+        app.market_list_state.select(Some(1));
+        press(&mut app, KeyCode::Char('*'), &tx);
+        assert!(app.watchlist.is_empty());
+        assert!(app.flash.is_some());
+
+        // Collapsed, row 2 is s2.
+        app.market_list_state.select(Some(2));
+        press(&mut app, KeyCode::Char('*'), &tx);
+        assert_eq!(starred(&app), ["s2"]);
+
+        // Expanded, row 2 is e1 and s2 has moved to row 4.
+        app.market_list_state.select(Some(1));
+        press(&mut app, KeyCode::Right, &tx);
+        app.market_list_state.select(Some(2));
+        press(&mut app, KeyCode::Char('*'), &tx);
+        assert_eq!(starred(&app), ["e1", "s2"]);
+        app.market_list_state.select(Some(4));
+        press(&mut app, KeyCode::Char('*'), &tx);
+        assert_eq!(starred(&app), ["e1"]);
+    }
+
+    #[tokio::test]
+    async fn g_switches_between_the_flat_and_the_grouped_list() {
+        let mut app = grouped_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.market_list_state.select(Some(2));
+
+        press(&mut app, KeyCode::Char('g'), &tx);
+        assert!(!app.group_events);
+        assert_eq!(rows(&app), ["s1", "e1", "s2", "e2"]);
+        assert_eq!(app.market_list_state.selected(), Some(0));
+
+        press(&mut app, KeyCode::Char('g'), &tx);
+        assert_eq!(rows(&app), ["s1", "E x2", "s2"]);
+    }
+
+    #[test]
+    fn an_event_groups_only_the_markets_that_pass_the_filters() {
+        let mut app = grouped_app();
+        // Only e1 matches: one market is a plain row, not an event of one.
+        app.search_query = "e1".into();
+        app.rebuild_filter();
+        assert_eq!(rows(&app), ["e1"]);
+
+        // The event sits where its best member sorts: e2 now has the top volume.
+        app.search_query.clear();
+        app.markets[3].volume = 1_000.0;
+        app.rebuild_filter();
+        assert_eq!(rows(&app), ["E x2", "s1", "s2"]);
+    }
+
+    #[test]
+    fn price_sum_needs_the_events_own_market_list() {
+        let mut app = grouped_app();
+        for m in app.markets.iter_mut().filter(|m| m.event_id == "E") {
+            m.neg_risk = true;
+            m.outcomes[0].price = 0.40;
+        }
+        // Two of the event's markets are loaded, but nothing says that is all.
+        assert_eq!(app.event_price_sum("E"), None);
+
+        // Its own list has a third market: it joins the list, and the
+        // selection stays on the row it was on.
+        app.expanded_events.insert("E".into());
+        app.rebuild_filter();
+        app.market_list_state.select(Some(4));
+        let mut fetched = app.markets[1..].to_vec();
+        fetched.remove(1); // s2 is not part of the event
+        let mut e3 = fetched[0].clone();
+        e3.condition_id = "e3".into();
+        e3.volume = 700.0;
+        e3.outcomes[0].price = 0.23;
+        fetched.push(e3);
+        app.apply_event_markets("E".into(), fetched);
+
+        assert_eq!(rows(&app), ["s1", "E x3", "  e1", "  e3", "  e2", "s2"]);
+        assert_eq!(app.selected_row_market().unwrap().condition_id, "s2");
+        assert!((app.event_price_sum("E").unwrap() - 1.03).abs() < 1e-9);
+
+        // A list reload brings back only the paged markets; e3 is put back.
+        assert_eq!(app.event_extra["E"].len(), 1);
+
+        // Not a neg-risk event: the prices are not one distribution.
+        app.markets[1].neg_risk = false;
+        assert_eq!(app.event_price_sum("E"), None);
+    }
+
+    #[test]
+    fn price_feed_covers_the_markets_under_a_collapsed_event() {
+        let mut app = grouped_app();
+        for m in &mut app.markets {
+            m.outcomes[0].token_id = format!("{}-yes", m.condition_id);
+        }
+        app.market_list_state.select(Some(0));
+        assert_eq!(
+            app.list_feed_assets(),
+            ["e1-yes", "e2-yes", "s1-yes", "s2-yes"]
+        );
     }
 }

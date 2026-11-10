@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use super::util::{pad_left, pad_right, truncate};
-use crate::tui::{market_category, theme, App, FilterPrompt, RemoteSearch};
+use crate::tui::{market_category, theme, App, FilterPrompt, ListRow, RemoteSearch};
 use crate::types::Market;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
@@ -117,8 +117,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         map
     };
 
-    let filtered = app.filtered_markets();
-    let count = filtered.len();
+    let count = app.filtered_indices.len();
 
     let title = if app.watchlist_only {
         format!(" Markets — ★ watchlist ({}) ", count)
@@ -132,7 +131,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let cat_active = app.category_filter.is_some();
     let prob_active = app.prob_range().is_some();
     let vol_active = app.min_volume() > 0.0;
-    let filters = Line::from(vec![
+    let mut filters = vec![
         Span::styled("sort:", Style::default().fg(theme::VERY_DIM)),
         Span::styled(
             format!("{}  ", app.sort_mode.label()),
@@ -158,6 +157,12 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             format!("{}  ", cat_label),
             Style::default().fg(if cat_active { theme::CYAN } else { theme::DIM }),
         ),
+    ];
+    if app.group_events {
+        filters.push(Span::styled("group:", Style::default().fg(theme::VERY_DIM)));
+        filters.push(Span::styled("on  ", Style::default().fg(theme::CYAN)));
+    }
+    filters.extend([
         Span::styled("watch:", Style::default().fg(theme::VERY_DIM)),
         Span::styled(
             format!("{} ", if app.watchlist_only { "★" } else { "all" }),
@@ -168,6 +173,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
             }),
         ),
     ]);
+    let filters = Line::from(filters);
     // .alignment(ratatui::layout::Alignment::Right);
 
     let mut block = Block::bordered()
@@ -193,7 +199,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let inner_area = block.inner(area);
     f.render_widget(block, area);
 
-    let content_chunks = if filtered.is_empty() {
+    let content_chunks = if app.list_rows.is_empty() {
         ratatui::layout::Layout::vertical([
             ratatui::layout::Constraint::Length(1),
             ratatui::layout::Constraint::Min(0),
@@ -213,7 +219,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
         content_chunks[0],
     );
 
-    if filtered.is_empty() {
+    if app.list_rows.is_empty() {
         let msg = if app.loading {
             "Loading markets…"
         } else if app.watchlist_only {
@@ -233,51 +239,109 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     }
 
     // ── Pre-pass: format every row's columns and measure widths ──────────────
-    // Skip markets whose close time has already passed — they're awaiting
-    // resolution and don't belong in a "live markets" list.
+    // One `MRow` per entry of `list_rows`, in order: the key handlers resolve
+    // the selected index against the same rows. (`rebuild_filter` has already
+    // dropped the markets whose close time has passed.)
     // The volume column follows the sort: lifetime volume when sorting by it,
     // 24h volume otherwise.
     let total_vol = app.sort_mode == crate::tui::SortMode::Volume;
     let vol_hdr = if total_vol { "Vol" } else { "24h Vol" };
-    let mrows: Vec<MRow> = filtered
+    let vol_of = |m: &Market| if total_vol { m.volume } else { m.volume_24h };
+    let market_row = |m: &Market| -> MRow {
+        let lead_idx = lead_index(m);
+        let lead = lead_idx.map(|i| lead_cell(&m.outcomes[i]));
+        let quote_str = lead_idx
+            .and_then(|i| m.quote(i))
+            .map(|(bid, ask)| format!("{:.3}/{:.3}", bid, ask))
+            .unwrap_or_else(|| "—".to_string());
+        let (chg_str, chg_color) = format_change(lead_idx.and_then(|i| m.day_change_for(i)));
+        let vol = vol_of(m);
+        let vol_str = format_volume(vol);
+        let vol_color = volume_color(vol);
+        let (end_str, end_color) =
+            format_end(m.end_date.as_deref()).unwrap_or_else(|| ("—".to_string(), theme::VERY_DIM));
+        let cat_raw = market_category(m).unwrap_or("");
+        let (cat_str, cat_color) = if cat_raw.is_empty() {
+            ("—".to_string(), theme::VERY_DIM)
+        } else {
+            (cat_raw.to_string(), category_color(cat_raw))
+        };
+        MRow {
+            question: m.question.clone(),
+            tail: String::new(),
+            starred: app.watchlist.contains(&m.condition_id),
+            lead,
+            quote_str,
+            chg_str,
+            chg_color,
+            vol_str,
+            vol_color,
+            end_str,
+            end_color,
+            cat_str,
+            cat_color,
+            held: held_color.get(&m.condition_id).copied(),
+        }
+    };
+    let mrows: Vec<MRow> = app
+        .list_rows
         .iter()
-        .filter_map(|m| {
-            let lead_idx = lead_index(m);
-            let lead = lead_idx.map(|i| lead_cell(&m.outcomes[i]));
-            let quote_str = lead_idx
-                .and_then(|i| m.quote(i))
-                .map(|(bid, ask)| format!("{:.3}/{:.3}", bid, ask))
-                .unwrap_or_else(|| "—".to_string());
-            let (chg_str, chg_color) = format_change(lead_idx.and_then(|i| m.day_change_for(i)));
-            let vol = if total_vol { m.volume } else { m.volume_24h };
-            let vol_str = format_volume(vol);
-            let vol_color = volume_color(vol);
-            let end = format_end(m.end_date.as_deref());
-            if matches!(end.as_ref(), Some((s, _)) if s == "ended") {
-                return None;
+        .map(|row| match row {
+            ListRow::Market(i) => market_row(&app.markets[*i]),
+            ListRow::Member(i) => {
+                let m = &app.markets[*i];
+                MRow {
+                    question: format!("  {}", member_label(m)),
+                    ..market_row(m)
+                }
             }
-            let (end_str, end_color) = end.unwrap_or_else(|| ("—".to_string(), theme::VERY_DIM));
-            let cat_raw = market_category(m).unwrap_or("");
-            let (cat_str, cat_color) = if cat_raw.is_empty() {
-                ("—".to_string(), theme::VERY_DIM)
-            } else {
-                (cat_raw.to_string(), category_color(cat_raw))
-            };
-            Some(MRow {
-                question: m.question.clone(),
-                starred: app.watchlist.contains(&m.condition_id),
-                lead,
-                quote_str,
-                chg_str,
-                chg_color,
-                vol_str,
-                vol_color,
-                end_str,
-                end_color,
-                cat_str,
-                cat_color,
-                held: held_color.get(&m.condition_id).copied(),
-            })
+            ListRow::Event(members) => {
+                let ms: Vec<&Market> = members.iter().map(|&i| &app.markets[i]).collect();
+                // The event leads with the market most likely to resolve Yes.
+                let yes = |m: &Market| m.outcomes.first().map_or(0.0, |o| o.price);
+                let lead = ms[1..].iter().fold(
+                    ms[0],
+                    |best, &m| {
+                        if yes(m) > yes(best) {
+                            m
+                        } else {
+                            best
+                        }
+                    },
+                );
+                let id = ms[0].event_id.as_str();
+                let open = app.expanded_events.contains(id);
+                let vol: f64 = ms.iter().map(|&m| vol_of(m)).sum();
+                let soonest = ms.iter().filter_map(|m| m.end_date.as_deref()).min();
+                let (end_str, end_color) =
+                    format_end(soonest).unwrap_or_else(|| ("—".to_string(), theme::VERY_DIM));
+                let (chg_str, chg_color) = format_change(lead.day_change);
+                MRow {
+                    question: format!("{} {}", if open { "−" } else { "+" }, ms[0].event_title),
+                    tail: format!(" ({})", ms.len()),
+                    starred: ms.iter().any(|m| app.watchlist.contains(&m.condition_id)),
+                    lead: lead.outcomes.first().map(|o| LeadCell {
+                        label: member_label(lead).to_string(),
+                        ..lead_cell(o)
+                    }),
+                    // No single book to quote: the cell holds the overround.
+                    quote_str: match app.event_price_sum(id) {
+                        Some(sum) => format!("Σ {:.0}%", sum * 100.0),
+                        None => "—".to_string(),
+                    },
+                    chg_str,
+                    chg_color,
+                    vol_str: format_volume(vol),
+                    vol_color: volume_color(vol),
+                    end_str,
+                    end_color,
+                    held: ms
+                        .iter()
+                        .filter_map(|m| held_color.get(&m.condition_id).copied())
+                        .reduce(|a, b| if a == theme::RED { a } else { b }),
+                    ..market_row(ms[0])
+                }
+            }
         })
         .collect();
 
@@ -318,7 +382,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     const Q_MAX: usize = 70;
     let max_q_content = mrows
         .iter()
-        .map(|r| r.question.chars().count())
+        .map(|r| r.question.chars().count() + r.tail.chars().count())
         .max()
         .unwrap_or(20);
 
@@ -461,6 +525,8 @@ const BAR_W: usize = 12;
 
 struct MRow {
     question: String,
+    /// Shown after the question and never truncated — an event's market count.
+    tail: String,
     starred: bool,
     lead: Option<LeadCell>,
     quote_str: String,
@@ -503,7 +569,8 @@ fn build_row(
     w: &Widths,
     prices_col_w: usize,
 ) -> ListItem<'static> {
-    let q_truncated = truncate(&r.question, q_width);
+    let tail_w = r.tail.chars().count();
+    let q_truncated = truncate(&r.question, q_width.saturating_sub(tail_w)) + &r.tail;
     let q_pad = q_width.saturating_sub(q_truncated.chars().count());
 
     // ── Gutter: ★ for starred, ● colored by held P&L direction ──────────────
@@ -600,6 +667,16 @@ fn format_volume(v: f64) -> String {
         format!("${:.1}K", v / 1_000.0)
     } else {
         format!("${:.2}", v)
+    }
+}
+
+/// A market's label under its event: Gamma's short title for it, else the
+/// full question.
+fn member_label(m: &Market) -> &str {
+    if m.group_item_title.is_empty() {
+        &m.question
+    } else {
+        &m.group_item_title
     }
 }
 
@@ -849,6 +926,112 @@ mod tests {
                 "{w}x{h}:\n{text}"
             );
         }
+    }
+
+    /// A solo market above a three-market neg-risk event, sorted by volume.
+    fn app_with_event() -> App {
+        let mut app = app_with_quoted_market();
+        for (id, label, yes, volume) in [
+            ("0xe1", "No change", 0.90, 30_000.0),
+            ("0xe2", "25 bps decrease", 0.08, 20_000.0),
+            ("0xe3", "50+ bps decrease", 0.05, 10_000.0),
+        ] {
+            let mut m = test_market(id, &format!("Will the Fed: {label}?"), volume);
+            m.event_id = "770450".into();
+            m.event_title = "Fed Decision in December?".into();
+            m.group_item_title = label.into();
+            m.neg_risk = true;
+            m.outcomes[0].price = yes;
+            m.outcomes[1].price = 1.0 - yes;
+            m.best_bid = Some(yes - 0.01);
+            m.best_ask = Some(yes + 0.01);
+            app.markets.push(m);
+        }
+        app.group_events = true;
+        app.rebuild_filter();
+        app.market_list_state.select(Some(0));
+        app
+    }
+
+    /// Every list row ends at the right border with its volume cell intact.
+    fn assert_rows_fit(text: &str, w: u16, h: u16) {
+        for line in text.lines().filter(|l| l.contains('$')) {
+            assert!(line.ends_with('│'), "{w}x{h} row is cut off:\n{text}");
+            assert_eq!(line.chars().count(), w as usize, "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn grouped_list_shows_one_row_per_event() {
+        for (w, h) in [(80, 24), (100, 30), (140, 42)] {
+            let mut app = app_with_event();
+            let text = screen_text(&mut app, w, h);
+            assert!(text.contains("group:on") && text.contains("watch:all"));
+            // Title, market count, leading market and the combined volume.
+            let event = text
+                .lines()
+                .find(|l| l.contains("+ Fed Decision"))
+                .unwrap_or_else(|| panic!("{w}x{h} has no event row:\n{text}"));
+            for shown in ["(3)", "No change", "90%", "$60.0K"] {
+                assert!(
+                    event.contains(shown),
+                    "{w}x{h} event row lacks {shown:?}:\n{text}"
+                );
+            }
+            // The solo market keeps its own row; the members stay folded away.
+            assert!(text.contains("Will it happen?"), "{w}x{h}:\n{text}");
+            assert!(!text.contains("25 bps decrease"), "{w}x{h}:\n{text}");
+            // No sum while the event's own market list has not been fetched.
+            assert!(!text.contains('Σ'), "{w}x{h}:\n{text}");
+            assert_rows_fit(&text, w, h);
+        }
+    }
+
+    #[test]
+    fn expanded_event_lists_its_markets_and_the_price_sum() {
+        for (w, h) in [(80, 24), (100, 30), (140, 42)] {
+            let mut app = app_with_event();
+            app.expanded_events.insert("770450".into());
+            let fetched = app.markets[1..].to_vec();
+            app.apply_event_markets("770450".into(), fetched);
+            let text = screen_text(&mut app, w, h);
+
+            let event = text.lines().find(|l| l.contains("− Fed Decision")).unwrap();
+            assert!(
+                event.contains("(3)") && event.contains("Σ 103%"),
+                "{w}x{h}:\n{text}"
+            );
+            // Members: indented, labelled by group title, with their own quote.
+            for (label, quote) in [
+                ("│       No change", "0.890/0.910"),
+                ("│       25 bps decrease", "0.910/0.930"),
+                ("│       50+ bps decrease", "0.940/0.960"),
+            ] {
+                let row = text
+                    .lines()
+                    .find(|l| l.contains(label))
+                    .unwrap_or_else(|| panic!("{w}x{h} has no row {label:?}:\n{text}"));
+                assert!(
+                    row.contains(quote),
+                    "{w}x{h} {label:?} lacks {quote}:\n{text}"
+                );
+            }
+            assert!(!text.contains("Will the Fed"), "{w}x{h}:\n{text}");
+            assert_rows_fit(&text, w, h);
+        }
+    }
+
+    #[test]
+    fn flat_list_ignores_events() {
+        let mut app = app_with_event();
+        app.group_events = false;
+        app.rebuild_filter();
+        let text = screen_text(&mut app, 140, 42);
+        assert!(text.contains("Will the Fed: No change?"), "{text}");
+        assert!(
+            !text.contains("Fed Decision") && !text.contains("group:"),
+            "{text}"
+        );
     }
 
     #[test]

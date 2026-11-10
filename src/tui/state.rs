@@ -419,6 +419,19 @@ pub struct AnalyticsStats {
     pub calibration: [(usize, usize); 10],
 }
 
+/// One row of the Markets list. `list_rows` is the only place that maps a
+/// selected row to markets: with events grouped, a row index is not an index
+/// into `filtered_indices`. The values are indices into `App::markets`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListRow {
+    /// A market on its own row.
+    Market(usize),
+    /// An event with two or more listed markets, in sort order.
+    Event(Vec<usize>),
+    /// A market under its expanded event.
+    Member(usize),
+}
+
 // ── App state ─────────────────────────────────────────────────────────────────
 
 pub struct App {
@@ -448,6 +461,15 @@ pub struct App {
     pub volume_custom: Option<f64>,
     pub filter_prompt: Option<FilterPrompt>,
     pub category_filter: Option<String>,
+    /// Show one row per event instead of one per market (`g`).
+    pub group_events: bool,
+    /// Event ids whose member rows are showing.
+    pub expanded_events: HashSet<String>,
+    /// Events whose own market list was fetched from Gamma, by event id, with
+    /// the markets that fetch added to `markets`. Only for these is every
+    /// open market of the event known to be loaded. A list reload puts the
+    /// added markets back, as it does for `search_extra`.
+    pub event_extra: HashMap<String, Vec<Market>>,
 
     // Market detail
     pub selected_market: Option<Market>,
@@ -503,6 +525,8 @@ pub struct App {
     // Cached result of filtered_markets() — indices into self.markets.
     // Rebuilt eagerly whenever markets or any filter changes.
     pub filtered_indices: Vec<usize>,
+    /// The rows the Markets list shows, rebuilt with `filtered_indices`.
+    pub list_rows: Vec<ListRow>,
 
     // O(1) dedup set — condition_ids of every market currently in `self.markets`.
     pub market_id_set: HashSet<String>,
@@ -678,6 +702,9 @@ impl App {
             volume_custom: None,
             filter_prompt: None,
             category_filter: None,
+            group_events: false,
+            expanded_events: HashSet::new(),
+            event_extra: HashMap::new(),
 
             selected_market: None,
             order_books: Vec::new(),
@@ -709,6 +736,7 @@ impl App {
             order_form: OrderForm::default(),
 
             filtered_indices: Vec::new(),
+            list_rows: Vec::new(),
             market_id_set: HashSet::new(),
             cached_categories: Vec::new(),
 
@@ -800,6 +828,7 @@ impl App {
             prob_custom: self.prob_custom,
             volume_custom: self.volume_custom,
             show_settled_losses: self.show_settled_losses,
+            group_events: self.group_events,
         });
     }
 
@@ -1083,6 +1112,36 @@ impl App {
 
         self.filtered_indices = indices;
 
+        // An event with two or more listed markets takes one row, where its
+        // best-sorted market would be; the others move under it when expanded.
+        let mut rows = Vec::with_capacity(self.filtered_indices.len());
+        if self.group_events {
+            let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
+            for &i in &self.filtered_indices {
+                let id = self.markets[i].event_id.as_str();
+                if !id.is_empty() {
+                    members.entry(id).or_default().push(i);
+                }
+            }
+            for &i in &self.filtered_indices {
+                let id = self.markets[i].event_id.as_str();
+                match members.get(id) {
+                    Some(ms) if ms.len() >= 2 => {
+                        if ms[0] == i {
+                            rows.push(ListRow::Event(ms.clone()));
+                            if self.expanded_events.contains(id) {
+                                rows.extend(ms.iter().map(|&m| ListRow::Member(m)));
+                            }
+                        }
+                    }
+                    _ => rows.push(ListRow::Market(i)),
+                }
+            }
+        } else {
+            rows.extend(self.filtered_indices.iter().map(|&i| ListRow::Market(i)));
+        }
+        self.list_rows = rows;
+
         // Recompute categories while we already touched every market.
         let mut seen = HashSet::new();
         for m in &self.markets {
@@ -1110,9 +1169,17 @@ impl App {
         }
         let sel = self.market_list_state.selected().unwrap_or(0);
         let lo = sel.saturating_sub(LIST_FEED_WINDOW);
-        let hi = (sel + LIST_FEED_WINDOW + 1).min(self.filtered_indices.len());
-        let window = self.filtered_indices.get(lo..hi).unwrap_or(&[]);
-        let visible = window.iter().filter_map(|&i| self.markets.get(i));
+        let hi = (sel + LIST_FEED_WINDOW + 1).min(self.list_rows.len());
+        let window = self.list_rows.get(lo..hi).unwrap_or(&[]);
+        // An event row shows its leading market and price sum, so it needs
+        // every market under it.
+        let visible = window
+            .iter()
+            .flat_map(|row| match row {
+                ListRow::Market(i) | ListRow::Member(i) => std::slice::from_ref(i),
+                ListRow::Event(members) => members.as_slice(),
+            })
+            .filter_map(|&i| self.markets.get(i));
         let starred = self
             .markets
             .iter()
@@ -1157,7 +1224,113 @@ impl App {
         }
     }
 
+    /// The selected row of the Markets list.
+    pub fn selected_row(&self) -> Option<&ListRow> {
+        self.list_rows.get(self.market_list_state.selected()?)
+    }
+
+    /// The market on the selected row; `None` on an event row.
+    pub fn selected_row_market(&self) -> Option<&Market> {
+        match self.selected_row()? {
+            ListRow::Market(i) | ListRow::Member(i) => self.markets.get(*i),
+            ListRow::Event(_) => None,
+        }
+    }
+
+    /// Id and slug of the event the selected row is, or sits under.
+    pub fn selected_row_event(&self) -> Option<(String, String)> {
+        let i = match self.selected_row()? {
+            ListRow::Event(members) => members.first()?,
+            ListRow::Member(i) => i,
+            ListRow::Market(_) => return None,
+        };
+        let m = self.markets.get(*i)?;
+        Some((m.event_id.clone(), m.event_slug.clone()))
+    }
+
+    /// What a row shows, so the selection can follow it across a rebuild:
+    /// (is an event row, event id or condition id).
+    fn row_key(&self, row: &ListRow) -> (bool, &str) {
+        match row {
+            ListRow::Event(ms) => (true, self.markets[ms[0]].event_id.as_str()),
+            ListRow::Market(i) | ListRow::Member(i) => {
+                (false, self.markets[*i].condition_id.as_str())
+            }
+        }
+    }
+
+    /// Show or hide the member rows of event `id`, leaving the selection on
+    /// the event row.
+    pub fn set_event_expanded(&mut self, id: &str, expanded: bool) {
+        if expanded {
+            self.expanded_events.insert(id.to_string());
+        } else {
+            self.expanded_events.remove(id);
+        }
+        self.rebuild_filter();
+        let row = self
+            .list_rows
+            .iter()
+            .position(|r| self.row_key(r) == (true, id));
+        if row.is_some() {
+            self.market_list_state.select(row);
+        }
+    }
+
+    /// Apply an event's own market list, fetched when it was expanded: new
+    /// markets join the list, loaded ones take the fresher data, and the
+    /// event counts as fully loaded from here on.
+    pub fn apply_event_markets(&mut self, id: String, markets: Vec<Market>) {
+        let selected = self.selected_row().map(|r| {
+            let (event, key) = self.row_key(r);
+            (event, key.to_string())
+        });
+        let before = self.event_extra.remove(&id).unwrap_or_default();
+        let mut extra = Vec::new();
+        for m in markets {
+            let was_extra = before.iter().any(|b| b.condition_id == m.condition_id);
+            if was_extra || !self.market_id_set.contains(&m.condition_id) {
+                extra.push(m.clone());
+            }
+            match self
+                .markets
+                .iter_mut()
+                .find(|x| x.condition_id == m.condition_id)
+            {
+                Some(loaded) => *loaded = m,
+                None => self.merge_markets(vec![m]),
+            }
+        }
+        self.event_extra.insert(id, extra);
+        self.rebuild_filter();
+        // The new rows may sit above the selection: keep it on the same row.
+        let row = selected.and_then(|(event, key)| {
+            self.list_rows
+                .iter()
+                .position(|r| self.row_key(r) == (event, key.as_str()))
+        });
+        if row.is_some() {
+            self.market_list_state.select(row);
+        }
+    }
+
+    /// Sum of the Yes prices across a neg-risk event — the overround, 1.0
+    /// when the book is fair. `None` unless the event is neg-risk and its own
+    /// market list was fetched (`event_extra`): the paged list is cut off by
+    /// volume, so on its own it cannot show that no market is missing.
+    pub fn event_price_sum(&self, id: &str) -> Option<f64> {
+        if !self.event_extra.contains_key(id) {
+            return None;
+        }
+        let mut members = self.markets.iter().filter(|m| m.event_id == id).peekable();
+        members.peek()?;
+        members.try_fold(0.0, |sum, m| {
+            Some(sum + m.outcomes.first().filter(|_| m.neg_risk)?.price)
+        })
+    }
+
     /// Returns the cached filtered+sorted market list. O(n) on indices only.
+    #[cfg(test)]
     pub fn filtered_markets(&self) -> Vec<&Market> {
         self.filtered_indices
             .iter()
@@ -1477,6 +1650,8 @@ pub enum AppEvent {
     /// Remote keyword search finished: (query it ran for, matching markets).
     MarketSearchLoaded(String, Vec<Market>),
     MarketSearchFailed(String, crate::error::AppError),
+    /// An event's own market list arrived: (event id, its open markets).
+    EventMarketsLoaded(String, Vec<Market>),
     MarketDetailLoaded(Box<Market>, Vec<(String, OrderBook)>),
     OrderBookUpdated(Vec<(String, OrderBook)>),
     PositionsLoaded(Vec<Position>),

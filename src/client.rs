@@ -242,6 +242,10 @@ struct GammaMarket {
     group_item_title: Option<String>,
     #[serde(rename = "groupSlug", default)]
     group_slug: String,
+    /// Parent event(s). Present on `/markets` rows; a market nested in an
+    /// `/events` response has none.
+    #[serde(default)]
+    events: Option<Vec<GammaEventRef>>,
     #[serde(rename = "category", default)]
     category: Option<String>,
     #[serde(default)]
@@ -295,8 +299,32 @@ struct TagEntry {
     label: String,
 }
 
+/// The parent event as embedded in a `/markets` row.
+#[derive(Deserialize)]
+struct GammaEventRef {
+    /// A numeric string today; kept raw in case Gamma sends a number.
+    #[serde(default)]
+    id: Option<serde_json::Value>,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    title: String,
+}
+
+impl GammaEventRef {
+    fn id(&self) -> String {
+        match &self.id {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct GammaEvent {
+    #[serde(flatten)]
+    event: GammaEventRef,
     #[serde(default)]
     markets: Vec<GammaMarket>,
 }
@@ -856,6 +884,29 @@ impl PolyClient {
         }
 
         Ok(vec![])
+    }
+
+    /// Every open market of the event with this slug, each carrying the
+    /// event's id, slug and title. This is the event's own market list, so
+    /// it includes the markets the volume-ordered list page never reached.
+    pub async fn get_event_markets(&self, slug: &str) -> Result<Vec<Market>> {
+        let url = format!("{}/events?slug={}", self.gamma_url, urlencoded(slug));
+        let events: Vec<GammaEvent> = self.api_get(&url).await?;
+        let mut markets = Vec::new();
+        for event in events {
+            for gm in event.markets {
+                if gm.closed || !gm.active {
+                    continue;
+                }
+                if let Some(mut m) = self.gamma_to_market(gm, false).await {
+                    m.event_id = event.event.id();
+                    m.event_slug = event.event.slug.clone();
+                    m.event_title = event.event.title.clone();
+                    markets.push(m);
+                }
+            }
+        }
+        Ok(markets)
     }
 
     // ── Order book ────────────────────────────────────────────────────────────
@@ -2008,6 +2059,7 @@ impl PolyClient {
             gm.market_slug.clone()
         };
         let group_slug = gm.group_slug.clone();
+        let event = gm.events.as_ref().and_then(|e| e.first());
 
         let end_date = crate::weather::weather_end_date_override(
             &gm.question,
@@ -2021,6 +2073,10 @@ impl PolyClient {
             description: gm.description,
             slug,
             group_slug,
+            event_id: event.map(GammaEventRef::id).unwrap_or_default(),
+            event_slug: event.map(|e| e.slug.clone()).unwrap_or_default(),
+            event_title: event.map(|e| e.title.clone()).unwrap_or_default(),
+            group_item_title: gm.group_item_title.unwrap_or_default(),
             status,
             end_date,
             volume,

@@ -438,9 +438,9 @@ fn render_help(f: &mut Frame, area: Rect, app: &App) {
         ("D / P / V", typed_help.as_str()),
         ("c", "Category filter"),
         ("*", "Star / unstar market"),
-        ("w", "Toggle watchlist-only"),
+        ("w / g", "Watchlist-only / group by event"),
         ("e", "Export starred to JSON"),
-        ("Enter", "Open market detail"),
+        ("Enter", "Open market detail or event (←→)"),
         ("r", "Refresh"),
     ] {
         right.push(Line::from(vec![
@@ -835,6 +835,9 @@ mod tests {
             "Prob 5-95%/80-98%/2-20%",
             "Vol >1K/>10K/>100K",
             "D / P / V  Type one: 36h · 20-60 · 50k",
+            "w / g  Watchlist-only / group by event",
+            "Enter  Open market detail or event (←→)",
+            "r  Refresh",
         ] {
             assert!(text.contains(line), "help is missing {line:?}:\n{text}");
         }

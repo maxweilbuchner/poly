@@ -156,6 +156,9 @@ pub(super) fn handle_event(
             if !app.search_query.is_empty() {
                 app.merge_markets(app.search_extra.clone());
             }
+            // Likewise the markets an expanded event brought in.
+            let event_extra = app.event_extra.values().flatten().cloned().collect();
+            app.merge_markets(event_extra);
             app.rebuild_filter();
             app.loading = false;
             app.markets_loading_more = !is_final;
@@ -191,6 +194,13 @@ pub(super) fn handle_event(
                 app.rebuild_filter();
                 app.remote_search =
                     RemoteSearch::Added(app.filtered_indices.len().saturating_sub(shown));
+            }
+        }
+
+        AppEvent::EventMarketsLoaded(id, markets) => {
+            // An empty answer says nothing about the event; leave it as it is.
+            if !markets.is_empty() {
+                app.apply_event_markets(id, markets);
             }
         }
 

@@ -414,6 +414,10 @@ fn list_market(id: &str) -> poly::types::Market {
         description: None,
         slug: id.into(),
         group_slug: String::new(),
+        event_id: String::new(),
+        event_slug: String::new(),
+        event_title: String::new(),
+        group_item_title: String::new(),
         status: poly::types::MarketStatus::Active,
         end_date: None,
         volume: 0.0,
@@ -628,7 +632,7 @@ fn list_feed_covers_rows_near_the_selection_starred_markets_and_open_positions()
     let mut app = poly::tui::App::new();
     app.watchlist.clear();
     app.markets = (0..300).map(|i| list_market(&format!("m{i:03}"))).collect();
-    app.filtered_indices = (0..300).collect();
+    app.rebuild_filter();
     app.market_list_state.select(Some(0));
     app.watchlist.insert("m250".into());
     let position = |token: &str, closed: bool| poly::types::Position {

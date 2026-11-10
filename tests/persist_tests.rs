@@ -96,9 +96,11 @@ fn ui_state_round_trips_typed_filter_values() {
             date_custom: Some(36),
             prob_custom: Some((20.0, 62.5)),
             volume_custom: Some(50_000.0),
+            group_events: true,
             ..Default::default()
         });
         let loaded = load_ui_state();
+        assert!(loaded.group_events);
         assert_eq!(loaded.date_custom, Some(36));
         assert_eq!(loaded.prob_custom, Some((20.0, 62.5)));
         assert_eq!(loaded.volume_custom, Some(50_000.0));
@@ -126,6 +128,10 @@ fn ui_state_loads_a_file_written_before_typed_values() {
         assert_eq!(loaded.date_custom, None);
         assert_eq!(loaded.prob_custom, None);
         assert_eq!(loaded.volume_custom, None);
+        assert!(
+            !loaded.group_events,
+            "grouping is off unless the file says so"
+        );
     });
 }
 

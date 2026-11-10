@@ -73,6 +73,82 @@ async fn test_get_markets_page_reads_top_of_book_and_24h_stats() {
 }
 
 #[tokio::test]
+async fn test_get_markets_page_reads_parent_event_and_group_title() {
+    let server = MockServer::start().await;
+
+    // Gamma sends the event id as a string; a number must not break the page.
+    // The third market has no event at all.
+    let body = r#"[
+        {"conditionId":"0xa","question":"No change in Fed rates?","active":true,"negRisk":true,
+         "groupItemTitle":"No change",
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.9\",\"0.1\"]","clobTokenIds":"[\"1\",\"2\"]",
+         "events":[{"id":"770450","slug":"fed-decision-in-december","title":"Fed Decision in December?"}]},
+        {"conditionId":"0xb","question":"Fed hikes 25 bps?","active":true,"negRisk":true,
+         "groupItemTitle":"25 bps increase",
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.1\",\"0.9\"]","clobTokenIds":"[\"3\",\"4\"]",
+         "events":[{"id":770450,"slug":"fed-decision-in-december","title":"Fed Decision in December?"}]},
+        {"conditionId":"0xc","question":"Alone?","active":true,"events":null,
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"5\",\"6\"]"}
+    ]"#;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let markets = c.get_markets_page(0, 100).await.unwrap();
+
+    assert_eq!(markets.len(), 3);
+    for m in &markets[..2] {
+        assert_eq!(m.event_id, "770450");
+        assert_eq!(m.event_slug, "fed-decision-in-december");
+        assert_eq!(m.event_title, "Fed Decision in December?");
+        assert!(m.neg_risk);
+    }
+    assert_eq!(markets[0].group_item_title, "No change");
+    assert_eq!(markets[1].group_item_title, "25 bps increase");
+    assert_eq!(markets[2].event_id, "");
+    assert_eq!(markets[2].event_title, "");
+    assert_eq!(markets[2].group_item_title, "");
+}
+
+#[tokio::test]
+async fn test_get_event_markets_returns_open_markets_tagged_with_the_event() {
+    let server = MockServer::start().await;
+
+    // Markets nested in an event carry no `events` of their own.
+    let body = r#"[{"id":"770450","slug":"fed-decision-in-december","title":"Fed Decision in December?",
+        "markets":[
+        {"conditionId":"0xa","question":"No change in Fed rates?","active":true,"closed":false,
+         "groupItemTitle":"No change",
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.9\",\"0.1\"]","clobTokenIds":"[\"1\",\"2\"]"},
+        {"conditionId":"0xb","question":"Fed cuts 50 bps?","active":true,"closed":true,
+         "groupItemTitle":"50 bps decrease",
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0\",\"1\"]","clobTokenIds":"[\"3\",\"4\"]"}
+        ]}]"#;
+    Mock::given(method("GET"))
+        .and(path("/events"))
+        .and(query_param("slug", "fed-decision-in-december"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let markets = c
+        .get_event_markets("fed-decision-in-december")
+        .await
+        .unwrap();
+
+    assert_eq!(markets.len(), 1, "closed markets are left out");
+    assert_eq!(markets[0].condition_id, "0xa");
+    assert_eq!(markets[0].event_id, "770450");
+    assert_eq!(markets[0].event_slug, "fed-decision-in-december");
+    assert_eq!(markets[0].event_title, "Fed Decision in December?");
+    assert_eq!(markets[0].group_item_title, "No change");
+}
+
+#[tokio::test]
 async fn test_get_markets_page_skips_protocol_v2_markets() {
     let server = MockServer::start().await;
 

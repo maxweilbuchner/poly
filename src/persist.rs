@@ -33,6 +33,9 @@ pub struct UiState {
     /// the toggle existed, which load as `false` (hidden).
     #[serde(default)]
     pub show_settled_losses: bool,
+    /// Markets list grouped by event. Optional like the typed values above.
+    #[serde(default)]
+    pub group_events: bool,
 }
 
 /// `$XDG_DATA_HOME/poly/ui_state.json`, falling back to `~/.local/share/poly/ui_state.json`.

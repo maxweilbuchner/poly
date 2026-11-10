@@ -10,6 +10,14 @@ pub struct Market {
     pub description: Option<String>,
     pub slug: String,
     pub group_slug: String,
+    /// Parent event, from the first entry of Gamma's `events`. Empty when
+    /// Gamma sent none.
+    pub event_id: String,
+    pub event_slug: String,
+    pub event_title: String,
+    /// This market's label within its event (Gamma `groupItemTitle`), e.g.
+    /// "25 bps increase". Empty when Gamma sent none.
+    pub group_item_title: String,
     pub status: MarketStatus,
     pub end_date: Option<String>,
     pub volume: f64,

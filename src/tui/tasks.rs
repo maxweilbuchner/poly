@@ -157,6 +157,22 @@ pub fn spawn_search_markets(client: Arc<PolyClient>, tx: UnboundedSender<AppEven
     });
 }
 
+/// Fetch an event's own market list, so every market under it is loaded.
+pub fn spawn_load_event(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    event_id: String,
+    slug: String,
+) {
+    tokio::spawn(async move {
+        let event = match client.get_event_markets(&slug).await {
+            Ok(markets) => AppEvent::EventMarketsLoaded(event_id, markets),
+            Err(e) => AppEvent::Error(e),
+        };
+        let _ = tx.send(event);
+    });
+}
+
 pub fn spawn_load_detail(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, market: Market) {
     tokio::spawn(async move {
         let mut books = Vec::new();
@@ -239,6 +255,10 @@ pub fn spawn_load_detail_by_id(
                             description: None,
                             slug: String::new(),
                             group_slug: String::new(),
+                            event_id: String::new(),
+                            event_slug: String::new(),
+                            event_title: String::new(),
+                            group_item_title: String::new(),
                             status: MarketStatus::Active,
                             end_date: None,
                             volume: 0.0,
