@@ -103,10 +103,12 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     // Backfill market_peak_vol from snapshots once. After this, insert_snapshots
     // keeps it incrementally up-to-date via UPSERT, so the full GROUP BY scan
     // never has to run again.
-    let peak_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM market_peak_vol", [], |r| r.get(0))
-        .unwrap_or(0);
-    if peak_count == 0 {
+    let has_peaks: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM market_peak_vol)", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(true);
+    if !has_peaks {
         let _ = conn.execute(
             "INSERT INTO market_peak_vol (condition_id, volume)
              SELECT condition_id, MAX(volume) FROM snapshots GROUP BY condition_id",
@@ -274,7 +276,9 @@ type UnresolvedRow = (String, String, String, Option<String>);
 /// rows, an overestimate after — because `COUNT(*)` scans the whole table.
 pub fn query_dataset_summary(conn: &Connection) -> rusqlite::Result<(u64, u64, Option<String>)> {
     let rows: Option<i64> = conn.query_row("SELECT MAX(rowid) FROM snapshots", [], |r| r.get(0))?;
-    let markets: i64 = conn.query_row("SELECT COUNT(*) FROM markets", [], |r| r.get(0))?;
+    // market_peak_vol has a row for every market ever snapshotted; the
+    // `markets` dim table misses those only present in legacy snapshot rows.
+    let markets: i64 = conn.query_row("SELECT COUNT(*) FROM market_peak_vol", [], |r| r.get(0))?;
     // MIN on its own is a single index seek; MIN and MAX in one statement
     // scan the whole index.
     let first = conn.query_row("SELECT MIN(snapshot_at) FROM snapshots", [], |r| r.get(0))?;

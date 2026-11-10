@@ -240,6 +240,22 @@ fn dataset_summary_counts_rows_markets_and_span() {
 }
 
 #[test]
+fn dataset_summary_counts_markets_missing_from_the_dim_table() {
+    // Legacy databases hold snapshots for markets the `markets` table never saw.
+    let (mut conn, _) = temp_db();
+    let rows = vec![
+        snap("2025-01-01T00:00:00Z", "0xabc", "Yes", 0.60),
+        snap("2025-01-02T00:00:00Z", "0xdef", "Yes", 0.75),
+    ];
+    db::insert_snapshots(&mut conn, &rows).unwrap();
+    conn.execute("DELETE FROM markets WHERE condition_id = '0xabc'", [])
+        .unwrap();
+
+    let (_, markets, _) = db::query_dataset_summary(&conn).unwrap();
+    assert_eq!(markets, 2);
+}
+
+#[test]
 fn dataset_summary_empty_db() {
     let (conn, _) = temp_db();
     assert_eq!(db::query_dataset_summary(&conn).unwrap(), (0, 0, None));
