@@ -363,6 +363,8 @@ pub struct App {
     pub snapshot_last_count: usize,
     pub snapshot_fetched_so_far: usize,
     pub snapshot_error: Option<String>,
+    /// Earliest time the scheduler may try again after a failed snapshot.
+    pub snapshot_retry_at: Option<Instant>,
     pub known_resolved_ids: HashSet<String>,
     pub resolutions_new_last_run: usize,
 
@@ -409,6 +411,20 @@ impl Default for App {
 }
 
 impl App {
+    /// Whether the scheduler should start a market snapshot now.
+    /// First run: ~30 s after startup (if never run before in any session).
+    /// Subsequent runs: 1 h after the last completed snapshot (wall-clock).
+    /// A failed snapshot holds the next attempt back until `snapshot_retry_at`.
+    pub fn snapshot_due(&self) -> bool {
+        if self.snapshot_in_progress || self.snapshot_retry_at.is_some_and(|t| Instant::now() < t) {
+            return false;
+        }
+        match self.snapshot_last_at {
+            None => self.tick >= 600, // ~30 s at 50 ms/tick
+            Some(last) => (chrono::Utc::now() - last).num_seconds() >= 3600,
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             active_tab: Tab::Markets,
@@ -482,6 +498,7 @@ impl App {
             snapshot_last_count: 0,
             snapshot_fetched_so_far: 0,
             snapshot_error: None,
+            snapshot_retry_at: None,
             known_resolved_ids: HashSet::new(),
             resolutions_new_last_run: 0,
 

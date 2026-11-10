@@ -9,6 +9,9 @@ use crate::client::PolyClient;
 use super::state::{App, AppEvent, Screen, Tab};
 use super::tasks;
 
+/// How long the scheduler waits after a failed snapshot before trying again.
+const SNAPSHOT_RETRY_DELAY: Duration = Duration::from_secs(300);
+
 /// Returns `true` when the user has confirmed quit.
 pub(super) fn handle_event(
     app: &mut App,
@@ -85,23 +88,15 @@ pub(super) fn handle_event(
             }
 
             // Hourly market snapshot.
-            // First run: ~30 s after startup (if never run before in any session).
-            // Subsequent runs: 1 h after the last completed snapshot (wall-clock).
-            if !app.snapshot_in_progress {
-                let should = match app.snapshot_last_at {
-                    None => app.tick >= 600, // ~30 s at 50 ms/tick
-                    Some(last) => (chrono::Utc::now() - last).num_seconds() >= 3600,
-                };
-                if should {
-                    app.snapshot_in_progress = true;
-                    app.snapshot_fetched_so_far = 0;
-                    tasks::spawn_snapshot_markets(
-                        Arc::clone(&client),
-                        tx.clone(),
-                        app.db_path.clone(),
-                        app.known_resolved_ids.clone(),
-                    );
-                }
+            if app.snapshot_due() {
+                app.snapshot_in_progress = true;
+                app.snapshot_fetched_so_far = 0;
+                tasks::spawn_snapshot_markets(
+                    Arc::clone(&client),
+                    tx.clone(),
+                    app.db_path.clone(),
+                    app.known_resolved_ids.clone(),
+                );
             }
 
             // 10-minute net worth logging.
@@ -336,6 +331,7 @@ pub(super) fn handle_event(
             app.snapshot_last_count = n;
             app.snapshot_fetched_so_far = 0;
             app.snapshot_error = None;
+            app.snapshot_retry_at = None;
             // Persist snapshot timing so the hourly schedule survives restarts.
             crate::persist::save_snapshot_meta(&crate::persist::SnapshotMeta {
                 last_snapshot_at: Some(now.to_rfc3339()),
@@ -379,6 +375,8 @@ pub(super) fn handle_event(
             app.snapshot_in_progress = false;
             app.snapshot_fetched_so_far = 0;
             app.snapshot_error = Some(msg.clone());
+            // Without this the scheduler would start another snapshot on the next tick.
+            app.snapshot_retry_at = Some(Instant::now() + SNAPSHOT_RETRY_DELAY);
             app.set_error_flash(format!("Snapshot error: {}", msg));
         }
 

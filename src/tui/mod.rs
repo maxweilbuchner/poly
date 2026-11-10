@@ -365,6 +365,7 @@ pub fn test_app() -> App {
         snapshot_last_count: 0,
         snapshot_fetched_so_far: 0,
         snapshot_error: None,
+        snapshot_retry_at: None,
         known_resolved_ids: HashSet::new(),
         resolutions_new_last_run: 0,
         analytics_stats: None,
@@ -975,5 +976,35 @@ mod tests {
         let app = test_app();
         // First load: prev_live_order_ids is empty, so no fills should be detected
         assert!(app.prev_live_order_ids.is_empty());
+    }
+
+    // ── Snapshot scheduling ──────────────────────────────────────────────────
+
+    #[test]
+    fn failed_snapshot_is_not_retried_on_the_next_tick() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        // First-run arm: never snapshotted, past the 30 s startup delay.
+        let mut app = test_app();
+        app.tick = 600;
+        assert!(app.snapshot_due());
+        app.snapshot_in_progress = true;
+        events::handle_event(
+            &mut app,
+            AppEvent::SnapshotError("offline".into()),
+            Arc::clone(&client),
+            &tx,
+        );
+        assert!(!app.snapshot_in_progress);
+        assert!(!app.snapshot_due());
+
+        // Hourly arm: last completed snapshot is over an hour old.
+        app.snapshot_last_at = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+        assert!(!app.snapshot_due());
+
+        // Once the retry delay has passed the snapshot is due again.
+        app.snapshot_retry_at = Some(Instant::now() - Duration::from_secs(1));
+        assert!(app.snapshot_due());
     }
 }
