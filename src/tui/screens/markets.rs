@@ -257,6 +257,7 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     // As the window narrows the question truncates first, then columns go in
     // this order: probability bar, Ends, Category, 24h change, Bid/Ask.
     const Q_MIN: usize = 20;
+    const Q_WITH_BAR: usize = 36;
     const Q_MAX: usize = 70;
     let max_q_content = mrows
         .iter()
@@ -328,7 +329,11 @@ fn render_market_list(f: &mut Frame, area: Rect, app: &mut App) {
     let cols = tiers
         .iter()
         .copied()
-        .find(|c| fixed_left + Q_MIN + right_width(c) <= area_w)
+        .find(|c| {
+            // The bar is decoration: it goes before the question gets short.
+            let q_min = if c.bar { Q_WITH_BAR } else { Q_MIN };
+            fixed_left + q_min + right_width(c) <= area_w
+        })
         .unwrap_or(tiers[tiers.len() - 1]);
     let prices_col_w = prices_w(&cols);
     let right_w = right_width(&cols);
