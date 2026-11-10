@@ -256,6 +256,31 @@ fn dataset_summary_counts_markets_missing_from_the_dim_table() {
 }
 
 #[test]
+fn dataset_summary_row_count_drops_after_prune_and_stays_exact() {
+    let (mut conn, _) = temp_db();
+    let rows = vec![
+        snap("2020-01-01T00:00:00Z", "0xold", "Yes", 0.60),
+        snap("2020-01-01T00:00:00Z", "0xold", "No", 0.40),
+        snap("2020-01-01T00:00:00Z", "0xkeep", "Yes", 0.75),
+    ];
+    db::insert_snapshots(&mut conn, &rows).unwrap();
+    db::insert_resolutions(&mut conn, &[resolution("0xold", "Yes")]).unwrap();
+    db::update_calibration_price(&conn, "0xold", 0.6, 3).unwrap();
+
+    let pruned = db::prune_resolved_snapshots(&mut conn, 7).unwrap();
+    assert_eq!(pruned.rows_deleted, 2);
+    assert_eq!(db::query_dataset_summary(&conn).unwrap().0, 1);
+
+    // One new row and one duplicate, which INSERT OR IGNORE skips.
+    let more = vec![
+        snap("2020-01-02T00:00:00Z", "0xkeep", "Yes", 0.80),
+        snap("2020-01-01T00:00:00Z", "0xkeep", "Yes", 0.75),
+    ];
+    db::insert_snapshots(&mut conn, &more).unwrap();
+    assert_eq!(db::query_dataset_summary(&conn).unwrap().0, 2);
+}
+
+#[test]
 fn dataset_summary_empty_db() {
     let (conn, _) = temp_db();
     assert_eq!(db::query_dataset_summary(&conn).unwrap(), (0, 0, None));

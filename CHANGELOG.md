@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The Analytics row count stays right after `poly prune`.** It was derived from the highest row id, which deleting rows never lowers. `poly prune` and `poly compact` now store an exact count that later snapshots keep up to date.
 - **A failed database read no longer shows as an empty dataset on the Analytics tab.** While the database was locked (for example during `poly compact`) the tab showed 0 rows, 0 markets and 0 resolutions. It now keeps the previous figures and shows "Database read failed" with the reason.
 - **The Analytics calibration table fits an 80x24 terminal.** The last two price bands and the pricing progress were cut off; short terminals now drop the spacer lines, and pricing progress shows in the panel title.
 - **The Analytics tab no longer scans the whole snapshot index on each refresh**, which took over two seconds on a 48M-row database.

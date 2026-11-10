@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS market_peak_vol (
     condition_id TEXT NOT NULL PRIMARY KEY,
     volume       REAL NOT NULL DEFAULT 0
 );
+
+-- Exact number of snapshots rows, so nothing has to COUNT(*) a multi-GB
+-- table. Empty until `poly prune` or `poly compact` counts once; kept exact
+-- by insert_snapshots after that.
+CREATE TABLE IF NOT EXISTS snapshot_count (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    n  INTEGER NOT NULL
+);
 ";
 
 // ── Open / initialise ─────────────────────────────────────────────────────────
@@ -179,8 +187,9 @@ pub fn insert_snapshots(conn: &mut Connection, rows: &[SnapshotRow]) -> rusqlite
             "INSERT INTO market_peak_vol (condition_id, volume) VALUES (?1, ?2)
              ON CONFLICT(condition_id) DO UPDATE SET volume = MAX(volume, excluded.volume)",
         )?;
+        let mut inserted = 0usize;
         for r in rows {
-            stmt.execute(params![
+            inserted += stmt.execute(params![
                 r.snapshot_at,
                 r.condition_id,
                 r.status,
@@ -198,6 +207,11 @@ pub fn insert_snapshots(conn: &mut Connection, rows: &[SnapshotRow]) -> rusqlite
             ])?;
             stmt_peak.execute(params![r.condition_id, r.volume])?;
         }
+        // No-op until the count has been seeded.
+        tx.execute(
+            "UPDATE snapshot_count SET n = n + ?1",
+            params![inserted as i64],
+        )?;
     }
     tx.commit()
 }
@@ -272,10 +286,15 @@ type UnresolvedRow = (String, String, String, Option<String>);
 
 /// What the database holds, cheap enough to run on a multi-GB file:
 /// `(approx_snapshot_rows, markets, first_snapshot_at)`.
-/// The row count is the highest rowid — exact until `poly prune` deletes
-/// rows, an overestimate after — because `COUNT(*)` scans the whole table.
+/// The row count comes from `snapshot_count` once `poly prune` or `poly
+/// compact` has seeded it. Before that it is the highest rowid, which nothing
+/// has made stale yet, because `COUNT(*)` scans the whole table.
 pub fn query_dataset_summary(conn: &Connection) -> rusqlite::Result<(u64, u64, Option<String>)> {
-    let rows: Option<i64> = conn.query_row("SELECT MAX(rowid) FROM snapshots", [], |r| r.get(0))?;
+    let rows: Option<i64> = conn.query_row(
+        "SELECT COALESCE((SELECT n FROM snapshot_count), (SELECT MAX(rowid) FROM snapshots))",
+        [],
+        |r| r.get(0),
+    )?;
     // market_peak_vol has a row for every market ever snapshotted; the
     // `markets` dim table misses those only present in legacy snapshot rows.
     let markets: i64 = conn.query_row("SELECT COUNT(*) FROM market_peak_vol", [], |r| r.get(0))?;
@@ -536,6 +555,7 @@ pub fn prune_resolved_snapshots(
          AND snapshot_at < datetime('now', ?1)",
         params![cutoff_modifier],
     )? as i64;
+    recount_snapshots(&tx)?;
     tx.commit()?;
     Ok(PruneStats {
         rows_deleted,
@@ -622,6 +642,8 @@ pub fn compact_database(conn: &Connection, db_path: &Path) -> rusqlite::Result<C
         conn.execute("DROP INDEX idx_snap_cid", [])?;
     }
 
+    recount_snapshots(conn)?;
+
     // ── 4. VACUUM (cannot run inside a transaction) ──
     conn.execute_batch("VACUUM")?;
 
@@ -633,6 +655,16 @@ pub fn compact_database(conn: &Connection, db_path: &Path) -> rusqlite::Result<C
         dim_rows_backfilled,
         dropped_legacy_columns: had_legacy_cols,
     })
+}
+
+/// Store the exact snapshots row count. A full scan, so only the maintenance
+/// commands call it; deletes are what make the rowid estimate drift.
+fn recount_snapshots(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO snapshot_count (id, n) SELECT 1, COUNT(*) FROM snapshots",
+        [],
+    )?;
+    Ok(())
 }
 
 /// True if the legacy `question`/`slug`/`category`/`end_date` columns are
