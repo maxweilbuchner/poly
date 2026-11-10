@@ -62,7 +62,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 |---|---|---|
 | Markets | `1` | Browse, search, filter, and star markets |
 | Positions | `2` | View open positions, orders and trade history with realized P&L, close/cancel/redeem |
-| Balance | `3` | Cash, allowance, positions, net worth summary + chart |
+| Balance | `3` | Cash, positions, net worth and its change over 1d/7d/30d, plus a net-worth chart (1d/1w/1m/all) |
 | Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
 
@@ -96,9 +96,10 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `c` cancel order, `C` cancel all orders
 - `R` redeem resolved position, `A` redeem all redeemable
 - `h` switch the bottom panel between open orders and trade history (latest 200 fills)
+- `l` show or hide settled losses (resolved against you, nothing to redeem); hidden by default, the panel title counts them, and the choice is remembered
 
 **Balance**
-- `r` refresh balance
+- `t` chart range (1d → 1w → 1m → all), `r` refresh balance
 
 **Analytics**
 - `p` pull market snapshot, `r` recompute

@@ -312,6 +312,44 @@ pub enum RemoteSearch {
     Failed,
 }
 
+/// Time window of the Balance tab's net-worth chart.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ChartRange {
+    Day,
+    Week,
+    Month,
+    #[default]
+    All,
+}
+
+impl ChartRange {
+    pub fn next(&self) -> Self {
+        match self {
+            ChartRange::Day => ChartRange::Week,
+            ChartRange::Week => ChartRange::Month,
+            ChartRange::Month => ChartRange::All,
+            ChartRange::All => ChartRange::Day,
+        }
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            ChartRange::Day => "1d",
+            ChartRange::Week => "1w",
+            ChartRange::Month => "1m",
+            ChartRange::All => "all",
+        }
+    }
+    /// Window length in seconds; `None` for the whole history.
+    pub fn secs(&self) -> Option<f64> {
+        match self {
+            ChartRange::Day => Some(86_400.0),
+            ChartRange::Week => Some(7.0 * 86_400.0),
+            ChartRange::Month => Some(30.0 * 86_400.0),
+            ChartRange::All => None,
+        }
+    }
+}
+
 // ── Order form ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
@@ -416,6 +454,9 @@ pub struct App {
     pub positions_focus_orders: bool, // false = positions panel, true = orders panel
     pub positions_list_state: ratatui::widgets::ListState,
     pub orders_list_state: ratatui::widgets::ListState,
+    /// List settled losses (resolved against the held outcome) on the
+    /// Positions tab. Off by default; persisted in `ui_state.json`.
+    pub show_settled_losses: bool,
 
     // Trade history — the Positions tab's bottom panel shows it in place of
     // open orders while `positions_show_history` is set.
@@ -440,6 +481,8 @@ pub struct App {
     pub net_worth_last_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Whether a net worth log task is currently in-flight
     pub net_worth_in_progress: bool,
+    /// How far back the Balance chart looks.
+    pub net_worth_range: ChartRange,
 
     // Flash message — (text, shown_at, is_error). Errors stay 5s; others 3s.
     pub flash: Option<(String, Instant, bool)>,
@@ -632,6 +675,7 @@ impl App {
             positions_focus_orders: false,
             positions_list_state: ratatui::widgets::ListState::default(),
             orders_list_state: ratatui::widgets::ListState::default(),
+            show_settled_losses: false,
 
             positions_show_history: false,
             fills: Vec::new(),
@@ -646,6 +690,7 @@ impl App {
             net_worth_history: Vec::new(),
             net_worth_last_at: None,
             net_worth_in_progress: false,
+            net_worth_range: ChartRange::default(),
 
             flash: None,
 
@@ -739,6 +784,7 @@ impl App {
             date_custom: self.date_custom,
             prob_custom: self.prob_custom,
             volume_custom: self.volume_custom,
+            show_settled_losses: self.show_settled_losses,
         });
     }
 
@@ -818,6 +864,33 @@ impl App {
         self.rebuild_filter();
         self.market_list_state.select(Some(0));
         true
+    }
+
+    /// The rows the Positions tab lists, as indices into `positions`: all of
+    /// them, minus settled losses unless `show_settled_losses`. The list
+    /// cursor (`positions_list_state`) counts these rows, not `positions`.
+    pub fn visible_positions(&self) -> Vec<usize> {
+        (0..self.positions.len())
+            .filter(|&i| self.show_settled_losses || !self.positions[i].is_settled_loss())
+            .collect()
+    }
+
+    /// The position under the list cursor, as an index into `positions`.
+    pub fn selected_position(&self) -> Option<usize> {
+        let row = self.positions_list_state.selected()?;
+        self.visible_positions().get(row).copied()
+    }
+
+    /// Put the list cursor on `positions[idx]` if that row is listed, else
+    /// keep it where it was, clamped to the rows there are.
+    pub fn select_position(&mut self, idx: Option<usize>) {
+        let visible = self.visible_positions();
+        let row = idx
+            .and_then(|i| visible.iter().position(|&v| v == i))
+            .or(self.positions_list_state.selected())
+            .unwrap_or(0);
+        self.positions_list_state
+            .select(visible.len().checked_sub(1).map(|last| row.min(last)));
     }
 
     pub fn current_screen(&self) -> Option<&Screen> {

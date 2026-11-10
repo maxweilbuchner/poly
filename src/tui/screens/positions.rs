@@ -13,7 +13,7 @@ use crate::types::{Fill, Order, OrderStatus, Position, Side};
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let chunks = Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(5),
         Constraint::Min(0),
         Constraint::Percentage(25),
     ])
@@ -96,7 +96,7 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
 
     labels.push(("Unrealized P&L", theme::DIM));
     values.push((
-        format!("{}${:.4}", sign(total_unreal), total_unreal.abs()),
+        crate::tui::format_signed_usd(total_unreal),
         pnl_color(total_unreal),
         true,
     ));
@@ -154,9 +154,70 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     }
 
     f.render_widget(
-        Paragraph::new(vec![Line::from(label_spans), Line::from(value_spans)]),
+        Paragraph::new(vec![
+            Line::from(label_spans),
+            Line::from(value_spans),
+            exposure_line(app),
+        ]),
         inner,
     );
+}
+
+/// Current value (size × current price) of every position, grouped by the
+/// time left until its market ends. "ended" is money in markets that are
+/// closed or past their end date: waiting on resolution or redemption. A
+/// position with no end date counts as "later".
+fn exposure_by_expiry(app: &App) -> [(&'static str, f64); 4] {
+    let now = Local::now();
+    let mut buckets = [("<24h", 0.0), ("<7d", 0.0), ("later", 0.0), ("ended", 0.0)];
+    for p in &app.positions {
+        let hours_left = position_end_date(app, p)
+            .as_deref()
+            .and_then(parse_end)
+            .map(|end| end.signed_duration_since(now).num_minutes() as f64 / 60.0);
+        let i = match hours_left {
+            _ if p.market_closed => 3,
+            Some(h) if h <= 0.0 => 3,
+            Some(h) if h < 24.0 => 0,
+            Some(h) if h < 7.0 * 24.0 => 1,
+            _ => 2,
+        };
+        buckets[i].1 += p.size * p.current_price;
+    }
+    buckets
+}
+
+fn exposure_line(app: &App) -> Line<'static> {
+    let mut spans = vec![Span::styled("  Expiry  ", Style::default().fg(theme::DIM))];
+    for (i, (label, value)) in exposure_by_expiry(app).into_iter().enumerate() {
+        // The three horizons always show; "ended" only when it holds money.
+        if i == 3 && value < 0.5 {
+            continue;
+        }
+        if i > 0 {
+            spans.push(Span::styled(" · ", Style::default().fg(theme::VERY_DIM)));
+        }
+        spans.push(Span::styled(
+            format!("{} ", label),
+            Style::default().fg(theme::DIM),
+        ));
+        spans.push(Span::styled(
+            format!("${:.0}", value),
+            Style::default().fg(theme::TEXT),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// End date of a position's market: the in-memory market list's full
+/// timestamp while the market is still loaded, else the position's own
+/// date-only `end_date`, which covers expired and low-volume markets.
+fn position_end_date(app: &App, p: &Position) -> Option<String> {
+    app.markets
+        .iter()
+        .find(|m| m.condition_id == p.market_id)
+        .and_then(|m| m.end_date.clone())
+        .or_else(|| p.end_date.clone())
 }
 
 // ── Positions list ──────────────────────────────────────────────────────────
@@ -185,15 +246,33 @@ fn render_positions(f: &mut Frame, area: Rect, app: &mut App) {
         None => String::new(),
     };
 
-    let title = Line::from(vec![
+    // Settled losses are hidden unless asked for; the title says how many,
+    // so a row never goes missing without a trace.
+    let visible = app.visible_positions();
+    let hidden = app.positions.len() - visible.len();
+    let mut title_spans = vec![
         Span::styled(
             " Positions",
             Style::default()
                 .fg(theme::CYAN)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(age_str, Style::default().fg(theme::VERY_DIM)),
-    ]);
+        Span::styled(
+            if age_str.is_empty() {
+                " ".to_string()
+            } else {
+                age_str
+            },
+            Style::default().fg(theme::VERY_DIM),
+        ),
+    ];
+    if hidden > 0 {
+        title_spans.push(Span::styled(
+            format!("· {} settled hidden ", hidden),
+            Style::default().fg(theme::YELLOW),
+        ));
+    }
+    let title = Line::from(title_spans);
 
     let block = Block::bordered()
         .title(title)
@@ -234,6 +313,18 @@ fn render_positions(f: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
+    if visible.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "No open positions — press l to show the settled losses.",
+                Style::default().fg(theme::DIM),
+            ))
+            .block(block),
+            area,
+        );
+        return;
+    }
+
     // Render block shell first, then split the inner area.
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -244,22 +335,10 @@ fn render_positions(f: &mut Frame, area: Rect, app: &mut App) {
     ])
     .split(inner);
 
-    let end_dates: Vec<Option<String>> = app
-        .positions
-        .iter()
-        .map(|p| {
-            // Prefer the in-memory market list (full timestamp) for markets still
-            // loaded; fall back to the position's own date-only end_date, which
-            // covers expired/low-volume markets.
-            app.markets
-                .iter()
-                .find(|m| m.condition_id == p.market_id)
-                .and_then(|m| m.end_date.clone())
-                .or_else(|| p.end_date.clone())
-        })
-        .collect();
+    let listed: Vec<&Position> = visible.iter().map(|&i| &app.positions[i]).collect();
+    let end_dates: Vec<Option<String>> = listed.iter().map(|p| position_end_date(app, p)).collect();
 
-    let (header, items) = build_position_items(&app.positions, area.width as usize, &end_dates);
+    let (header, items) = build_position_items(&listed, area.width as usize, &end_dates);
     f.render_widget(Paragraph::new(header), inner_chunks[0]);
 
     let list = List::new(items)
@@ -275,7 +354,7 @@ fn render_positions(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn build_position_items(
-    positions: &[Position],
+    positions: &[&Position],
     area_width: usize,
     end_dates: &[Option<String>],
 ) -> (Line<'static>, Vec<ListItem<'static>>) {
@@ -287,6 +366,8 @@ fn build_position_items(
         size_num: String,
         avg_str: String,
         cur_str: String,
+        value_str: String,
+        return_str: String,
         pnl_str: String,
         pnl_color: Color,
         cur_color: Color,
@@ -319,7 +400,7 @@ fn build_position_items(
         .iter()
         .zip(end_dates.iter())
         .map(|(p, ed)| {
-            let pnl_str = crate::tui::format_signed_pnl(p.unrealized_pnl);
+            let pnl_str = crate::tui::format_signed_usd(p.unrealized_pnl);
             let (status, status_color) = compute_status(p, ed.as_deref());
             PRow {
                 question: p.market_question.clone(),
@@ -327,6 +408,13 @@ fn build_position_items(
                 size_num: format!("{:.2}", p.size),
                 avg_str: format!("{:.4}", p.avg_price),
                 cur_str: format!("{:.4}", p.current_price),
+                value_str: format!("${:.2}", p.size * p.current_price),
+                // Price move since entry; no entry price, no percentage.
+                return_str: if p.avg_price > 0.0 {
+                    format!("{:+.1}%", (p.current_price / p.avg_price - 1.0) * 100.0)
+                } else {
+                    "—".to_string()
+                },
                 pnl_str,
                 pnl_color: if p.unrealized_pnl >= 0.0 {
                     theme::GREEN
@@ -369,6 +457,18 @@ fn build_position_items(
         .max()
         .unwrap_or(10)
         .max("Cur".len());
+    let max_value = rows
+        .iter()
+        .map(|r| r.value_str.len())
+        .max()
+        .unwrap_or(0)
+        .max("Value".len());
+    let max_return = rows
+        .iter()
+        .map(|r| r.return_str.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max("Return".len());
     let max_pnl = rows
         .iter()
         .map(|r| r.pnl_str.len())
@@ -378,9 +478,12 @@ fn build_position_items(
     // ── Responsive layout ────────────────────────────────────────────────────
     // Line content is indent(2) + columns joined by a separator; borders(2) and
     // the highlight symbol "▸ "(2) come off the panel width. As the window
-    // narrows: drop Avg → compact (2-space separators, Outcome capped, status
-    // without " left") → drop Shares → drop Status. Cur and P&L always stay.
+    // narrows: drop Value (Shares × Cur) → drop Avg → drop Return → compact
+    // (2-space separators, Outcome capped, status without " left") → drop
+    // Shares → drop Status. Cur and P&L always stay. Value and Return are
+    // extras: they only show while the market name keeps Q_MIN_EXTRAS columns.
     const Q_MIN: usize = 20;
+    const Q_MIN_EXTRAS: usize = 36;
     const OUTCOME_CAP: usize = 10;
     let short_status = |s: &str| s.trim_end_matches(" left").to_string();
     let status_w_full = status_width.max("Status".len());
@@ -393,15 +496,18 @@ fn build_position_items(
     let size_hdr_w = max_size.max("Shares".len());
     let avail = area_width.saturating_sub(4);
 
-    // (show_avg, compact, show_shares, show_status)
-    let tiers = [
-        (true, false, true, true),
-        (false, false, true, true),
-        (false, true, true, true),
-        (false, true, false, true),
-        (false, true, false, false),
+    // (show_value, show_return, show_avg, compact, show_shares, show_status)
+    type Tier = (bool, bool, bool, bool, bool, bool);
+    let tiers: [Tier; 7] = [
+        (true, true, true, false, true, true),
+        (false, true, true, false, true, true),
+        (false, true, false, false, true, true),
+        (false, false, false, false, true, true),
+        (false, false, false, true, true, true),
+        (false, false, false, true, false, true),
+        (false, false, false, true, false, false),
     ];
-    let fixed_for = |&(avg, compact, shares, status): &(bool, bool, bool, bool)| -> usize {
+    let fixed_for = |&(value, ret, avg, compact, shares, status): &Tier| -> usize {
         let sep = if compact { 2 } else { 4 };
         let outcome_w = if compact {
             max_outcome.min(OUTCOME_CAP)
@@ -423,13 +529,19 @@ fn build_position_items(
         if avg {
             w += sep + max_avg;
         }
+        if value {
+            w += sep + max_value;
+        }
+        if ret {
+            w += sep + max_return;
+        }
         w + badge_width
     };
     let tier = tiers
         .iter()
-        .find(|t| fixed_for(t) + Q_MIN <= avail)
+        .find(|t| fixed_for(t) + if t.0 || t.1 { Q_MIN_EXTRAS } else { Q_MIN } <= avail)
         .unwrap_or(&tiers[tiers.len() - 1]);
-    let &(show_avg, compact, show_shares, show_status) = tier;
+    let &(show_value, show_return, show_avg, compact, show_shares, show_status) = tier;
     let q_width = avail.saturating_sub(fixed_for(tier)).max(8);
     let outcome_w = if compact {
         max_outcome.min(OUTCOME_CAP)
@@ -473,6 +585,17 @@ fn build_position_items(
     }
     header_spans.push(Span::raw(hdr_sep));
     header_spans.push(Span::styled(pad_left("Cur".to_string(), max_cur), dim));
+    if show_value {
+        header_spans.push(Span::raw(hdr_sep));
+        header_spans.push(Span::styled(pad_left("Value".to_string(), max_value), dim));
+    }
+    if show_return {
+        header_spans.push(Span::raw(hdr_sep));
+        header_spans.push(Span::styled(
+            pad_left("Return".to_string(), max_return),
+            dim,
+        ));
+    }
     header_spans.push(Span::raw(hdr_sep));
     header_spans.push(Span::styled(pad_left("P&L".to_string(), max_pnl), dim));
     let header = Line::from(header_spans);
@@ -521,6 +644,20 @@ fn build_position_items(
                 pad_left(r.cur_str, max_cur),
                 Style::default().fg(r.cur_color),
             ));
+            if show_value {
+                spans.push(Span::styled(sep, very_dim));
+                spans.push(Span::styled(
+                    pad_left(r.value_str, max_value),
+                    Style::default().fg(theme::TEXT),
+                ));
+            }
+            if show_return {
+                spans.push(Span::styled(sep, very_dim));
+                spans.push(Span::styled(
+                    pad_left(r.return_str, max_return),
+                    Style::default().fg(r.pnl_color),
+                ));
+            }
             spans.push(Span::styled(sep, very_dim));
             spans.push(Span::styled(
                 pad_left(r.pnl_str, max_pnl),
@@ -576,9 +713,10 @@ fn compute_status(p: &Position, end: Option<&str>) -> (String, Color) {
     }
 }
 
-/// Parse an end-date string and return a human-readable "Xd Yh left" / "Xh Ym left" / "Ym left" label plus its colour.
-fn format_expiry(end: &str) -> (String, Color) {
-    let dt: Option<DateTime<Local>> = DateTime::parse_from_rfc3339(end)
+/// Parse a market end date: a full RFC 3339 timestamp, or a bare date taken
+/// as midnight UTC.
+fn parse_end(end: &str) -> Option<DateTime<Local>> {
+    DateTime::parse_from_rfc3339(end)
         .map(|dt| dt.with_timezone(&Local))
         .ok()
         .or_else(|| {
@@ -586,9 +724,12 @@ fn format_expiry(end: &str) -> (String, Color) {
                 .ok()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
                 .map(|ndt| Utc.from_utc_datetime(&ndt).with_timezone(&Local))
-        });
+        })
+}
 
-    match dt {
+/// Parse an end-date string and return a human-readable "Xd Yh left" / "Xh Ym left" / "Ym left" label plus its colour.
+fn format_expiry(end: &str) -> (String, Color) {
+    match parse_end(end) {
         None => (String::new(), theme::VERY_DIM),
         Some(dt) => {
             let now = Local::now();
@@ -1119,8 +1260,8 @@ mod tests {
         let rows = screen_rows(&mut app_with_positions(), 80, 24);
         let text = rows.join("\n");
         assert!(rows.iter().any(|r| r.contains("Cur") && r.contains("P&L")));
-        assert!(text.contains("-10.9999"), "{text}");
-        assert!(text.contains("+1.8965"), "{text}");
+        assert!(text.contains("-$11.00"), "{text}");
+        assert!(text.contains("+$1.90"), "{text}");
         // Avg is the first column to go; Shares and Status still fit.
         assert!(!text.contains("Avg"), "{text}");
         assert!(text.contains("Shares") && text.contains("Status"), "{text}");
@@ -1264,6 +1405,145 @@ mod tests {
                 .position(|r| r.contains("Realized P&L"))
                 .unwrap();
             assert!(rows[i + 1].contains("—"), "{w}x{h}: {}", rows[i + 1]);
+        }
+    }
+
+    /// A position resolved against its outcome: worthless, nothing to redeem.
+    fn settled_loss(question: &str) -> Position {
+        Position {
+            market_question: question.to_string(),
+            unrealized_pnl: -5.0,
+            ..pos(true, Some(false), 0.0)
+        }
+    }
+
+    #[test]
+    fn value_and_return_columns_show_on_wide_windows_only() {
+        let mut app = app_with_positions();
+        app.positions_list_state.select(Some(0));
+
+        // 12.76 shares × 0.54 = $6.89; 0.54 against an 0.8623 entry = -37.4%.
+        let rows = window_rows(&mut app, 170, 42);
+        let header = rows.iter().find(|r| r.contains("Outcome")).unwrap();
+        for col in ["Shares", "Avg", "Cur", "Value", "Return", "P&L"] {
+            assert!(header.contains(col), "170x42 missing {col}: {header}");
+        }
+        let row = rows.iter().find(|r| r.contains("Brisbane")).unwrap();
+        for cell in ["0.5400", "$6.89", "-37.4%", "-$11.00"] {
+            assert!(row.contains(cell), "170x42 missing {cell}: {row}");
+        }
+
+        // 140 columns: Value (Shares × Cur) gives way so the market name is
+        // not cut short; Return stays.
+        let rows = window_rows(&mut app, 140, 42);
+        let header = rows.iter().find(|r| r.contains("Outcome")).unwrap();
+        assert!(
+            header.contains("Return") && !header.contains("Value"),
+            "{header}"
+        );
+        let row = rows.iter().find(|r| r.contains("Brisbane")).unwrap();
+        for cell in ["Tristan Schoolkate vs Cruz", "0.8623", "-37.4%", "-$11.00"] {
+            assert!(row.contains(cell), "140x42 missing {cell}: {row}");
+        }
+
+        // Narrower windows give the room to the market; Cur and P&L stay.
+        for (w, h) in [(80, 24), (100, 30)] {
+            let rows = window_rows(&mut app, w, h);
+            let header = rows.iter().find(|r| r.contains("Outcome")).unwrap();
+            assert!(
+                header.contains("Cur") && header.ends_with("P&L│"),
+                "{header}"
+            );
+            assert!(
+                !header.contains("Value") && !header.contains("Return"),
+                "{w}x{h}: {header}"
+            );
+            let row = rows.iter().find(|r| r.contains("Brisbane")).unwrap();
+            assert!(
+                row.contains("0.5400") && row.contains("-$11.00"),
+                "{w}x{h}: {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn settled_losses_are_hidden_and_counted_in_the_title() {
+        for (w, h) in SIZES {
+            let mut app = app_with_positions();
+            app.positions.push(settled_loss("Will it rain in Graz?"));
+            app.positions.push(settled_loss("Will it snow in Linz?"));
+            app.positions_list_state.select(Some(0));
+
+            let text = window_rows(&mut app, w, h).join("\n");
+            assert!(text.contains("· 2 settled hidden"), "{w}x{h}:\n{text}");
+            assert!(
+                !text.contains("Graz") && !text.contains("lost"),
+                "{w}x{h}:\n{text}"
+            );
+            // The summary still counts all four: hiding a row is not selling it.
+            assert!(text.contains("Brisbane"), "{w}x{h}:\n{text}");
+
+            app.show_settled_losses = true;
+            let text = window_rows(&mut app, w, h).join("\n");
+            assert!(!text.contains("settled hidden"), "{w}x{h}:\n{text}");
+            assert!(
+                text.contains("Graz") && text.contains("lost"),
+                "{w}x{h}:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_settled_losses_left_says_how_to_show_them() {
+        let mut app = crate::tui::test_app();
+        app.positions = vec![settled_loss("Will it rain in Graz?")];
+        let text = window_rows(&mut app, 80, 24).join("\n");
+        assert!(text.contains("· 1 settled hidden"), "{text}");
+        assert!(
+            text.contains("No open positions — press l to show the settled losses."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn exposure_groups_current_value_by_time_to_market_end() {
+        let in_hours = |h: i64| (Utc::now() + chrono::Duration::hours(h)).to_rfc3339();
+        let mut app = crate::tui::test_app();
+        // Each open position is 10 shares at 0.50 = $5.00.
+        let open = |end: Option<String>| Position {
+            end_date: end,
+            ..pos(false, None, 0.5)
+        };
+        app.positions = vec![
+            open(Some(in_hours(2))),
+            open(Some(in_hours(23))),
+            open(Some(in_hours(72))),
+            open(Some("2099-01-01".to_string())),
+            open(None),
+            // Past its end date and a closed winner: both await a payout.
+            open(Some(in_hours(-5))),
+            pos(true, Some(true), 1.0),
+            // A settled loss is worth nothing wherever it is counted.
+            settled_loss("q"),
+        ];
+        let buckets = exposure_by_expiry(&app);
+        let rounded: Vec<(&str, f64)> = buckets.iter().map(|&(l, v)| (l, v.round())).collect();
+        assert_eq!(
+            rounded,
+            [
+                ("<24h", 10.0),
+                ("<7d", 5.0),
+                ("later", 10.0),
+                ("ended", 15.0)
+            ]
+        );
+
+        for (w, h) in SIZES {
+            let text = window_rows(&mut app, w, h).join("\n");
+            assert!(
+                text.contains("Expiry  <24h $10 · <7d $5 · later $10 · ended $15"),
+                "{w}x{h}:\n{text}"
+            );
         }
     }
 }

@@ -28,6 +28,13 @@ pub(super) fn handle_positions_key(
             tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
             tasks::spawn_load_history(client, tx.clone());
         }
+        // l — show or hide settled losses; the cursor stays on its position
+        KeyCode::Char('l') => {
+            let selected = app.selected_position();
+            app.show_settled_losses = !app.show_settled_losses;
+            app.select_position(selected);
+            app.save_ui_state();
+        }
         // h — bottom panel: open orders ↔ trade history
         KeyCode::Char('h') => {
             app.positions_show_history = !app.positions_show_history;
@@ -46,7 +53,7 @@ pub(super) fn handle_positions_key(
                     app.orders_list_state.select(Some((i + 1).min(len - 1)));
                 }
             } else {
-                let len = app.positions.len();
+                let len = app.visible_positions().len();
                 if len > 0 {
                     let i = app.positions_list_state.selected().unwrap_or(0);
                     app.positions_list_state.select(Some((i + 1).min(len - 1)));
@@ -83,17 +90,17 @@ pub(super) fn handle_positions_key(
             app.screen_stack.push(Screen::CancelAllConfirm);
         }
         KeyCode::Char('b') if !app.positions_focus_orders => {
-            if let Some(idx) = app.positions_list_state.selected() {
+            if let Some(idx) = app.selected_position() {
                 open_order_from_position(app, &client, tx, idx, Side::Buy, false);
             }
         }
         KeyCode::Char('s') if !app.positions_focus_orders => {
-            if let Some(idx) = app.positions_list_state.selected() {
+            if let Some(idx) = app.selected_position() {
                 open_order_from_position(app, &client, tx, idx, Side::Sell, false);
             }
         }
         KeyCode::Char('x') if !app.positions_focus_orders => {
-            if let Some(idx) = app.positions_list_state.selected() {
+            if let Some(idx) = app.selected_position() {
                 if let Some(pos) = app.positions.get(idx) {
                     if pos.protocol_v2 {
                         app.set_error_flash(V2_POSITION_REFUSED);
@@ -125,7 +132,7 @@ pub(super) fn handle_positions_key(
         }
         // R — redeem highlighted position (only if redeemable)
         KeyCode::Char('R') if !app.positions_focus_orders => {
-            if let Some(idx) = app.positions_list_state.selected() {
+            if let Some(idx) = app.selected_position() {
                 if let Some(pos) = app.positions.get(idx) {
                     if pos.redeemable {
                         app.redeem_confirm_pos_idx = Some(idx);
@@ -147,7 +154,7 @@ pub(super) fn handle_positions_key(
         }
         // Enter — open market detail for the selected position
         KeyCode::Enter if !app.positions_focus_orders => {
-            if let Some(idx) = app.positions_list_state.selected() {
+            if let Some(idx) = app.selected_position() {
                 if let Some(pos) = app.positions.get(idx) {
                     let condition_id = pos.market_id.clone();
                     let token_id = pos.token_id.clone();

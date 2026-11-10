@@ -221,7 +221,7 @@ SQLite at `$XDG_DATA_HOME/poly/poly.db`. Tables: `snapshots`, `resolutions`, `ne
 ## Persistence (`persist.rs`)
 
 JSON files in `$XDG_DATA_HOME/poly/`:
-- `ui_state.json` — sort/filter/category preferences (survives restarts)
+- `ui_state.json` — sort/filter/category preferences and the Positions settled-loss toggle (survives restarts)
 - `snapshot_meta.json` — last snapshot timestamp + count, plus the `started_at` claim that keeps the TUI and `poly collect` from snapshotting the same hour twice (`claim_snapshot`)
 - `watchlist.json` — starred condition IDs (versioned format)
 

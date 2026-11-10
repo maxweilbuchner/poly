@@ -17,6 +17,10 @@ pub(super) fn handle_balance_key(
             app.loading = true;
             tasks::spawn_load_balance(client, tx.clone());
         }
+        // t — net-worth chart range: 1d → 1w → 1m → all
+        KeyCode::Char('t') => {
+            app.net_worth_range = app.net_worth_range.next();
+        }
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);

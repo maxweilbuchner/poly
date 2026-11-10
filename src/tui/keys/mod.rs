@@ -363,6 +363,138 @@ mod tests {
         }
     }
 
+    /// Four positions, the first and third settled losses: with those hidden
+    /// the list shows `open` (row 0) and `won` (row 1).
+    fn app_with_hidden_losses() -> App {
+        let p = |token: &str, closed: bool, won: Option<bool>| crate::types::Position {
+            market_id: format!("0x{token}"),
+            market_question: "q".into(),
+            outcome: token.into(),
+            token_id: token.into(),
+            size: 10.0,
+            avg_price: 0.5,
+            current_price: 0.5,
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: false,
+            market_closed: closed,
+            won,
+            redeemable: won == Some(true),
+            protocol_v2: false,
+        };
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.positions = vec![
+            p("lost1", true, Some(false)),
+            p("open", false, None),
+            p("lost2", true, Some(false)),
+            p("won", true, Some(true)),
+        ];
+        app.positions_list_state.select(Some(0));
+        app
+    }
+
+    #[tokio::test]
+    async fn position_keys_act_on_the_row_shown_when_losses_are_hidden() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        // Row 0 on screen is `open`, which is positions[1].
+        let mut app = app_with_hidden_losses();
+        handle_key(&mut app, key(KeyCode::Char('x')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::CloseConfirm));
+        assert_eq!(app.close_confirm_pos_idx, Some(1));
+        assert_eq!(app.order_form.token_id, "open");
+
+        let mut app = app_with_hidden_losses();
+        handle_key(&mut app, key(KeyCode::Char('s')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        assert_eq!(app.order_form.token_id, "open");
+
+        // R on row 0 must refuse: `open` is not redeemable. Reading
+        // positions[0] or [1] by mistake would also refuse, so go on to row 1.
+        let mut app = app_with_hidden_losses();
+        handle_key(&mut app, key(KeyCode::Char('R')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+
+        // Row 1 on screen is `won`, positions[3]; positions[1] is not
+        // redeemable, so R only opens the dialog if the row was mapped.
+        handle_key(&mut app, key(KeyCode::Char('j')), test_client(), &tx);
+        handle_key(&mut app, key(KeyCode::Char('R')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::RedeemConfirm));
+        assert_eq!(app.redeem_confirm_pos_idx, Some(3));
+
+        // The cursor stops at the last row shown, not the last position held.
+        let mut app = app_with_hidden_losses();
+        for _ in 0..5 {
+            handle_key(&mut app, key(KeyCode::Char('j')), test_client(), &tx);
+        }
+        assert_eq!(app.positions_list_state.selected(), Some(1));
+        handle_key(&mut app, key(KeyCode::Char('x')), test_client(), &tx);
+        assert_eq!(app.order_form.token_id, "won");
+    }
+
+    #[tokio::test]
+    async fn position_keys_act_on_the_row_shown_when_losses_are_listed() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = app_with_hidden_losses();
+        app.show_settled_losses = true;
+        // Row 1 is `open` again, row 3 `won`.
+        app.positions_list_state.select(Some(1));
+        handle_key(&mut app, key(KeyCode::Char('x')), test_client(), &tx);
+        assert_eq!(app.order_form.token_id, "open");
+        app.screen_stack.pop();
+        app.positions_list_state.select(Some(3));
+        handle_key(&mut app, key(KeyCode::Char('R')), test_client(), &tx);
+        assert_eq!(app.redeem_confirm_pos_idx, Some(3));
+    }
+
+    // The `l` key itself also writes ui_state.json, so the cursor logic it
+    // runs is exercised here without the key.
+    #[test]
+    fn toggling_settled_losses_keeps_the_cursor_on_its_position() {
+        let mut app = app_with_hidden_losses();
+        app.positions_list_state.select(Some(1)); // `won`
+        let selected = app.selected_position();
+        assert_eq!(selected, Some(3));
+
+        app.show_settled_losses = true;
+        app.select_position(selected);
+        assert_eq!(app.positions_list_state.selected(), Some(3));
+
+        // Cursor on a loss, then hide them: it falls back onto a listed row.
+        app.positions_list_state.select(Some(2)); // `lost2`
+        let selected = app.selected_position();
+        app.show_settled_losses = false;
+        app.select_position(selected);
+        assert_eq!(app.positions_list_state.selected(), Some(1));
+        assert_eq!(app.selected_position(), Some(3));
+
+        // Nothing listed: no cursor, and no position for a key to act on.
+        app.positions.retain(|p| p.is_settled_loss());
+        app.select_position(None);
+        assert_eq!(app.positions_list_state.selected(), None);
+        assert_eq!(app.selected_position(), None);
+    }
+
+    #[tokio::test]
+    async fn t_on_balance_cycles_the_chart_range() {
+        use crate::tui::ChartRange;
+        let mut app = test_app();
+        app.active_tab = Tab::Balance;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(app.net_worth_range, ChartRange::All);
+        for expected in [
+            ChartRange::Day,
+            ChartRange::Week,
+            ChartRange::Month,
+            ChartRange::All,
+        ] {
+            handle_key(&mut app, key(KeyCode::Char('t')), test_client(), &tx);
+            assert_eq!(app.net_worth_range, expected);
+        }
+    }
+
     #[tokio::test]
     async fn h_swaps_orders_for_history_and_scrolls_it() {
         let mut app = test_app();

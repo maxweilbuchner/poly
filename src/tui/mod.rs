@@ -184,6 +184,7 @@ async fn run_app(
     app.prob_custom = ui_state.prob_custom;
     app.volume_custom = ui_state.volume_custom;
     app.category_filter = ui_state.category_filter;
+    app.show_settled_losses = ui_state.show_settled_losses;
 
     // Auto-show setup wizard on first launch when no credentials are configured.
     if !crate::setup::has_config() && !client.has_credentials() {
@@ -345,6 +346,7 @@ pub fn test_app() -> App {
         positions_focus_orders: false,
         positions_list_state: ratatui::widgets::ListState::default(),
         orders_list_state: ratatui::widgets::ListState::default(),
+        show_settled_losses: false,
         positions_show_history: false,
         fills: Vec::new(),
         fills_loaded: false,
@@ -356,6 +358,7 @@ pub fn test_app() -> App {
         net_worth_history: Vec::new(),
         net_worth_last_at: None,
         net_worth_in_progress: false,
+        net_worth_range: ChartRange::default(),
         flash: None,
         order_form: OrderForm::default(),
         filtered_indices: Vec::new(),

@@ -29,6 +29,10 @@ pub struct UiState {
     pub prob_custom: Option<(f64, f64)>,
     #[serde(default)]
     pub volume_custom: Option<f64>,
+    /// Positions tab: list settled losses too. Absent in files written before
+    /// the toggle existed, which load as `false` (hidden).
+    #[serde(default)]
+    pub show_settled_losses: bool,
 }
 
 /// `$XDG_DATA_HOME/poly/ui_state.json`, falling back to `~/.local/share/poly/ui_state.json`.
@@ -54,8 +58,9 @@ pub fn load_ui_state() -> UiState {
         // Written by a newer binary — fall back to defaults rather than corrupt app state.
         return UiState::default();
     }
-    // v0 and v1 have identical field schemas (fields added since are optional);
-    // just deserialize.
+    // v0 and v1 have identical field schemas; just deserialize. Fields added
+    // since carry `#[serde(default)]`, so the version stays 1 and binaries
+    // without them keep reading the file.
     serde_json::from_value(value).unwrap_or_default()
 }
 

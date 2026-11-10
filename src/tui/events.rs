@@ -253,9 +253,8 @@ pub(super) fn handle_event(
             app.positions = positions;
             app.positions_refreshed_at = Some(Instant::now());
             app.last_error = None;
-            if app.positions_list_state.selected().is_none() && !app.positions.is_empty() {
-                app.positions_list_state.select(Some(0));
-            }
+            // Keep the cursor on its row, pulled back onto the rows now listed.
+            app.select_position(None);
         }
 
         AppEvent::OrdersLoaded(orders) => {

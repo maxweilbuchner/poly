@@ -179,6 +179,14 @@ pub struct Position {
     pub protocol_v2: bool,
 }
 
+impl Position {
+    /// Resolved against this outcome: worth nothing, nothing to redeem. The
+    /// tokens stay in the wallet, so the API keeps listing the position.
+    pub fn is_settled_loss(&self) -> bool {
+        self.market_closed && self.won == Some(false)
+    }
+}
+
 /// One executed trade of a wallet, from Data API v2 `/v2/trades`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Fill {

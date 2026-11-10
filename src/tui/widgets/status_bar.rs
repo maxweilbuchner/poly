@@ -285,6 +285,7 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 push_hint(&mut s, "b/s", "trade");
                 push_hint(&mut s, "x", "close");
                 push_hint(&mut s, "R", "redeem");
+                push_hint(&mut s, "l", "settled");
                 push_hint(&mut s, "h", h_label);
             } else if app.positions_show_history {
                 push_hint(&mut s, "↑↓", "scroll");
@@ -300,6 +301,7 @@ fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "?", "help");
         }
         Tab::Balance => {
+            push_hint(&mut s, "t", "chart range");
             push_hint(&mut s, "r", "refresh");
             push_hint(&mut s, "q", "menu");
             push_hint(&mut s, "?", "help");

@@ -42,6 +42,7 @@ fn ui_state_round_trip() {
             prob_filter: ProbFilter::Prob80_98,
             volume_filter: VolumeFilter::K100,
             category_filter: Some("crypto".to_string()),
+            show_settled_losses: true,
             ..Default::default()
         };
         save_ui_state(&state);
@@ -64,6 +65,27 @@ fn ui_state_round_trip() {
             format!("{:?}", loaded.volume_filter)
         );
         assert_eq!(loaded.category_filter, Some("crypto".to_string()));
+        assert!(loaded.show_settled_losses);
+    });
+}
+
+// A file written before the settled-loss toggle existed keeps every saved
+// filter and loads the toggle as off (settled losses hidden).
+#[test]
+fn ui_state_without_settled_loss_toggle_still_loads() {
+    with_temp_data_dir(|| {
+        let dir = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("poly");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ui_state.json"),
+            r#"{"version":1,"sort_mode":"EndDate","date_filter":"Week","prob_filter":"All","volume_filter":"K10","category_filter":"Sports"}"#,
+        )
+        .unwrap();
+        let loaded = load_ui_state();
+        assert_eq!(format!("{:?}", loaded.sort_mode), "EndDate");
+        assert_eq!(format!("{:?}", loaded.volume_filter), "K10");
+        assert_eq!(loaded.category_filter, Some("Sports".to_string()));
+        assert!(!loaded.show_settled_losses);
     });
 }
 
