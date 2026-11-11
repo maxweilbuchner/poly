@@ -335,8 +335,8 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 push_hint(&mut s, "Tab", "positions");
                 push_hint(&mut s, "r", "refresh");
             } else {
-                push_hint(&mut s, "c", "cancel");
-                push_hint(&mut s, "C", "cancel all");
+                push_hint(&mut s, "e", "amend");
+                push_hint(&mut s, "c/C", "cancel/all");
                 push_hint(&mut s, "h", h_label);
                 push_hint(&mut s, "Tab", "positions");
             }

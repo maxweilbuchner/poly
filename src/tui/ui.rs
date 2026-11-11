@@ -1184,7 +1184,7 @@ mod tests {
         for (focus, history, hints) in [
             (false, false, ["b/s trade", "l settled", "h history"]),
             (false, true, ["x close", "R redeem", "h orders"]),
-            (true, false, ["C cancel all", "h history", "Tab positions"]),
+            (true, false, ["e amend", "c/C cancel/all", "Tab positions"]),
             (true, true, ["↑↓ scroll", "h orders", "r refresh"]),
         ] {
             let mut app = test_app();
