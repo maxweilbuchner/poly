@@ -399,6 +399,7 @@ pub fn test_app() -> App {
         list_ws_connected: None,
         live_quotes: Default::default(),
         list_order_stale: false,
+        reload_anchor: None,
         list_resorted_at: None,
         list_nav_at: None,
         loading: false,
@@ -1235,6 +1236,61 @@ mod tests {
         ];
         events::handle_event(&mut app, AppEvent::MarketsAppended(more, true), client, &tx);
         assert_eq!(ids(&app), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_cursor_on_its_market_under_every_sort() {
+        let client = Arc::new(PolyClient::new_test("http://x", "http://x", "http://x"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let priced = |id: &str, volume: f64, yes: f64| {
+            let mut m = test_market(id, id, volume);
+            m.outcomes[0].price = yes;
+            m
+        };
+        let cursor_id = |app: &App| app.selected_row_market().map(|m| m.condition_id.clone());
+        for sort in [SortMode::Volume, SortMode::Probability] {
+            let mut app = test_app();
+            app.sort_mode = sort.clone();
+            // Probability order: 0xa 0.9, 0xb 0.6, 0xc 0.3. Volume order the same.
+            let page = |a: f64, b: f64, c: f64| {
+                vec![
+                    priced("0xa", 3.0, a),
+                    priced("0xb", 2.0, b),
+                    priced("0xc", 1.0, c),
+                ]
+            };
+            let load = |app: &mut App, markets, is_final| {
+                let ev = AppEvent::MarketsLoaded(markets, is_final);
+                events::handle_event(app, ev, Arc::clone(&client), &tx);
+            };
+            load(&mut app, page(0.9, 0.6, 0.3), true);
+            app.market_list_state.select(Some(1));
+            assert_eq!(cursor_id(&app).as_deref(), Some("0xb"));
+
+            // 0xb's price and volume pass 0xa's: it moves to the top.
+            let moved = vec![
+                priced("0xa", 3.0, 0.5),
+                priced("0xb", 4.0, 0.7),
+                priced("0xc", 1.0, 0.3),
+            ];
+            load(&mut app, moved.clone(), true);
+            assert_eq!(cursor_id(&app).as_deref(), Some("0xb"), "{sort:?}");
+
+            // The reload comes in two pages and 0xb is on the second.
+            app.market_list_state.select(Some(0));
+            assert_eq!(cursor_id(&app).as_deref(), Some("0xb"));
+            load(&mut app, vec![moved[0].clone()], false);
+            let rest = vec![moved[1].clone(), moved[2].clone()];
+            let ev = AppEvent::MarketsAppended(rest, true);
+            events::handle_event(&mut app, ev, Arc::clone(&client), &tx);
+            assert_eq!(cursor_id(&app).as_deref(), Some("0xb"), "{sort:?} paged");
+
+            // A market that is gone falls back to the old index.
+            let at = app.market_list_state.selected();
+            let gone = vec![priced("0xa", 3.0, 0.9), priced("0xc", 1.0, 0.3)];
+            load(&mut app, gone, true);
+            assert_eq!(app.market_list_state.selected(), at, "{sort:?}");
+        }
     }
 
     // ── Positions focus toggle ───────────────────────────────────────────────

@@ -157,6 +157,7 @@ pub(super) fn handle_event(
             // two pages — dedup here as the append path does.
             app.market_id_set.clear();
             markets.retain(|m| app.market_id_set.insert(m.condition_id.clone()));
+            let anchor = app.reload_anchor();
             app.markets = markets;
             // A reload replaces the list; markets found by the search that is
             // still showing are not part of it and would vanish.
@@ -168,7 +169,7 @@ pub(super) fn handle_event(
             app.merge_markets(event_extra);
             // Gamma's quotes are older than the ones the feed just sent.
             app.keep_live_quotes();
-            app.rebuild_filter();
+            app.rebuild_at_anchor(anchor, !is_final);
             app.loading = false;
             app.markets_loading_more = !is_final;
             app.last_error = None;
@@ -182,13 +183,14 @@ pub(super) fn handle_event(
         }
 
         AppEvent::MarketsAppended(more, is_final) => {
+            let anchor = if is_final { app.reload_anchor() } else { None };
             app.merge_markets(more);
             app.keep_live_quotes();
             app.check_alerts(&Default::default());
             // Only pay the O(n log n) rebuild cost once per final batch,
             // not on every intermediate 100-market page.
             if is_final {
-                app.rebuild_filter();
+                app.rebuild_at_anchor(anchor, false);
                 app.markets_loading_more = false;
                 app.markets_refreshed_at = Some(Instant::now());
             }

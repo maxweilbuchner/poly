@@ -614,6 +614,9 @@ pub struct App {
     pub live_quotes: HashMap<String, (Instant, Quote)>,
     /// The feed has moved prices since the list was last sorted by them.
     pub list_order_stale: bool,
+    /// The row the cursor was on when a multi-page reload began, and the index
+    /// it was left at, so the later pages can put the cursor back on it.
+    pub reload_anchor: Option<(usize, (bool, String))>,
     /// When the Markets list was last re-sorted for live prices.
     pub list_resorted_at: Option<Instant>,
     /// When a key last moved the Markets selection.
@@ -829,6 +832,7 @@ impl App {
             list_ws_connected: None,
             live_quotes: HashMap::new(),
             list_order_stale: false,
+            reload_anchor: None,
             list_resorted_at: None,
             list_nav_at: None,
 
@@ -1449,18 +1453,50 @@ impl App {
     /// `rebuild_filter`, with the selection kept on the row it was on (the
     /// same market, or the same event) rather than at the same index.
     fn rebuild_keeping_selection(&mut self) {
-        let selected = self.selected_row().map(|r| {
+        let selected = self.selected_key();
+        self.rebuild_filter();
+        self.select_key(selected.as_ref());
+    }
+
+    /// Key of the selected row (see `row_key`), owned so it outlives a rebuild.
+    fn selected_key(&self) -> Option<(bool, String)> {
+        self.selected_row().map(|r| {
             let (event, key) = self.row_key(r);
             (event, key.to_string())
-        });
-        self.rebuild_filter();
-        let row = selected.and_then(|(event, key)| {
+        })
+    }
+
+    /// Move the selection to the row with `key`; stays put when it is gone.
+    fn select_key(&mut self, key: Option<&(bool, String)>) {
+        let row = key.and_then(|(event, key)| {
             self.list_rows
                 .iter()
-                .position(|r| self.row_key(r) == (event, key.as_str()))
+                .position(|r| self.row_key(r) == (*event, key.as_str()))
         });
         if row.is_some() {
             self.market_list_state.select(row);
+        }
+    }
+
+    /// The row to hold the cursor on across a list reload: the one an earlier
+    /// page of this reload anchored, unless the cursor has moved since.
+    /// Call before the reload replaces or extends `markets`.
+    pub fn reload_anchor(&mut self) -> Option<(bool, String)> {
+        match self.reload_anchor.take() {
+            Some((idx, key)) if self.market_list_state.selected() == Some(idx) => Some(key),
+            _ => self.selected_key(),
+        }
+    }
+
+    /// `rebuild_filter` for a reload batch, with the cursor back on `anchor`.
+    /// A market the batch lacks keeps the old index; `more` pages still to come
+    /// may bring it, so the anchor is kept for them.
+    pub fn rebuild_at_anchor(&mut self, anchor: Option<(bool, String)>, more: bool) {
+        self.rebuild_filter();
+        self.select_key(anchor.as_ref());
+        if more {
+            let at = self.market_list_state.selected().unwrap_or(0);
+            self.reload_anchor = anchor.map(|key| (at, key));
         }
     }
 
