@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The quit menu shows its items at every window size.** It was sized as a share of the window and came up empty on short ones.
 - **Help, the quit menu and confirmation dialogs opened on market detail keep the market behind them** instead of the tab's list.
 - **A manual snapshot pull (`p` on Analytics) says so when another pass is already running** instead of doing nothing.
 - **Cancelling an order reports it when the exchange refuses.** A cancel the exchange answered with "not cancelled" (an order that had already filled, for example) was shown as "Cancelled". Amending an order on a Protocol V2 token now stops before the cancel, like placing one.

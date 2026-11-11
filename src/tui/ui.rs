@@ -145,7 +145,16 @@ pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 }
 
 fn render_root_menu(f: &mut Frame, area: Rect, app: &App) {
-    let modal = centered_rect(38, 14, area);
+    // Sized for its rows, not the window: every item shows at 80x24.
+    let items = root_menu_items(app);
+    let w = 44.min(area.width.saturating_sub(4));
+    let h = (items.len() as u16 + 6).min(area.height.saturating_sub(2));
+    let modal = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + (area.height.saturating_sub(h)) / 2,
+        w,
+        h,
+    );
     f.render_widget(Clear, modal);
 
     let block = Block::bordered()
@@ -168,7 +177,6 @@ fn render_root_menu(f: &mut Frame, area: Rect, app: &App) {
     ])
     .split(inner);
 
-    let items = root_menu_items(app);
     let mut lines = vec![Line::from("")];
     for (i, (label, key_hint, color)) in items.iter().enumerate() {
         if i == app.menu_index {
@@ -1121,6 +1129,10 @@ mod tests {
                 Screen::QuitConfirm,
             ];
             let text = screen_text(&mut app, w, h);
+            assert!(
+                text.contains("Quit") && text.contains("Esc cancel"),
+                "{w}x{h}:\n{text}"
+            );
             assert!(text.contains("Will the detail stay?"), "{w}x{h}:\n{text}");
             assert!(!text.contains(list_marker), "{w}x{h}:\n{text}");
         }
