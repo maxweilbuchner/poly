@@ -39,7 +39,10 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     // Build spinner label (if any). Tab-specific labels tell users what's actually
     // being fetched instead of a generic "fetching…" that lingers without context.
     let spinner_label: Option<String> = if app.loading {
+        // Detail opened over any tab: what loads is the market, not the tab.
+        let over_detail = app.screen_stack.contains(&Screen::MarketDetail);
         let what = match app.active_tab {
+            _ if over_detail => "market",
             Tab::Markets => "markets",
             Tab::Positions => "positions",
             Tab::Balance => "balance",

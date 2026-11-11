@@ -1105,6 +1105,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn loading_label_names_the_market_over_detail() {
+        for tab in [Tab::Markets, Tab::Positions, Tab::Viewer] {
+            let mut app = test_app();
+            app.active_tab = tab.clone();
+            app.loading = true;
+            app.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
+            app.screen_stack.push(Screen::MarketDetail);
+            let rows = screen_rows(&mut app, 140, 42);
+            let status = &rows[40];
+            assert!(status.contains("loading market…"), "{tab:?}: {status}");
+        }
+    }
+
     /// An overlay opened on detail keeps detail behind it.
     #[test]
     fn overlays_draw_over_the_screen_they_were_opened_from() {
