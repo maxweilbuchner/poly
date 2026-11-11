@@ -41,7 +41,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // Render content based on active tab.
     // MarketDetail can be pushed from any tab, so check the screen stack first.
     let content = alerts::render_prompt(f, chunks[1], app);
-    let under = app.screen_stack.iter().rev().nth(1).cloned();
+    // An overlay (alerts, help, the quit menu, a confirm dialog) draws over
+    // the detail it was opened from.
+    let over_detail = app.screen_stack.contains(&Screen::MarketDetail);
     match app.current_screen().cloned() {
         Some(Screen::MarketDetail)
         | Some(Screen::MarketRules)
@@ -49,10 +51,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         | Some(Screen::OrderConfirm) => {
             detail::render(f, content, app);
         }
-        // The alerts overlay draws over the detail it was opened from.
-        Some(Screen::Alerts) if under == Some(Screen::MarketDetail) => {
-            detail::render(f, content, app);
-        }
+        _ if over_detail => detail::render(f, content, app),
         _ => match &app.active_tab {
             Tab::Markets => render_markets_content(f, content, app),
             Tab::Positions => positions::render(f, content, app),
@@ -1098,9 +1097,9 @@ mod tests {
         }
     }
 
-    /// The alerts overlay opened on detail keeps detail behind it.
+    /// An overlay opened on detail keeps detail behind it.
     #[test]
-    fn alerts_overlay_draws_over_the_screen_it_was_opened_from() {
+    fn overlays_draw_over_the_screen_they_were_opened_from() {
         let mut app = test_app();
         let list_marker = "No markets found";
         let mut market = crate::tui::test_market("0xabc", "Will the detail stay?", 1.0);
@@ -1112,6 +1111,15 @@ mod tests {
 
             app.selected_market = Some(market.clone());
             app.screen_stack = vec![Screen::MarketList, Screen::MarketDetail, Screen::Alerts];
+            let text = screen_text(&mut app, w, h);
+            assert!(text.contains("Will the detail stay?"), "{w}x{h}:\n{text}");
+            assert!(!text.contains(list_marker), "{w}x{h}:\n{text}");
+
+            app.screen_stack = vec![
+                Screen::MarketList,
+                Screen::MarketDetail,
+                Screen::QuitConfirm,
+            ];
             let text = screen_text(&mut app, w, h);
             assert!(text.contains("Will the detail stay?"), "{w}x{h}:\n{text}");
             assert!(!text.contains(list_marker), "{w}x{h}:\n{text}");
