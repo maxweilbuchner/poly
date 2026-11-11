@@ -1449,7 +1449,7 @@ mod tests {
         };
         assert!(!meta.due(crate::collect::SNAPSHOT_INTERVAL_SECS));
         for event in [
-            AppEvent::SnapshotSkipped,
+            AppEvent::SnapshotSkipped(false),
             AppEvent::SnapshotMetaLoaded(meta),
         ] {
             events::handle_event(&mut app, event, Arc::clone(&client), &tx);

@@ -582,11 +582,14 @@ pub(super) fn handle_event(
             app.set_error_flash(format!("Snapshot error: {}", msg));
         }
 
-        AppEvent::SnapshotSkipped => {
+        AppEvent::SnapshotSkipped(forced) => {
             // `poly collect` or another TUI ran this pass, or is running it.
             // The meta that follows carries its time; look again in a minute.
             app.snapshot_in_progress = false;
             app.snapshot_retry_at = Some(Instant::now() + Duration::from_secs(60));
+            if forced {
+                app.set_flash("Another snapshot pass is already running");
+            }
         }
 
         AppEvent::AuthChecked(warning) => {

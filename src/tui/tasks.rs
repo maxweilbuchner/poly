@@ -722,7 +722,7 @@ pub fn spawn_snapshot_markets(
         let _claim = match crate::persist::claim_snapshot(interval) {
             Ok(claim) => claim,
             Err(meta) => {
-                let _ = tx.send(AppEvent::SnapshotSkipped);
+                let _ = tx.send(AppEvent::SnapshotSkipped(forced));
                 let _ = tx.send(AppEvent::SnapshotMetaLoaded(meta));
                 return;
             }

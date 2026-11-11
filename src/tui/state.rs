@@ -1893,7 +1893,9 @@ pub enum AppEvent {
     ResolutionsUpdated(usize, Vec<String>),
     SnapshotError(String),
     /// A scheduled snapshot did not start: another process already ran it.
-    SnapshotSkipped,
+    /// Another process holds or already ran this pass; `true` when the pull
+    /// was asked for by hand.
+    SnapshotSkipped(bool),
 
     /// Analytics computation finished.
     AnalyticsComputed(Box<AnalyticsStats>),
