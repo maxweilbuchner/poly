@@ -10,7 +10,7 @@ use ratatui::{
 use super::balance::{make_gridline_values, make_time_labels};
 use crate::tui::widgets::order_book;
 use crate::tui::{theme, App, CHART_RANGES};
-use crate::types::{OrderStatus, PricePoint, Side};
+use crate::types::{PricePoint, Side};
 use ratatui::style::Color;
 
 /// Rows the order-book ladders keep before the chart is allowed its panel:
@@ -147,11 +147,7 @@ fn position_strip(app: &App, area_width: u16) -> Vec<Line<'static>> {
     }
 
     let (mut count, mut buy, mut sell) = (0usize, 0.0, 0.0);
-    for o in app
-        .orders
-        .iter()
-        .filter(|o| o.status == OrderStatus::Live && in_market(&o.asset_id))
-    {
+    for o in app.market_orders() {
         count += 1;
         match o.side {
             Side::Buy => buy += o.original_size - o.size_matched,
@@ -169,6 +165,11 @@ fn position_strip(app: &App, area_width: u16) -> Vec<Line<'static>> {
         }
         resting.push(Span::styled("Orders ", dim));
         resting.push(Span::styled(label, Style::default().fg(theme::BLUE)));
+        // `E` amends them, as `[e]` beside the description opens the rules.
+        resting.push(Span::styled(
+            "  [E] amend",
+            Style::default().fg(theme::VERY_DIM),
+        ));
     }
 
     let width = |spans: &[Span]| -> usize { spans.iter().map(|s| s.content.chars().count()).sum() };
@@ -995,7 +996,7 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::tui::{test_app, test_market};
-    use crate::types::Trade;
+    use crate::types::{OrderStatus, Trade};
     use ratatui::{backend::TestBackend, Terminal};
 
     fn screen_text(app: &mut App, w: u16, h: u16) -> String {

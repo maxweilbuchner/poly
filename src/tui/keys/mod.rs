@@ -31,14 +31,14 @@ pub use modals::root_menu_items;
 use alerts::{handle_alert_prompt_key, handle_alerts_key, open_alerts};
 use analytics::handle_analytics_key;
 use balance::handle_balance_key;
-use detail::{handle_detail_key, handle_rules_key};
+use detail::{handle_amend_picker_key, handle_detail_key, handle_rules_key};
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
 use order::{handle_order_confirm_key, handle_order_key, open_order_form};
 use palette::handle_palette_key;
 use positions::{
     handle_cancel_all_confirm_key, handle_cancel_order_confirm_key, handle_close_confirm_key,
-    handle_positions_key, handle_redeem_all_confirm_key, handle_redeem_confirm_key,
+    handle_positions_key, handle_redeem_all_confirm_key, handle_redeem_confirm_key, open_amend,
 };
 use viewer::handle_viewer_key;
 
@@ -86,6 +86,10 @@ pub(super) fn handle_key(
     }
     if let Some(Screen::MarketRules) = app.current_screen() {
         handle_rules_key(app, key);
+        return false;
+    }
+    if let Some(Screen::AmendPicker) = app.current_screen() {
+        handle_amend_picker_key(app, key, client, tx);
         return false;
     }
     // OrderEntry and CloseConfirm can be pushed from any tab.

@@ -95,6 +95,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `b` buy, `s` sell, `c` copy the market link, `o` open the market on polymarket.com
 - `a` set a price alert on the selected outcome: `>0.65`, `<0.40`, or a bare `0.65` (above or below, whichever side of the current price it is on). It fires once, when the price reaches the level — status-bar message plus terminal bell — and is then kept as triggered; a level the price is already past is refused. Alerts survive restarts and their markets stay priced live while off screen. `A` lists them
 - `e` rules — the full description in a scrollable overlay (`↑↓` / `jk`, `PgUp`/`PgDn`, `Esc` closes)
+- `E` amend one of your resting orders in this market, as `e` does on the Open Orders panel. With one order the order form opens on it; with several a picker lists them (side, outcome, unfilled size @ price — `↑↓` / `jk` select, `Enter` amends, `Esc` closes). Leaving the form, or placing the amendment, returns to market detail
 - `v` select mode — releases the mouse to the terminal so text can be selected and copied natively. The screen stops updating while it is on so a selection isn't wiped by live prices, and scrolling doesn't change the outcome; press `v` again or navigate away to restore
 
 **Order Entry**

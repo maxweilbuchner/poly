@@ -349,13 +349,23 @@ fn open_order_from_position(
     open_order_form(app, client, tx, form);
 }
 
-/// Open the order form on the highlighted resting order: same side, price
-/// and unfilled size, marked as an amendment of it.
+/// Open the order form on the highlighted resting order.
 fn open_amend_from_order(app: &mut App, client: &Arc<PolyClient>, tx: &UnboundedSender<AppEvent>) {
     let selected = app.orders_list_state.selected();
-    let Some(order) = selected.and_then(|i| app.orders.get(i)).cloned() else {
-        return;
-    };
+    if let Some(order) = selected.and_then(|i| app.orders.get(i)).cloned() {
+        open_amend(app, client, tx, order);
+    }
+}
+
+/// Open the order form on a resting order: same side, price and unfilled
+/// size, marked as an amendment of it. Positions and market detail both
+/// amend through here.
+pub(super) fn open_amend(
+    app: &mut App,
+    client: &Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+    order: crate::types::Order,
+) {
     let position = app.positions.iter().find(|p| p.token_id == order.asset_id);
     if position.is_some_and(|p| p.protocol_v2) {
         app.set_error_flash(V2_POSITION_REFUSED);

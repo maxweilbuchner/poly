@@ -237,6 +237,12 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "Esc", "cancel");
             return s;
         }
+        Some(Screen::AmendPicker) => {
+            push_hint(&mut s, "↑↓", "select");
+            push_hint(&mut s, "Enter", "amend");
+            push_hint(&mut s, "Esc", "cancel");
+            return s;
+        }
         Some(Screen::QuitConfirm) => {
             push_hint(&mut s, "y", "quit");
             push_hint(&mut s, "Esc", "cancel");

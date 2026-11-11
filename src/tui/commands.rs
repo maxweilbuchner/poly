@@ -23,6 +23,8 @@ pub enum Ctx {
     AlertPrompt,
     Rules,
     Alerts,
+    /// Choosing which resting order `E` amends, over market detail.
+    AmendPicker,
     /// The order form, on any field.
     Order,
     /// The order form with a limit price focused.
@@ -55,6 +57,7 @@ impl Ctx {
             Some(Screen::QuitConfirm) => return Ctx::QuitMenu,
             Some(Screen::Help) => return Ctx::Help,
             Some(Screen::MarketRules) => return Ctx::Rules,
+            Some(Screen::AmendPicker) => return Ctx::AmendPicker,
             Some(Screen::OrderEntry) => {
                 let form = &app.order_form;
                 return if form.focused_field == 1 && !form.market_order {
@@ -180,6 +183,7 @@ const ANY: &[Ctx] = &[
     AlertPrompt,
     Rules,
     Alerts,
+    AmendPicker,
     Order,
     OrderPrice,
     Confirm,
@@ -283,7 +287,16 @@ pub static COMMANDS: &[Command] = &[
         "↓ / j",
         KeyCode::Down,
         &[
-            Markets, Positions, Orders, History, Viewer, Alerts, Rules, QuitMenu, Help,
+            Markets,
+            Positions,
+            Orders,
+            History,
+            Viewer,
+            Alerts,
+            Rules,
+            AmendPicker,
+            QuitMenu,
+            Help,
         ],
         Group::Navigation,
     ),
@@ -293,7 +306,16 @@ pub static COMMANDS: &[Command] = &[
         "↑ / k",
         KeyCode::Up,
         &[
-            Markets, Positions, Orders, History, Viewer, Alerts, Rules, QuitMenu, Help,
+            Markets,
+            Positions,
+            Orders,
+            History,
+            Viewer,
+            Alerts,
+            Rules,
+            AmendPicker,
+            QuitMenu,
+            Help,
         ],
         Group::Navigation,
     ),
@@ -574,6 +596,30 @@ pub static COMMANDS: &[Command] = &[
         "e",
         ch('e'),
         &[Detail],
+        Group::Detail,
+    ),
+    cmd(
+        "detail.amend",
+        "Amend a resting order here",
+        "E",
+        ch('E'),
+        &[Detail],
+        Group::Detail,
+    ),
+    cmd(
+        "amend.pick",
+        "Amend the highlighted order",
+        "Enter",
+        KeyCode::Enter,
+        &[AmendPicker],
+        Group::Detail,
+    ),
+    cmd(
+        "amend.close",
+        "Close the order picker",
+        "Esc / E / q",
+        KeyCode::Esc,
+        &[AmendPicker],
         Group::Detail,
     ),
     cmd(
@@ -1124,15 +1170,19 @@ pub fn keys_are_text(app: &App) -> bool {
         Search | FilterPrompt | AlertPrompt | OrderPrice | ViewerAddress | Setup => true,
         // Size and price are typed; the order-type field is not.
         Order => app.order_form.focused_field != 2,
-        Markets | Detail | Rules | Alerts | Confirm | CloseConfirm | Positions | Orders
-        | History | Balance | Analytics | Viewer | QuitMenu | Help => false,
+        Markets | Detail | Rules | Alerts | AmendPicker | Confirm | CloseConfirm | Positions
+        | Orders | History | Balance | Analytics | Viewer | QuitMenu | Help => false,
     }
 }
 
 /// The palette opens wherever keys are commands: not while they are typed
-/// into a prompt or form field, and not over a confirmation or the menu.
+/// into a prompt or form field, and not over a confirmation or a menu.
 pub fn can_open(app: &App) -> bool {
-    !keys_are_text(app) && !matches!(Ctx::of(app), Confirm | CloseConfirm | QuitMenu)
+    !keys_are_text(app)
+        && !matches!(
+            Ctx::of(app),
+            Confirm | CloseConfirm | QuitMenu | AmendPicker
+        )
 }
 
 impl Palette {
@@ -1338,6 +1388,18 @@ mod tests {
                 app.screen_stack.push(Screen::MarketRules);
             }
             Alerts => app.screen_stack.push(Screen::Alerts),
+            AmendPicker => {
+                detail(&mut app);
+                // The market's own orders, on its first outcome.
+                let token = app.selected_market.as_ref().unwrap().outcomes[0]
+                    .token_id
+                    .clone();
+                app.orders
+                    .iter_mut()
+                    .for_each(|o| o.asset_id = token.clone());
+                app.menu_index = 1;
+                app.screen_stack.push(Screen::AmendPicker);
+            }
             Order => order(&mut app, 0),
             OrderPrice => order(&mut app, 1),
             Confirm => {

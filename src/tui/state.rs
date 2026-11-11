@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyEvent, MouseEvent};
 
-use crate::types::{Market, Order, OrderBook, OrderType, OutcomeSeries, Position, Side};
+use crate::types::{
+    Market, Order, OrderBook, OrderStatus, OrderType, OutcomeSeries, Position, Side,
+};
 
 use super::screens;
 
@@ -57,7 +59,8 @@ pub enum Screen {
     Help,
     QuitConfirm,
     Setup,
-    Alerts, // price alerts list over the Markets tab or market detail
+    Alerts,      // price alerts list over the Markets tab or market detail
+    AmendPicker, // choose which of the market's resting orders to amend, over market detail
 }
 
 // ── Sort / filter modes ───────────────────────────────────────────────────────
@@ -622,7 +625,7 @@ pub struct App {
     /// When a key last moved the Markets selection.
     pub list_nav_at: Option<Instant>,
 
-    // Root menu cursor position
+    // Cursor of the open menu: the root menu or the amend picker
     pub menu_index: usize,
 
     // Which position is being closed (set when CloseConfirm is pushed)
@@ -738,6 +741,20 @@ impl Default for App {
 }
 
 impl App {
+    /// The user's live orders in the market open on detail: what its
+    /// position strip counts and `E` amends.
+    pub fn market_orders(&self) -> Vec<&Order> {
+        let Some(market) = self.selected_market.as_ref() else {
+            return Vec::new();
+        };
+        let in_market =
+            |token: &str| !token.is_empty() && market.outcomes.iter().any(|o| o.token_id == token);
+        self.orders
+            .iter()
+            .filter(|o| o.status == OrderStatus::Live && in_market(&o.asset_id))
+            .collect()
+    }
+
     /// Whether the scheduler should start a market snapshot now.
     /// First run: ~30 s after startup (if never run before in any session).
     /// Subsequent runs: 1 h after the last completed snapshot (wall-clock).

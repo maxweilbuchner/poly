@@ -1114,6 +1114,134 @@ mod tests {
         assert_eq!(app.current_screen(), Some(&Screen::MarketList));
     }
 
+    /// Market detail of neg-risk market `0xabc` (tokens `0xabc-yes` and
+    /// `0xabc-no`) with `orders` resting, plus one in another market.
+    fn detail_with(orders: Vec<crate::types::Order>) -> App {
+        let mut app = test_app();
+        app.balance = Some(1_000.0);
+        let mut market = crate::tui::test_market("0xabc", "Will it happen?", 1.0);
+        market.neg_risk = true;
+        app.selected_market = Some(market);
+        app.screen_stack.push(Screen::MarketDetail);
+        app.orders = vec![resting("elsewhere", Side::Buy, 0.10, 5.0, 0.0)];
+        app.orders.extend(orders);
+        app
+    }
+
+    fn on(token: &str, order: crate::types::Order) -> crate::types::Order {
+        crate::types::Order {
+            asset_id: token.into(),
+            ..order
+        }
+    }
+
+    #[tokio::test]
+    async fn shift_e_on_detail_amends_the_markets_one_order() {
+        let order = on(
+            "0xabc-no",
+            resting("0xfeedbeef00112233", Side::Sell, 0.71, 50.0, 12.5),
+        );
+        let mut app = detail_with(vec![order]);
+        app.order_form.dry_run = true;
+        press(&mut app, &[KeyCode::Char('E')]);
+        // Straight to the form, prefilled as from the Positions tab.
+        assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
+        let form = &app.order_form;
+        assert_eq!(form.side, Some(Side::Sell));
+        assert_eq!(form.token_id, "0xabc-no");
+        assert_eq!(
+            (form.size_input.as_str(), form.price_input.as_str()),
+            ("37.50", "0.71")
+        );
+        assert!(form.neg_risk && form.dry_run);
+        assert_eq!(form.amend.as_ref().unwrap().id, "0xfeedbeef00112233");
+
+        // Esc goes back to detail.
+        press(&mut app, &[KeyCode::Esc]);
+        assert_eq!(app.screen_stack, [Screen::MarketList, Screen::MarketDetail]);
+
+        // And so does the amendment: a dry run reports the cancel-and-place.
+        press(&mut app, &[KeyCode::Char('E')]);
+        let no_book = OrderBook {
+            token_id: "0xabc-no".into(),
+            ..book(&[0.64], &[0.80])
+        };
+        app.order_books = vec![("No".into(), no_book)];
+        app.order_form.tick_size = Some(0.01);
+        app.order_form.price_input = "0.72".into();
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.screen_stack, [Screen::MarketList, Screen::MarketDetail]);
+        assert!(
+            flash(&app)
+                .starts_with("DRY RUN — would cancel 0xfeedbeef00 and place SELL 37.5 @ 0.7200"),
+            "{}",
+            flash(&app)
+        );
+        while let Ok(ev) = rx.try_recv() {
+            assert!(!matches!(
+                ev,
+                AppEvent::OrderPlaced(_) | AppEvent::OrderReplaced(..)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn shift_e_on_detail_with_several_orders_asks_which() {
+        let mut app = detail_with(vec![
+            on("0xabc-yes", resting("a", Side::Buy, 0.40, 20.0, 0.0)),
+            on("0xabc-no", resting("b", Side::Sell, 0.80, 30.0, 5.0)),
+            on("0xabc-yes", resting("c", Side::Buy, 0.35, 10.0, 0.0)),
+        ]);
+        press(&mut app, &[KeyCode::Char('E')]);
+        assert_eq!(app.current_screen(), Some(&Screen::AmendPicker));
+        assert_eq!(app.menu_index, 0);
+        // ↑ wraps to the last; ↓ / j move down.
+        press(&mut app, &[KeyCode::Up]);
+        assert_eq!(app.menu_index, 2);
+        press(&mut app, &[KeyCode::Down, KeyCode::Char('j')]);
+        assert_eq!(app.menu_index, 1);
+
+        // Enter opens the form on the highlighted order, picker gone.
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(
+            app.screen_stack,
+            [Screen::MarketList, Screen::MarketDetail, Screen::OrderEntry]
+        );
+        let form = &app.order_form;
+        assert_eq!(form.amend.as_ref().unwrap().id, "b");
+        assert_eq!(
+            (form.side, form.token_id.as_str(), form.size_input.as_str()),
+            (Some(Side::Sell), "0xabc-no", "25.00")
+        );
+        press(&mut app, &[KeyCode::Esc]);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketDetail));
+
+        // Esc, E and q close the picker and change nothing.
+        for close in [KeyCode::Esc, KeyCode::Char('E'), KeyCode::Char('q')] {
+            press(&mut app, &[KeyCode::Char('E'), close]);
+            assert_eq!(app.screen_stack, [Screen::MarketList, Screen::MarketDetail]);
+        }
+
+        // Orders gone while it was open: Enter says so and stays on detail.
+        press(&mut app, &[KeyCode::Char('E')]);
+        app.orders.retain(|o| o.id == "elsewhere");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.screen_stack, [Screen::MarketList, Screen::MarketDetail]);
+        assert_eq!(flash(&app), "No resting orders in this market");
+    }
+
+    #[tokio::test]
+    async fn shift_e_on_detail_without_orders_only_says_so() {
+        // Only an order in another market, and one no longer live here.
+        let mut gone = on("0xabc-yes", resting("x", Side::Buy, 0.40, 20.0, 20.0));
+        gone.status = crate::types::OrderStatus::Filled;
+        let mut app = detail_with(vec![gone]);
+        press(&mut app, &[KeyCode::Char('E')]);
+        assert_eq!(app.screen_stack, [Screen::MarketList, Screen::MarketDetail]);
+        assert_eq!(flash(&app), "No resting orders in this market");
+        assert!(app.order_form.amend.is_none());
+    }
+
     #[tokio::test]
     async fn an_order_whose_exchange_is_unknown_is_not_amended() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

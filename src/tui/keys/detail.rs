@@ -31,6 +31,18 @@ pub(super) fn handle_detail_key(
                 app.set_flash("This market has no rules text");
             }
         }
+        // E — amend one of the user's resting orders in this market
+        KeyCode::Char('E') => {
+            let mut orders: Vec<_> = app.market_orders().into_iter().cloned().collect();
+            match orders.len() {
+                0 => app.set_flash("No resting orders in this market"),
+                1 => open_amend(app, &client, tx, orders.remove(0)),
+                _ => {
+                    app.menu_index = 0;
+                    app.screen_stack.push(Screen::AmendPicker);
+                }
+            }
+        }
         KeyCode::Char('o') => {
             if let Some(market) = &app.selected_market {
                 let url = market_url(market);
@@ -167,6 +179,34 @@ pub(super) fn market_url(market: &crate::types::Market) -> String {
         )
     } else {
         format!("https://polymarket.com/event/{}", market.slug)
+    }
+}
+
+/// Keys of the amend picker: which of the market's resting orders `E`
+/// amends. The rows are read live, so an order that fills or is cancelled
+/// while the picker is open drops out of it.
+pub(super) fn handle_amend_picker_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: Arc<PolyClient>,
+    tx: &UnboundedSender<AppEvent>,
+) {
+    let n = app.market_orders().len();
+    let i = app.menu_index.min(n.saturating_sub(1));
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') if n > 0 => app.menu_index = (i + n - 1) % n,
+        KeyCode::Down | KeyCode::Char('j') if n > 0 => app.menu_index = (i + 1) % n,
+        KeyCode::Enter => {
+            app.screen_stack.pop();
+            match app.market_orders().get(i).map(|o| (*o).clone()) {
+                Some(order) => open_amend(app, &client, tx, order),
+                None => app.set_flash("No resting orders in this market"),
+            }
+        }
+        KeyCode::Esc | KeyCode::Char('E') | KeyCode::Char('q') => {
+            app.screen_stack.pop();
+        }
+        _ => {}
     }
 }
 

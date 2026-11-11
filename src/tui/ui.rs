@@ -74,6 +74,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     match app.current_screen() {
         Some(Screen::Setup) => setup::render(f, full, &app.setup_form),
         Some(Screen::QuitConfirm) => render_root_menu(f, full, app),
+        Some(Screen::AmendPicker) => render_amend_picker(f, full, app),
         Some(Screen::Alerts) => alerts::render(f, full, app),
         // Inside the content area: the tab bar's feed indicators and the
         // status bar's key hints stay visible while an order is being entered.
@@ -209,6 +210,96 @@ fn render_root_menu(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(" navigate   ", Style::default().fg(theme::HINT)),
         Span::styled("↵", Style::default().fg(theme::CYAN)),
         Span::styled(" select   ", Style::default().fg(theme::HINT)),
+        Span::styled("Esc", Style::default().fg(theme::CYAN)),
+        Span::styled(" cancel", Style::default().fg(theme::HINT)),
+    ]))
+    .alignment(Alignment::Center);
+    f.render_widget(footer, sections[2]);
+}
+
+/// The market's resting orders for `E` to amend, laid out like the root
+/// menu: one row per order (side, outcome, unfilled size @ price).
+fn render_amend_picker(f: &mut Frame, area: Rect, app: &App) {
+    let orders = app.market_orders();
+    // Sized for its rows, not the window; past the height it scrolls.
+    let w = 48.min(area.width.saturating_sub(4));
+    let h = (orders.len() as u16 + 6).min(area.height.saturating_sub(2));
+    let modal = Rect::new(
+        area.x + (area.width.saturating_sub(w)) / 2,
+        area.y + (area.height.saturating_sub(h)) / 2,
+        w,
+        h,
+    );
+    f.render_widget(Clear, modal);
+
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Amend Order ",
+            Style::default()
+                .fg(theme::CYAN)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(theme::BORDER))
+        .style(Style::default().bg(theme::PANEL_BG));
+
+    let inner = block.inner(modal);
+    f.render_widget(block, modal);
+
+    let sections = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    let selected = app.menu_index.min(orders.len().saturating_sub(1));
+    // A blank row on top, as in the menu; the rest for orders.
+    let visible = (sections[1].height as usize).saturating_sub(1).max(1);
+    let skip = (selected + 1).saturating_sub(visible);
+    // Marker 3, side 5, outcome, size 9, " @ " and the price 6.
+    let outcome_w = (inner.width as usize).saturating_sub(3 + 5 + 1 + 9 + 3 + 6 + 1);
+    let mut lines = vec![Line::from("")];
+    for (i, o) in orders.iter().enumerate().skip(skip).take(visible) {
+        let on = i == selected;
+        let outcome: String = if o.outcome.chars().count() > outcome_w {
+            o.outcome
+                .chars()
+                .take(outcome_w.saturating_sub(1))
+                .collect::<String>()
+                + "…"
+        } else {
+            o.outcome.clone()
+        };
+        let side_color = match o.side {
+            crate::types::Side::Buy => theme::GREEN,
+            crate::types::Side::Sell => theme::RED,
+        };
+        let (side_style, text_style) = if on {
+            let bold = |c| Style::default().fg(c).add_modifier(Modifier::BOLD);
+            (bold(side_color), bold(theme::TEXT))
+        } else {
+            let dim = Style::default().fg(theme::DIM);
+            (dim, dim)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if on { " ▸ " } else { "   " }, text_style),
+            Span::styled(format!("{:<5}", o.side.to_string()), side_style),
+            Span::styled(format!("{:<outcome_w$}", outcome), text_style),
+            Span::styled(
+                format!(" {:>9.2}", o.original_size - o.size_matched),
+                text_style,
+            ),
+            Span::styled(" @ ", Style::default().fg(theme::VERY_DIM)),
+            Span::styled(format!("{:.4}", o.price), text_style),
+        ]));
+    }
+    f.render_widget(Paragraph::new(lines), sections[1]);
+
+    let footer = Paragraph::new(Line::from(vec![
+        Span::styled("↑↓", Style::default().fg(theme::CYAN)),
+        Span::styled(" select   ", Style::default().fg(theme::HINT)),
+        Span::styled("↵", Style::default().fg(theme::CYAN)),
+        Span::styled(" amend   ", Style::default().fg(theme::HINT)),
         Span::styled("Esc", Style::default().fg(theme::CYAN)),
         Span::styled(" cancel", Style::default().fg(theme::HINT)),
     ]))
@@ -1149,6 +1240,93 @@ mod tests {
             );
             assert!(text.contains("Will the detail stay?"), "{w}x{h}:\n{text}");
             assert!(!text.contains(list_marker), "{w}x{h}:\n{text}");
+        }
+    }
+
+    /// Detail of a market with `n` resting orders of the user's, the amend
+    /// picker open over it.
+    fn amend_picker_app(n: usize) -> App {
+        let mut app = test_app();
+        let mut market = crate::tui::test_market("0xabc", "Will the detail stay?", 1.0);
+        market.outcomes[1].name = "A very long outcome name that cannot fit".into();
+        app.selected_market = Some(market);
+        app.orders = (0..n)
+            .map(|i| crate::types::Order {
+                id: format!("order-{i}"),
+                asset_id: if i % 2 == 0 { "0xabc-yes" } else { "0xabc-no" }.into(),
+                side: if i % 2 == 0 {
+                    crate::types::Side::Buy
+                } else {
+                    crate::types::Side::Sell
+                },
+                price: 0.60 + i as f64 / 100.0,
+                original_size: 100.0 + i as f64,
+                size_matched: 2.5,
+                status: crate::types::OrderStatus::Live,
+                outcome: if i % 2 == 0 {
+                    "Yes".into()
+                } else {
+                    "A very long outcome name that cannot fit".into()
+                },
+                market: "Will the detail stay?".into(),
+                created_at: String::new(),
+            })
+            .collect();
+        app.screen_stack = vec![
+            Screen::MarketList,
+            Screen::MarketDetail,
+            Screen::AmendPicker,
+        ];
+        app
+    }
+
+    #[test]
+    fn amend_picker_lists_the_markets_orders_at_every_size() {
+        for (w, h) in [(80u16, 24u16), (100, 30), (140, 42)] {
+            let mut app = amend_picker_app(3);
+            app.menu_index = 1;
+            let rows = screen_rows(&mut app, w, h);
+            let text = rows.join("\n");
+            assert!(text.contains(" Amend Order "), "{w}x{h}:\n{text}");
+            assert!(text.contains("Will the detail stay?"), "{w}x{h}:\n{text}");
+            assert!(text.contains("↵ amend"), "{w}x{h}:\n{text}");
+            // The status bar carries the picker's keys, not detail's.
+            assert!(text.contains("Enter amend"), "{w}x{h}:\n{text}");
+            assert!(!text.contains("b buy"), "{w}x{h}:\n{text}");
+            // One row per order, whole and inside the box: side, outcome
+            // (cut to fit), unfilled size @ price; the cursor on the second.
+            let row = |price: &str| -> &String {
+                rows.iter()
+                    .find(|r| r.contains(price))
+                    .unwrap_or_else(|| panic!("{price} missing at {w}x{h}:\n{text}"))
+            };
+            assert!(row("@ 0.6000").contains("   BUY  Yes"), "{w}x{h}:\n{text}");
+            assert!(
+                row("@ 0.6000").contains(" 97.50 @ 0.6000 │"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(
+                row("@ 0.6100").contains(" ▸ SELL A very long"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(
+                row("@ 0.6100").contains("…     98.50 @ 0.6100 │"),
+                "{w}x{h}:\n{text}"
+            );
+            assert!(row("@ 0.6200").contains("   BUY  Yes"), "{w}x{h}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn amend_picker_scrolls_to_the_highlighted_order() {
+        for (w, h) in [(80u16, 24u16), (100, 30), (140, 42)] {
+            let mut app = amend_picker_app(40);
+            app.menu_index = 39;
+            let text = screen_rows(&mut app, w, h).join("\n");
+            assert!(text.contains("▸ SELL"), "{w}x{h}:\n{text}");
+            assert!(text.contains("@ 0.9900"), "{w}x{h}:\n{text}");
+            assert!(!text.contains("@ 0.6000"), "{w}x{h}:\n{text}");
+            assert!(text.contains("↵ amend"), "{w}x{h}:\n{text}");
         }
     }
 
