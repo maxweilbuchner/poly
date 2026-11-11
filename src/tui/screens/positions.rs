@@ -124,8 +124,13 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
     // booked, net of fees) over the positions still held and the ones no
     // longer held (`closed_realized_pnl`, from `/v2/positions?status=CLOSED`),
     // plus the P&L of resolved positions still in the wallet — a lost one at
-    // minus its cost. Combo (parlay) P&L is not included. Shown as "—" until
-    // the closed positions have loaded.
+    // minus its cost. Combo (parlay) P&L is not included. It reads high
+    // after a neg-risk conversion in an event with placeholder markets
+    // ("Candidate A", "Other"): the API spreads the converted No shares' cost
+    // over the Yes shares of every other market, but never lists the
+    // placeholder ones, so their share of the cost is never booked as a loss
+    // here, while `/v2/user-stats` books it. Shown as "—" until the closed
+    // positions have loaded.
     let realized = app
         .closed_realized_pnl
         .map(|closed| closed + settled + app.positions.iter().map(|p| p.realized_pnl).sum::<f64>());
