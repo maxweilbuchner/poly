@@ -68,8 +68,12 @@ fn render_summary(f: &mut Frame, area: Rect, app: &App) {
         .filter(|p| p.won.is_some())
         .map(|p| p.unrealized_pnl)
         .sum();
-    let cost_basis: f64 = app.positions.iter().map(|p| p.size * p.avg_price).sum();
-    let portfolio_value: f64 = app.positions.iter().map(|p| p.size * p.current_price).sum();
+    // Value, Cost and Return cover the same open positions as Unrealized, so
+    // Value − Cost is the unrealized P&L; unredeemed winnings show under
+    // "ended" in the expiry line.
+    let open = || app.positions.iter().filter(|p| p.won.is_none());
+    let cost_basis: f64 = open().map(|p| p.size * p.avg_price).sum();
+    let portfolio_value: f64 = open().map(|p| p.size * p.current_price).sum();
     let return_pct = if cost_basis > 0.0 {
         (portfolio_value - cost_basis) / cost_basis * 100.0
     } else {
@@ -1253,17 +1257,21 @@ mod tests {
 
     fn app_with_positions() -> App {
         let mut app = crate::tui::test_app();
+        // Always "20000d 5h left": a fixed date would change the label's
+        // width, and with it the room for the market name, by time of day.
+        let end =
+            (Utc::now() + chrono::Duration::minutes(20_000 * 24 * 60 + 5 * 60 + 30)).to_rfc3339();
         app.positions = vec![
             held(
                 "Tristan Schoolkate",
                 "Brisbane 3: Tristan Schoolkate vs Cruz Hewitt",
-                "2099-01-01T00:00:00Z",
+                &end,
                 -10.9999,
             ),
             held(
                 "Yes",
                 "Will ground beef hit $7 per pound in 2026?",
-                "2099-01-01T00:00:00Z",
+                &end,
                 1.8965,
             ),
         ];
@@ -1452,6 +1460,30 @@ mod tests {
             let values = &rows[i + 1];
             assert!(values.contains("-$7.04"), "{w}x{h}: {values}");
             assert!(values.contains("+$1.25"), "{w}x{h}: {values}");
+        }
+    }
+
+    #[test]
+    fn summary_value_cost_and_return_cover_open_positions_only() {
+        let mut app = crate::tui::test_app();
+        // Open: 10 shares bought at 0.50, now 0.60. The settled loss and the
+        // unredeemed winner are realized and stay out of all three.
+        app.positions = vec![
+            Position {
+                unrealized_pnl: 1.0,
+                ..pos(false, None, 0.6)
+            },
+            settled_loss("q"),
+            pos(true, Some(true), 1.0),
+        ];
+        let rows = window_rows(&mut app, 140, 42);
+        let i = rows
+            .iter()
+            .position(|r| r.contains("Unrealized P&L"))
+            .unwrap();
+        let values = &rows[i + 1];
+        for cell in ["$6.00", "$5.00", "+$1.00", "+20.0%"] {
+            assert!(values.contains(cell), "missing {cell}: {values}");
         }
     }
 
