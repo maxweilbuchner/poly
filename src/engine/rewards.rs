@@ -172,6 +172,12 @@ fn anchor(trades: &[Trade], first_token: &str, now: i64, max_age_days: f64) -> O
     })
 }
 
+/// The price to quote around: the last trade, if it is recent enough and
+/// not near an end, where a quote that loses one side stops scoring at all.
+fn fair_value(trades: &[Trade], first_token: &str, now: i64, max_age_days: f64) -> Option<f64> {
+    anchor(trades, first_token, now, max_age_days).filter(|a| (0.10..=0.90).contains(a))
+}
+
 /// A market being quoted.
 #[derive(Debug, Clone)]
 struct Quoted {
@@ -273,7 +279,7 @@ impl Rewards {
             .get_trades(&market.condition_id, 50)
             .await
             .map_err(|e| e.to_string())?;
-        let Some(anchor) = anchor(
+        let Some(anchor) = fair_value(
             &trades,
             first,
             ctx.now.timestamp(),
@@ -281,10 +287,6 @@ impl Rewards {
         ) else {
             return Ok(None);
         };
-        // Near the ends a quote that loses one side stops scoring at all.
-        if !(0.10..=0.90).contains(&anchor) {
-            return Ok(None);
-        }
         let tick = ctx.client.get_tick_size(first).await.unwrap_or(0.01);
         let q = Quoted {
             market,
@@ -452,18 +454,21 @@ impl Strategy for Rewards {
                 self.accrue(ctx, &q, &book, minutes);
                 // Follow the last trade, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
+                // A tape that cannot be read leaves the anchor where it is.
                 if let Ok(trades) = ctx.client.get_trades(&m.condition_id, 50).await {
-                    let latest = anchor(
+                    let Some(latest) = fair_value(
                         &trades,
                         &q.first().0,
                         ctx.now.timestamp(),
                         self.params.max_anchor_age_days,
-                    );
-                    if let Some(latest) = latest {
-                        let moved = (latest - q.anchor).abs();
-                        if moved > self.params.spread_frac * m.max_spread / 2.0 {
-                            q.anchor = latest;
-                        }
+                    ) else {
+                        // The last trade has aged out or left the band:
+                        // out until the next pass.
+                        continue;
+                    };
+                    let moved = (latest - q.anchor).abs();
+                    if moved > self.params.spread_frac * m.max_spread / 2.0 {
+                        q.anchor = latest;
                     }
                 }
                 let Some((bid, ask)) = self.quotes(&q, &book) else {
@@ -694,9 +699,9 @@ mod tests {
         server
     }
 
-    /// The tape of every market: one print on `m1-yes` at `price`, `age`
-    /// seconds before `now`.
-    async fn tape(server: &MockServer, now: DateTime<Utc>, price: f64, age: i64) {
+    /// The tape of every market for its next `first_n` reads: one print on
+    /// `m1-yes` at `price`, `age` seconds before `now`.
+    async fn tape(server: &MockServer, now: DateTime<Utc>, price: f64, age: i64, first_n: u64) {
         let print = serde_json::json!({
             "side": "BUY",
             "token_id": "m1-yes",
@@ -710,6 +715,7 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": [print] })),
             )
+            .up_to_n_times(first_n)
             .mount(server)
             .await;
     }
@@ -740,7 +746,7 @@ mod tests {
             .up_to_n_times(1)
             .mount(&server)
             .await;
-        tape(&server, now, 0.50, 3600).await;
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
         let mut rewards = strategy();
 
         assert!(rewards
@@ -760,5 +766,39 @@ mod tests {
             rewards.evaluate(&ctx(&server, later)).await.unwrap().len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn quotes_end_when_the_last_trade_ages_out() {
+        let server = server().await;
+        let now = Utc::now();
+        // Six days old against a seven-day limit.
+        tape(&server, now, 0.50, 6 * 86_400, u64::MAX).await;
+        let mut rewards = strategy();
+
+        assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
+        let later = now + chrono::Duration::days(2);
+        assert!(rewards
+            .evaluate(&ctx(&server, later))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn quotes_end_when_the_last_trade_leaves_the_band() {
+        let server = server().await;
+        let now = Utc::now();
+        // The first tick reads the tape twice: choosing, then quoting.
+        tape(&server, now, 0.50, 3600, 2).await;
+        tape(&server, now, 0.94, 60, u64::MAX).await;
+        let mut rewards = strategy();
+
+        assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
+        assert!(rewards
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap()
+            .is_empty());
     }
 }
