@@ -1498,3 +1498,40 @@ async fn test_get_taker_fee_rate_reads_the_fee_schedule() {
         );
     }
 }
+
+// ── get_fee_rate ──────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_fee_rate_is_the_schedule_rate_in_bps() {
+    let cases = [
+        // 5%, whatever the base-fee fields say.
+        (
+            r#"[{"takerBaseFee":1000,"feesEnabled":true,"feeSchedule":{"rate":0.05,"exponent":1}}]"#,
+            Some(500),
+        ),
+        (
+            r#"[{"feesEnabled":false,"feeSchedule":{"rate":0.05}}]"#,
+            Some(0),
+        ),
+        ("[]", None),
+    ];
+    for (body, expected) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .and(query_param("clob_token_ids", "77"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        // The CLOB's base fee is not the rate and must not be read.
+        Mock::given(method("GET"))
+            .and(path("/fee-rate"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "base_fee": 1000 })),
+            )
+            .mount(&server)
+            .await;
+        let c = client(&server.uri(), &server.uri(), &server.uri());
+        assert_eq!(c.get_fee_rate("77").await, expected, "{body}");
+    }
+}

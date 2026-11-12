@@ -670,10 +670,9 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
     }
 
     // Fee display.
-    // The `base_fee` returned by the CLOB is the bell-curve maximum (peaks at p=0.5);
-    // the realized fee is `size × rate × p × (1-p)`. We lead with the dollar amount and
-    // the *effective* bps at the trading price, since the headline "1000 bps" was being
-    // misread as a flat 10% rate.
+    // The rate is the fee schedule's; the realized fee is `size × rate × p × (1-p)`.
+    // We lead with the dollar amount and the *effective* bps at the trading price,
+    // since the headline rate was being misread as a flat percentage.
     let (fee_label, fee_color) = match app.order_form.fee_rate_bps {
         None => ("fetching…".to_string(), theme::DIM),
         Some(0) => ("0 bps".to_string(), theme::DIM),
@@ -684,19 +683,19 @@ fn render_form(f: &mut Frame, area: Rect, app: &App) {
                     let fee = crate::client::PolyClient::calculate_fee(s, p, bps);
                     let eff_bps = (bps as f64) * p * (1.0 - p);
                     (
-                        format!("≈ ${:.4}  ({:.0} bps eff · base {} bps)", fee, eff_bps, bps),
+                        format!("≈ ${:.4}  ({:.0} bps eff · rate {} bps)", fee, eff_bps, bps),
                         theme::YELLOW,
                     )
                 }
                 (_, Some(p)) if (0.0..1.0).contains(&p) => {
                     let eff_bps = (bps as f64) * p * (1.0 - p);
                     (
-                        format!("{:.0} bps eff @ {:.4}  (base {} bps)", eff_bps, p, bps),
+                        format!("{:.0} bps eff @ {:.4}  (rate {} bps)", eff_bps, p, bps),
                         theme::YELLOW,
                     )
                 }
                 _ => (
-                    format!("base {} bps  (≤ size×p×(1-p) × rate)", bps),
+                    format!("rate {} bps  (≤ size×p×(1-p) × rate)", bps),
                     theme::DIM,
                 ),
             }

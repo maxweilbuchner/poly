@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The airport station and local time on weather markets**, shown in the market list and on market detail, along with the "local time" sort. Weather markets still count down to the real end of the local day.
 
 ### Fixed
+- **The fee estimate before an order uses the market's real fee rate.** The order form, its fill summary and `poly buy/sell --dry-run` showed about twice the fee Polymarket charges on fee-charging markets (a 5% market was estimated at 10%); the Max size the form suggests for a buy was slightly too small for the same reason. The `fee_rate_bps` field of `--dry-run --json` is now that rate, 500 for a 5% market.
 - **Reloading the Markets list keeps the cursor on its market.** After `r` or the periodic refresh the cursor stayed on the same row number, so under the probability sort (and any order that shifts) it landed on a different market. If the market is gone the cursor stays at its old row.
 - **The status bar says "loading market…" over market detail.** It named the tab behind it ("loading positions…") while the market was what loaded.
 - **The quit menu shows its items at every window size.** It was sized as a share of the window and came up empty on short ones.

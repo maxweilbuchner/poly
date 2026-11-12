@@ -1469,8 +1469,7 @@ pub(super) fn spawn_fetch_fee_rate(
     token_id: String,
 ) {
     tokio::spawn(async move {
-        // Default to 0: most active markets return 404 (no fee), only special
-        // markets return a non-zero base_fee. This matches py-clob-client behaviour.
+        // Default to 0: a market the lookup does not find shows no fee.
         let bps = client.get_fee_rate(&token_id).await.unwrap_or(0);
         let _ = tx.send(AppEvent::FeeRateFetched(bps));
     });

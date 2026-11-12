@@ -792,35 +792,13 @@ impl PolyClient {
     /// The taker fee rate of a market: the `rate` in
     /// `fee = shares × rate × price × (1 − price)`, read from Gamma's
     /// `feeSchedule`. `Ok(Some(0.0))` for a fee-free market, `Ok(None)` when
-    /// the market is not found among the open ones. (`get_fee_rate` reads the
-    /// CLOB's `base_fee`, which is not this rate.)
+    /// the market is not found among the open ones. (The CLOB's `base_fee`
+    /// is not this rate.)
     pub async fn get_taker_fee_rate(&self, condition_id: &str) -> Result<Option<f64>> {
-        #[derive(Deserialize)]
-        struct Schedule {
-            #[serde(default)]
-            rate: Option<serde_json::Value>,
-        }
-        #[derive(Deserialize)]
-        struct Fees {
-            #[serde(rename = "feesEnabled", default)]
-            fees_enabled: Option<bool>,
-            #[serde(rename = "feeSchedule", default)]
-            fee_schedule: Option<Schedule>,
-        }
-        let Some(m) = self
-            .gamma_market_by_condition::<Fees>(condition_id, false)
+        Ok(self
+            .gamma_market_by_condition::<GammaFees>(condition_id, false)
             .await?
-        else {
-            return Ok(None);
-        };
-        if m.fees_enabled != Some(true) {
-            return Ok(Some(0.0));
-        }
-        Ok(Some(
-            m.fee_schedule
-                .map(|s| value_to_f64_str(&s.rate))
-                .unwrap_or(0.0),
-        ))
+            .map(|m| m.taker_rate()))
     }
 
     /// Every market with an active liquidity-reward pool, largest pool first.
@@ -2044,19 +2022,17 @@ impl PolyClient {
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
+    /// The taker fee rate of a token's market in basis points (0.05 → 500),
+    /// from the same fee schedule as `get_taker_fee_rate`. `None` when the
+    /// lookup fails or no open market has the token.
     pub async fn get_fee_rate(&self, token_id: &str) -> Option<u64> {
-        let url = format!("{}/fee-rate?token_id={}", self.clob_url, token_id);
-        let resp = self.throttled_send(|| self.http.get(&url)).await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body: serde_json::Value = resp.json().await.ok()?;
-        // Numeric fields may be JSON strings or numbers; handle both.
-        let parse_u64 = |v: &serde_json::Value| -> Option<u64> {
-            v.as_u64().or_else(|| v.as_str()?.parse().ok())
-        };
-        // py-clob-client reads `base_fee`; fall back to `fee_rate_bps` for older responses.
-        parse_u64(body.get("base_fee").or_else(|| body.get("fee_rate_bps"))?)
+        let url = format!(
+            "{}/markets?clob_token_ids={}&limit=1",
+            self.gamma_url, token_id
+        );
+        let markets: Vec<GammaFees> = self.api_get(&url).await.ok()?;
+        let rate = markets.first()?.taker_rate();
+        Some((rate * 10_000.0).round() as u64)
     }
 
     /// The price tick of a token's market (0.01, 0.001 or 0.0025).
@@ -2588,6 +2564,34 @@ fn derive_resolution(outcomes_json: Option<&str>, prices_json: Option<&str>) -> 
                 None
             }
         })
+}
+
+/// The fee fields of a Gamma market.
+#[derive(Deserialize)]
+struct GammaFees {
+    #[serde(rename = "feesEnabled", default)]
+    fees_enabled: Option<bool>,
+    #[serde(rename = "feeSchedule", default)]
+    fee_schedule: Option<GammaFeeSchedule>,
+}
+
+#[derive(Deserialize)]
+struct GammaFeeSchedule {
+    #[serde(default)]
+    rate: Option<serde_json::Value>,
+}
+
+impl GammaFees {
+    /// The `rate` of the schedule; 0 when fees are off or there is none.
+    fn taker_rate(&self) -> f64 {
+        if self.fees_enabled != Some(true) {
+            return 0.0;
+        }
+        self.fee_schedule
+            .as_ref()
+            .map(|s| value_to_f64_str(&s.rate))
+            .unwrap_or(0.0)
+    }
 }
 
 fn value_to_f64_str(v: &Option<serde_json::Value>) -> f64 {
