@@ -227,7 +227,17 @@ pub async fn run(
             .await
             .map_err(|e| format!("ledger: {e}"))?;
         for inst in &mut instances {
-            let mode = modes.get(&inst.id).copied().unwrap_or_default();
+            let mut mode = modes.get(&inst.id).copied().unwrap_or_default();
+            // Only a state file edited by hand says this; the TUI won't.
+            if mode == Mode::Live && registry::paper_only(&inst.kind) {
+                set_mode(&paths.state, &inst.id, Mode::Paper)
+                    .map_err(|e| format!("{}: {e}", paths.state.display()))?;
+                log(&format!(
+                    "{}: a {} strategy trades on paper only — back on paper",
+                    inst.id, inst.kind
+                ));
+                mode = Mode::Paper;
+            }
             // Quotes left in a mode the strategy is no longer in.
             let keep = (mode != Mode::Off).then_some(mode);
             for order in

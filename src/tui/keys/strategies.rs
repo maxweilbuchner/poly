@@ -51,6 +51,17 @@ fn cycle_mode(app: &mut App) {
     }
     match report.mode {
         Mode::Off => set_mode(app, &id, Mode::Paper),
+        // Nothing to go live with: its orders rest, which is paper-only.
+        Mode::Paper
+            if report
+                .kind
+                .as_deref()
+                .is_some_and(engine::registry::paper_only) =>
+        {
+            if save_mode(app, &id, Mode::Off) {
+                app.set_flash(format!("{id} is now off — it trades on paper only"));
+            }
+        }
         Mode::Paper if !app.has_credentials => {
             app.set_error_flash("Live trading needs credentials — run setup from the q menu");
         }
@@ -65,14 +76,22 @@ fn cycle_mode(app: &mut App) {
 /// Saves the mode and shows it at once; the engine applies it on its next
 /// tick.
 fn set_mode(app: &mut App, id: &str, mode: Mode) {
+    if save_mode(app, id, mode) {
+        app.set_flash(format!("{id} is now {}", mode.as_str()));
+    }
+}
+
+/// `set_mode` without its flash; false (and an error flash) when the mode
+/// could not be saved.
+fn save_mode(app: &mut App, id: &str, mode: Mode) -> bool {
     if let Err(e) = engine::set_mode(&app.strategies.paths.state, id, mode) {
         app.set_error_flash(format!("Could not save the mode: {e}"));
-        return;
+        return false;
     }
     if let Some(report) = app.strategies.reports.iter_mut().find(|r| r.id == id) {
         report.mode = mode;
     }
-    app.set_flash(format!("{id} is now {}", mode.as_str()));
+    true
 }
 
 /// `K` — every live strategy back to paper, without asking.
@@ -204,6 +223,18 @@ mod tests {
         assert_eq!(mode(&app, "b"), Mode::Paper);
         assert_eq!(saved(&app, "b"), Some(Mode::Paper));
         assert_eq!(app.screen_stack.len(), 1, "no dialog");
+    }
+
+    #[tokio::test]
+    async fn m_takes_a_paper_only_strategy_from_paper_to_off() {
+        let (mut app, _dir) = tab();
+        app.strategies.reports[0].kind = Some("rewards".into());
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.screen_stack.len(), 1, "no dialog");
+        assert_eq!(mode(&app, "a"), Mode::Off);
+        assert_eq!(saved(&app, "a"), Some(Mode::Off));
+        let flash = &app.flash.as_ref().unwrap().0;
+        assert!(flash.contains("paper only"), "{flash}");
     }
 
     #[tokio::test]
