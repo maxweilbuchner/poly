@@ -7,6 +7,7 @@ pub mod screens {
     pub mod order;
     pub mod positions;
     pub mod setup;
+    pub mod strategies;
     pub mod util;
     pub mod viewer;
 }
@@ -214,6 +215,14 @@ async fn run_app(
     tasks::spawn_load_history(Arc::clone(&client), tx.clone());
     tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
     tasks::request_analytics(&mut app, &tx, &client);
+
+    // Run the strategy engine while the TUI is open, unless `poly engine run`
+    // already does.
+    tasks::spawn_engine(
+        Arc::clone(&client),
+        tx.clone(),
+        app.strategies.paths.clone(),
+    );
 
     // Probe credentials in the background so any auth problem is visible before
     // the user navigates to trading screens and attempts to place an order.
@@ -449,6 +458,7 @@ pub fn test_app() -> App {
         viewer_list_state: ratatui::widgets::ListState::default(),
         viewer_recent: Vec::new(),
         viewer_recent_selected: None,
+        strategies: StrategiesState::default(),
     }
 }
 

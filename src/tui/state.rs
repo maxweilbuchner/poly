@@ -38,6 +38,7 @@ pub enum Tab {
     Balance,
     Analytics,
     Viewer,
+    Strategies,
 }
 
 /// Ranges of the detail price chart, in the order `t` cycles them. Each is
@@ -56,6 +57,7 @@ pub enum Screen {
     CancelAllConfirm, // confirm cancelling all open orders
     RedeemConfirm, // confirm on-chain redemption of a single resolved position
     RedeemAllConfirm, // confirm on-chain redemption of all redeemable positions
+    StrategyLiveConfirm, // confirm setting a strategy live, over the Strategies tab
     Help,
     QuitConfirm,
     Setup,
@@ -723,6 +725,40 @@ pub struct App {
     /// Selection index into `viewer_recent` while the input bar is open. `None`
     /// means the user is typing freely; `Some(i)` means an MRU entry is highlighted.
     pub viewer_recent_selected: Option<usize>,
+
+    /// Strategies tab — the engine's strategies, their modes and records.
+    pub strategies: StrategiesState,
+}
+
+/// What the Strategies tab shows and acts on.
+#[derive(Default)]
+pub struct StrategiesState {
+    /// Where the engine keeps its config, ledger and modes.
+    pub paths: crate::engine::EnginePaths,
+    pub reports: Vec<crate::engine::StrategyReport>,
+    /// False until the first load answers.
+    pub loaded: bool,
+    /// Why the config or the ledger could not be read.
+    pub error: Option<String>,
+    /// Whether an engine — this TUI's or `poly engine run` — is running.
+    pub running: bool,
+    pub refreshed_at: Option<Instant>,
+    /// Row of `reports` the keys act on.
+    pub selected: usize,
+    /// Id of the strategy the live confirmation is open for.
+    pub confirm: Option<String>,
+}
+
+impl StrategiesState {
+    pub fn selected(&self) -> Option<&crate::engine::StrategyReport> {
+        self.reports.get(self.selected)
+    }
+
+    /// The strategy the live confirmation is open for.
+    pub fn confirming(&self) -> Option<&crate::engine::StrategyReport> {
+        let id = self.confirm.as_ref()?;
+        self.reports.iter().find(|r| r.id == *id)
+    }
 }
 
 /// Maximum number of markets to load in total. Keeps memory bounded and
@@ -907,6 +943,8 @@ impl App {
             viewer_list_state: ratatui::widgets::ListState::default(),
             viewer_recent: crate::persist::load_viewer_recent(),
             viewer_recent_selected: None,
+
+            strategies: StrategiesState::default(),
         }
     }
 
@@ -1991,4 +2029,13 @@ pub enum AppEvent {
 
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),
+    /// The Strategies tab's data: whether an engine runs, why the config or
+    /// ledger could not be read, and one report per strategy.
+    StrategiesLoaded {
+        running: bool,
+        error: Option<String>,
+        reports: Vec<crate::engine::StrategyReport>,
+    },
+    /// The engine this TUI was running stopped with an error.
+    EngineStopped(String),
 }

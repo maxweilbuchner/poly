@@ -69,6 +69,8 @@ pub enum IntentStatus {
     Unfilled,
     /// Refused by risk or by the broker.
     Rejected,
+    /// A live order whose fate the exchange did not report.
+    Unknown,
 }
 
 impl IntentStatus {
@@ -78,6 +80,7 @@ impl IntentStatus {
             IntentStatus::Partial => "partial",
             IntentStatus::Unfilled => "unfilled",
             IntentStatus::Rejected => "rejected",
+            IntentStatus::Unknown => "unknown",
         }
     }
 }
@@ -352,6 +355,44 @@ pub fn intent_counts(
         }
     }
     Ok((counts, last))
+}
+
+/// One row of a strategy's intent log.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct IntentRow {
+    pub ts: String,
+    pub mode: String,
+    pub side: String,
+    pub limit_price: f64,
+    pub size: f64,
+    pub label: String,
+    pub status: String,
+    pub reason: Option<String>,
+}
+
+/// The strategy's latest `n` intents in any mode, newest first.
+pub fn recent_intents(
+    conn: &Connection,
+    strategy: &str,
+    n: usize,
+) -> rusqlite::Result<Vec<IntentRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT ts, mode, side, limit_price, size, label, status, reason FROM intents
+         WHERE strategy = ?1 ORDER BY id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![strategy, n as i64], |r| {
+        Ok(IntentRow {
+            ts: r.get(0)?,
+            mode: r.get(1)?,
+            side: r.get(2)?,
+            limit_price: r.get(3)?,
+            size: r.get(4)?,
+            label: r.get(5)?,
+            status: r.get(6)?,
+            reason: r.get(7)?,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Strategy ids the ledger has fills or intents for, so a report still shows

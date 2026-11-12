@@ -29,7 +29,7 @@ pub enum Ctx {
     Order,
     /// The order form with a limit price focused.
     OrderPrice,
-    /// Order, cancel-order, cancel-all and redeem confirmations.
+    /// Order, cancel-order, cancel-all, redeem and go-live confirmations.
     Confirm,
     CloseConfirm,
     /// Positions tab, positions panel focused.
@@ -43,6 +43,7 @@ pub enum Ctx {
     Viewer,
     /// Typing a wallet address on the Viewer tab.
     ViewerAddress,
+    Strategies,
     QuitMenu,
     Setup,
     Help,
@@ -72,7 +73,8 @@ impl Ctx {
                 | Screen::CancelOrderConfirm
                 | Screen::CancelAllConfirm
                 | Screen::RedeemConfirm
-                | Screen::RedeemAllConfirm,
+                | Screen::RedeemAllConfirm
+                | Screen::StrategyLiveConfirm,
             ) => return Ctx::Confirm,
             Some(Screen::Alerts) => return Ctx::Alerts,
             Some(Screen::MarketDetail) => {
@@ -96,6 +98,7 @@ impl Ctx {
             Tab::Analytics => Ctx::Analytics,
             Tab::Viewer if app.viewer_address_editing => Ctx::ViewerAddress,
             Tab::Viewer => Ctx::Viewer,
+            Tab::Strategies => Ctx::Strategies,
         }
     }
 }
@@ -111,6 +114,7 @@ pub enum Group {
     Balance,
     Analytics,
     Viewer,
+    Strategies,
     Alerts,
     Dialogs,
     Menu,
@@ -119,7 +123,7 @@ pub enum Group {
 
 impl Group {
     /// Every group, in the order help shows them.
-    pub const ALL: [Group; 12] = [
+    pub const ALL: [Group; 13] = [
         Group::Navigation,
         Group::Markets,
         Group::Detail,
@@ -128,6 +132,7 @@ impl Group {
         Group::Balance,
         Group::Analytics,
         Group::Viewer,
+        Group::Strategies,
         Group::Alerts,
         Group::Dialogs,
         Group::Menu,
@@ -144,6 +149,7 @@ impl Group {
             Group::Balance => "Balance",
             Group::Analytics => "Analytics",
             Group::Viewer => "Viewer",
+            Group::Strategies => "Strategies",
             Group::Alerts => "Price Alerts",
             Group::Dialogs => "Confirmations",
             Group::Menu => "Menu",
@@ -170,7 +176,7 @@ use Ctx::*;
 
 /// Screens with the tab keys, help and the menu.
 const MAIN: &[Ctx] = &[
-    Markets, Detail, Positions, Orders, History, Balance, Analytics, Viewer,
+    Markets, Detail, Positions, Orders, History, Balance, Analytics, Viewer, Strategies,
 ];
 /// The three focus states of the Positions tab.
 const POS: &[Ctx] = &[Positions, Orders, History];
@@ -195,6 +201,7 @@ const ANY: &[Ctx] = &[
     Analytics,
     Viewer,
     ViewerAddress,
+    Strategies,
     QuitMenu,
     Setup,
     Help,
@@ -274,11 +281,19 @@ pub static COMMANDS: &[Command] = &[
         Group::Navigation,
     ),
     cmd(
+        "tab.strategies",
+        "Go to Strategies",
+        "6",
+        ch('6'),
+        MAIN,
+        Group::Navigation,
+    ),
+    cmd(
         "tab.next",
         "Next tab",
         "Tab",
         KeyCode::Tab,
-        &[Markets, Balance, Analytics, Viewer],
+        &[Markets, Balance, Analytics, Viewer, Strategies],
         Group::Navigation,
     ),
     cmd(
@@ -292,6 +307,7 @@ pub static COMMANDS: &[Command] = &[
             Orders,
             History,
             Viewer,
+            Strategies,
             Alerts,
             Rules,
             AmendPicker,
@@ -311,6 +327,7 @@ pub static COMMANDS: &[Command] = &[
             Orders,
             History,
             Viewer,
+            Strategies,
             Alerts,
             Rules,
             AmendPicker,
@@ -341,7 +358,7 @@ pub static COMMANDS: &[Command] = &[
         "/",
         ch('/'),
         &[
-            Markets, Detail, Positions, Orders, History, Balance, Analytics,
+            Markets, Detail, Positions, Orders, History, Balance, Analytics, Strategies,
         ],
         Group::Navigation,
     ),
@@ -963,6 +980,31 @@ pub static COMMANDS: &[Command] = &[
         &[Viewer],
         Group::Viewer,
     ),
+    // ── Strategies ────────────────────────────────────────────────────────
+    cmd(
+        "strategies.refresh",
+        "Refresh strategies",
+        "r",
+        ch('r'),
+        &[Strategies],
+        Group::Strategies,
+    ),
+    cmd(
+        "strategies.mode",
+        "Change mode: off, paper, live",
+        "m",
+        ch('m'),
+        &[Strategies],
+        Group::Strategies,
+    ),
+    cmd(
+        "strategies.stop",
+        "Stop live trading: all to paper",
+        "K",
+        ch('K'),
+        &[Strategies],
+        Group::Strategies,
+    ),
     // ── Price alerts ──────────────────────────────────────────────────────
     cmd(
         "alerts.list",
@@ -1143,6 +1185,7 @@ impl Command {
             Tab::Balance => '3',
             Tab::Analytics => '4',
             Tab::Viewer => '5',
+            Tab::Strategies => '6',
         };
         !(on_tab_root && self.group == Group::Navigation && self.key == ch(own_digit))
     }
@@ -1171,7 +1214,7 @@ pub fn keys_are_text(app: &App) -> bool {
         // Size and price are typed; the order-type field is not.
         Order => app.order_form.focused_field != 2,
         Markets | Detail | Rules | Alerts | AmendPicker | Confirm | CloseConfirm | Positions
-        | Orders | History | Balance | Analytics | Viewer | QuitMenu | Help => false,
+        | Orders | History | Balance | Analytics | Viewer | Strategies | QuitMenu | Help => false,
     }
 }
 
@@ -1439,6 +1482,18 @@ mod tests {
                 app.active_tab = Tab::Viewer;
                 app.viewer_address_editing = true;
             }
+            Strategies => {
+                use crate::engine::Mode;
+                use crate::tui::screens::strategies::test_report;
+                app.active_tab = Tab::Strategies;
+                app.strategies.reports = vec![
+                    test_report("a", Mode::Paper),
+                    test_report("b", Mode::Off),
+                    test_report("c", Mode::Live),
+                ];
+                app.strategies.loaded = true;
+                app.strategies.selected = 1;
+            }
             QuitMenu => {
                 detail(&mut app);
                 app.screen_stack.push(Screen::QuitConfirm);
@@ -1517,6 +1572,16 @@ mod tests {
                 app.viewer_address_editing, app.viewer_recent_selected, app.menu_index
             ),
             format!("{:?} {:?}", app.setup_form.step, app.setup_form.error),
+            format!(
+                "{} {:?} {:?}",
+                app.strategies.selected,
+                app.strategies.confirm,
+                app.strategies
+                    .reports
+                    .iter()
+                    .map(|r| r.mode)
+                    .collect::<Vec<_>>()
+            ),
         ]
         .join("\n")
     }
@@ -1704,6 +1769,7 @@ mod tests {
                     | Balance
                     | Analytics
                     | Viewer
+                    | Strategies
                     | Help
             );
             for key in open_keys {

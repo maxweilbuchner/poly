@@ -1273,31 +1273,11 @@ async fn cmd_collect(
     }
 }
 
-/// The configured strategies as (id, kind), or the reason the config can't
-/// be used. A missing file is no strategies, not an error.
-fn engine_instances(
-    paths: &engine::EnginePaths,
-) -> Result<
-    (
-        engine::registry::EngineConfig,
-        Vec<engine::registry::Instance>,
-    ),
-    String,
-> {
-    let text = match std::fs::read_to_string(&paths.config) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", paths.config.display())),
-    };
-    engine::registry::build(&text, engine::registry::KINDS)
-        .map_err(|e| format!("{}: {e}", paths.config.display()))
-}
-
 async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> client::Result<()> {
     let paths = engine::EnginePaths::default();
     match action {
         EngineCommand::Run { once } => {
-            let (cfg, instances) = engine_instances(&paths)?;
+            let (cfg, instances) = engine::load_instances(&paths)?;
             if instances.is_empty() {
                 return Err(format!(
                     "no strategies configured — add a [[strategy]] to {}",
@@ -1332,7 +1312,7 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
             Ok(())
         }
         EngineCommand::Mode { id, mode } => {
-            let (_, instances) = engine_instances(&paths)?;
+            let (_, instances) = engine::load_instances(&paths)?;
             if !instances.iter().any(|i| i.id == id) {
                 return Err(format!("no strategy '{id}' in {}", paths.config.display()).into());
             }
@@ -1351,8 +1331,8 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
         }
         action @ (EngineCommand::Status | EngineCommand::Report) => {
             // A config that no longer parses must not hide the books.
-            let configured: Vec<(String, String)> = match engine_instances(&paths) {
-                Ok((_, instances)) => instances.into_iter().map(|i| (i.id, i.kind)).collect(),
+            let configured = match engine::load_instances(&paths) {
+                Ok((_, instances)) => instances,
                 Err(e) => {
                     display::print_warning(&e);
                     Vec::new()

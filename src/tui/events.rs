@@ -71,6 +71,19 @@ pub(super) fn handle_event(
                 app.balance_refreshed_at = Some(Instant::now());
             }
 
+            // Strategies tab: re-read the engine's books every 5s while visible.
+            if app.active_tab == Tab::Strategies
+                && app.screen_stack.len() == 1
+                && app
+                    .strategies
+                    .refreshed_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
+                // Reset the timer so the reply isn't raced by a second load.
+                app.strategies.refreshed_at = Some(Instant::now());
+            }
+
             // Auto-refresh `app.markets` on a slow timer so prices don't go
             // stale across long-lived sessions. Skipped while a load is already
             // in-flight or while a modal screen is up.
@@ -667,6 +680,31 @@ pub(super) fn handle_event(
 
         AppEvent::NetWorthHistoryLoaded(history) => {
             app.net_worth_history = history;
+        }
+
+        AppEvent::StrategiesLoaded {
+            running,
+            error,
+            reports,
+        } => {
+            let s = &mut app.strategies;
+            // Keep the selection on its strategy when rows come and go.
+            let selected_id = s.selected().map(|r| r.id.clone());
+            s.selected = selected_id
+                .and_then(|id| reports.iter().position(|r| r.id == id))
+                .unwrap_or(0);
+            s.reports = reports;
+            s.running = running;
+            s.error = error;
+            s.loaded = true;
+            s.refreshed_at = Some(Instant::now());
+            if app.active_tab == Tab::Strategies {
+                app.loading = false;
+            }
+        }
+
+        AppEvent::EngineStopped(reason) => {
+            app.set_error_flash(format!("Strategy engine stopped: {reason}"));
         }
 
         AppEvent::ViewerPositionsLoaded(mut positions) => {

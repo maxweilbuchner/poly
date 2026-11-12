@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::engine::strategy::Intent;
 use crate::types::Side;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RiskConfig {
     /// Largest notional (size × limit price) of one order.

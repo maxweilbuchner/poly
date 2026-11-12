@@ -48,6 +48,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             Tab::Balance => "balance",
             Tab::Analytics => "analytics",
             Tab::Viewer => "portfolio",
+            Tab::Strategies => "strategies",
         };
         Some(format!(" {} loading {}…  ", spin, what))
     } else if app.markets_loading_more {
@@ -381,6 +382,14 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 }
                 push_hint(&mut s, "q", "menu");
             }
+        }
+        Tab::Strategies => {
+            push_hint(&mut s, "↑↓", "navigate");
+            push_hint(&mut s, "m", "mode");
+            push_hint(&mut s, "K", "stop live");
+            push_hint(&mut s, "r", "refresh");
+            push_hint(&mut s, "q", "menu");
+            push_hint(&mut s, ":", "commands");
         }
     }
 

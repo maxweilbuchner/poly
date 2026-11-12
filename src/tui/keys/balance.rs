@@ -12,6 +12,7 @@ pub(super) fn handle_balance_key(
         KeyCode::Char('3') => {} // already here
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('r') => {
             app.loading = true;

@@ -13,6 +13,7 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }

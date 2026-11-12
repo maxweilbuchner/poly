@@ -1,9 +1,9 @@
 //! The strategy engine: runs every configured strategy on a timer, passes
-//! each intent through risk, fills it on paper, and settles the fills when
-//! their markets resolve.
+//! each intent through risk, fills it — on paper or, for a strategy set
+//! live, on the exchange — and settles the fills when their markets resolve.
 //!
-//! One runner at a time holds `engine.lock`; `poly engine run` and (later)
-//! the TUI are both front ends to [`run`]. Modes live in
+//! One runner at a time holds `engine.lock`; `poly engine run` and the TUI
+//! are both front ends to [`run`]. Modes live in
 //! `strategies_state.json`, which the runner re-reads every tick, so any
 //! front end can switch a strategy without talking to the runner.
 
@@ -23,7 +23,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::client::PolyClient;
-use crate::engine::broker::{Execution, PaperBroker};
+use crate::engine::broker::{Broker, Execution};
 use crate::engine::ledger::IntentStatus;
 use crate::engine::registry::{EngineConfig, Instance};
 use crate::engine::strategy::{Intent, TickContext};
@@ -36,6 +36,8 @@ pub enum Mode {
     Off,
     #[default]
     Paper,
+    /// Real orders. Only the TUI sets it, behind its confirmation.
+    Live,
 }
 
 impl Mode {
@@ -43,6 +45,7 @@ impl Mode {
         match self {
             Mode::Off => "off",
             Mode::Paper => "paper",
+            Mode::Live => "live",
         }
     }
 }
@@ -73,6 +76,12 @@ impl EnginePaths {
 
 impl Default for EnginePaths {
     fn default() -> Self {
+        // Unit tests press keys that write modes: keep the config they read
+        // beside the data they write, away from the real config folder.
+        if cfg!(test) {
+            let dir = crate::config::data_dir();
+            return Self::under(&dir, &dir);
+        }
         Self::under(&crate::config::config_dir(), &crate::config::data_dir())
     }
 }
@@ -102,6 +111,27 @@ pub fn load_modes(path: &Path) -> HashMap<String, Mode> {
 pub fn set_mode(path: &Path, id: &str, mode: Mode) -> std::io::Result<()> {
     let mut modes = load_modes(path);
     modes.insert(id.to_string(), mode);
+    save_modes(path, modes)
+}
+
+/// Takes every live strategy back to paper. Returns the ids it changed.
+pub fn stop_live(path: &Path) -> std::io::Result<Vec<String>> {
+    let mut modes = load_modes(path);
+    let mut stopped = Vec::new();
+    for (id, mode) in &mut modes {
+        if *mode == Mode::Live {
+            *mode = Mode::Paper;
+            stopped.push(id.clone());
+        }
+    }
+    if !stopped.is_empty() {
+        save_modes(path, modes)?;
+    }
+    stopped.sort();
+    Ok(stopped)
+}
+
+fn save_modes(path: &Path, modes: HashMap<String, Mode>) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -150,6 +180,19 @@ pub fn is_running(lock: &Path) -> bool {
     lock.exists() && claim(lock).is_err()
 }
 
+// ── Config ────────────────────────────────────────────────────────────────────
+
+/// The engine settings and strategies configured in `strategies.toml`. A
+/// missing file is an engine with no strategies, not an error.
+pub fn load_instances(paths: &EnginePaths) -> Result<(EngineConfig, Vec<Instance>), String> {
+    let text = match std::fs::read_to_string(&paths.config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", paths.config.display())),
+    };
+    registry::build(&text, registry::KINDS).map_err(|e| format!("{}: {e}", paths.config.display()))
+}
+
 // ── Run loop ──────────────────────────────────────────────────────────────────
 
 /// Runs the engine until `max_ticks` evaluations have run (`None`: forever).
@@ -166,7 +209,7 @@ pub async fn run(
 ) -> Result<(), String> {
     let _claim = claim(&paths.lock)?;
     let mut conn = ledger::open(&paths.db).map_err(|e| format!("ledger: {e}"))?;
-    let mut broker = PaperBroker::default();
+    let mut broker = Broker::default();
     let mut tick: u64 = 0;
     let mut last_settle: Option<DateTime<Utc>> = None;
 
@@ -192,18 +235,28 @@ pub async fn run(
                 }
             };
             for intent in &intents {
-                handle_intent(
+                let demoted = handle_intent(
                     &mut conn,
                     &mut broker,
                     &client,
                     &cfg,
-                    inst,
+                    &inst.id,
+                    &inst.risk,
                     mode,
                     intent,
                     log,
                 )
                 .await
                 .map_err(|e| format!("ledger: {e}"))?;
+                if demoted {
+                    // The books no longer match the exchange for this
+                    // strategy: no further live order until a person has
+                    // looked. The rest of this tick's intents are dropped.
+                    set_mode(&paths.state, &inst.id, Mode::Paper)
+                        .map_err(|e| format!("{}: {e}", paths.state.display()))?;
+                    log(&format!("{}: taken off live trading", inst.id));
+                    break;
+                }
             }
         }
 
@@ -225,67 +278,68 @@ pub async fn run(
     }
 }
 
-/// Risk, then broker, then the books — for one intent.
-// `&mut Connection`, not `&`: a shared reference held across an await would
-// make the engine's future `!Send` (`Connection` is `Send` but not `Sync`).
+/// Risk, then broker, then the books — for one intent. `Ok(true)` when a
+/// live order's fate is unknown and the strategy must leave live trading.
+// The TUI spawns the engine, so its future must be `Send`: nothing `!Sync`
+// is borrowed across an await. Hence `&mut Connection` rather than `&`
+// (`Connection` is `Send` but not `Sync`) and the instance's id and limits
+// rather than the `Instance`, whose boxed strategy is not `Sync` either.
 #[allow(clippy::too_many_arguments)]
 async fn handle_intent(
     conn: &mut Connection,
-    broker: &mut PaperBroker,
+    broker: &mut Broker,
     client: &PolyClient,
     cfg: &EngineConfig,
-    inst: &Instance,
+    id: &str,
+    risk: &risk::RiskConfig,
     mode: Mode,
     intent: &Intent,
     log: &(dyn Fn(&str) + Sync),
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let now = Utc::now();
     let state = ledger::portfolio_state(
         conn,
-        &inst.id,
+        id,
         mode,
         &intent.condition_id,
         &intent.event_slug,
-        inst.risk.kill_trailing_n,
+        risk.kill_trailing_n,
         now,
     )?;
-    if let Err(reason) = risk::approve(&inst.risk, cfg.max_total_exposure_usd, intent, &state) {
+    if let Err(reason) = risk::approve(risk, cfg.max_total_exposure_usd, intent, &state) {
         ledger::record_intent(
             conn,
-            &inst.id,
+            id,
             mode,
             intent,
             now,
             IntentStatus::Rejected,
             Some(&reason),
         )?;
-        log(&format!(
-            "{}: rejected {} — {reason}",
-            inst.id, intent.label
-        ));
-        return Ok(());
+        log(&format!("{}: rejected {} — {reason}", id, intent.label));
+        return Ok(false);
     }
-    let held = ledger::position(conn, &inst.id, mode, &intent.token_id)?;
-    let (status, fill, reason) = match broker.execute(client, intent, held).await {
+    let held = ledger::position(conn, id, mode, &intent.token_id)?;
+    let (status, fill, reason) = match broker.execute(client, mode, intent, held).await {
         Execution::Filled(fill) => (IntentStatus::Filled, Some(fill), None),
         Execution::Partial(fill) => (IntentStatus::Partial, Some(fill), None),
         Execution::Unfilled(reason) => (IntentStatus::Unfilled, None, Some(reason)),
         Execution::Rejected(reason) => (IntentStatus::Rejected, None, Some(reason)),
+        Execution::Unknown(reason) => (IntentStatus::Unknown, None, Some(reason)),
     };
     let now = Utc::now();
     let tx = conn.transaction()?;
-    let intent_id =
-        ledger::record_intent(&tx, &inst.id, mode, intent, now, status, reason.as_deref())?;
+    let intent_id = ledger::record_intent(&tx, id, mode, intent, now, status, reason.as_deref())?;
     if let Some(fill) = &fill {
         ledger::record_fill(
-            &tx, intent_id, &inst.id, mode, intent, now, fill.price, fill.size, fill.fee,
+            &tx, intent_id, id, mode, intent, now, fill.price, fill.size, fill.fee,
         )?;
     }
     tx.commit()?;
     match (fill, reason) {
         (Some(fill), _) => log(&format!(
             "{}: {} {} {:.2} @ {:.3} (fee ${:.3}) — {}",
-            inst.id,
+            id,
             mode.as_str(),
             intent.side,
             fill.size,
@@ -295,13 +349,13 @@ async fn handle_intent(
         )),
         (None, Some(reason)) => log(&format!(
             "{}: {} {} — {reason}",
-            inst.id,
+            id,
             status.as_str(),
             intent.label
         )),
         (None, None) => {}
     }
-    Ok(())
+    Ok(status == IntentStatus::Unknown)
 }
 
 /// Settles the fills of every market that has resolved since the last pass.
@@ -335,24 +389,35 @@ pub struct StrategyReport {
     /// `None` for a strategy the ledger knows but the config no longer lists.
     pub kind: Option<String>,
     pub mode: Mode,
-    /// Intents per status (`filled`, `partial`, `unfilled`, `rejected`).
+    /// Its limits; `None` with `kind`.
+    pub risk: Option<risk::RiskConfig>,
+    /// Paper intents per status (`filled`, `partial`, `unfilled`, `rejected`).
     pub intents: HashMap<String, u64>,
+    /// Time of the latest paper intent.
     pub last_intent: Option<String>,
+    /// The paper trail — what a promotion to live is judged on.
     pub stats: stats::Stats,
+    /// The record of its real orders.
+    pub live: stats::Stats,
+    /// Its latest intents in any mode, newest first.
+    pub recent: Vec<ledger::IntentRow>,
 }
 
-/// Reports every configured strategy (`configured`: id and kind), plus any
-/// the ledger still has books for.
+/// How many intents a report carries per strategy.
+const RECENT_INTENTS: usize = 8;
+
+/// Reports every configured strategy, plus any the ledger still has books
+/// for.
 pub fn report(
     paths: &EnginePaths,
-    configured: &[(String, String)],
+    configured: &[Instance],
     now: DateTime<Utc>,
 ) -> rusqlite::Result<Vec<StrategyReport>> {
     let conn = ledger::open(&paths.db)?;
     let modes = load_modes(&paths.state);
-    let mut ids: Vec<(String, Option<String>)> = configured
+    let mut ids: Vec<(String, Option<&Instance>)> = configured
         .iter()
-        .map(|(id, kind)| (id.clone(), Some(kind.clone())))
+        .map(|inst| (inst.id.clone(), Some(inst)))
         .collect();
     for id in ledger::known_strategies(&conn)? {
         if !ids.iter().any(|(known, _)| *known == id) {
@@ -360,14 +425,19 @@ pub fn report(
         }
     }
     ids.into_iter()
-        .map(|(id, kind)| {
+        .map(|(id, inst)| {
             let (intents, last_intent) = ledger::intent_counts(&conn, &id, Mode::Paper)?;
-            let positions = ledger::positions(&conn, &id, Mode::Paper)?;
+            let trail = |mode| -> rusqlite::Result<stats::Stats> {
+                Ok(stats::compute(&ledger::positions(&conn, &id, mode)?, now))
+            };
             Ok(StrategyReport {
                 mode: modes.get(&id).copied().unwrap_or_default(),
-                stats: stats::compute(&positions, now),
+                kind: inst.map(|i| i.kind.clone()),
+                risk: inst.map(|i| i.risk.clone()),
+                stats: trail(Mode::Paper)?,
+                live: trail(Mode::Live)?,
+                recent: ledger::recent_intents(&conn, &id, RECENT_INTENTS)?,
                 id,
-                kind,
                 intents,
                 last_intent,
             })

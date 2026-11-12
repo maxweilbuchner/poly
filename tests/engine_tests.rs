@@ -150,7 +150,19 @@ impl Harness {
 
     async fn run(&self, instances: Vec<Instance>, ticks: u64) -> Result<(), String> {
         let uri = self.server.uri();
-        let client = Arc::new(PolyClient::new_test(&uri, &uri, &uri));
+        // Credentials for a throwaway key: live orders can be signed, and a
+        // paper run that tried to place one would reach the mock exchange.
+        let client = Arc::new(PolyClient::new_test_with_auth(
+            &uri,
+            &uri,
+            &uri,
+            "0x4c0883a69102937d6231471b5dbb6204fe512961708279e36e9a7e9b1b5a2d4e",
+            poly::auth::ClobAuth::new(
+                "test-key-uuid".into(),
+                "c3VwZXJzZWNyZXRfMzJieXRlc19mb3JfdGVzdGluZyE=".into(),
+                "test-passphrase".into(),
+            ),
+        ));
         let log = |line: &str| self.log.lock().unwrap().push(line.to_string());
         engine::run(client, cfg(), instances, &self.paths, Some(ticks), &log).await
     }
@@ -158,6 +170,38 @@ impl Harness {
     fn positions(&self, id: &str) -> Vec<ledger::Position> {
         let conn = ledger::open(&self.paths.db).unwrap();
         ledger::positions(&conn, id, Mode::Paper).unwrap()
+    }
+
+    fn live_positions(&self, id: &str) -> Vec<ledger::Position> {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        ledger::positions(&conn, id, Mode::Live).unwrap()
+    }
+
+    /// The exchange accepts (or refuses) every order with `response`.
+    async fn exchange_answers(&self, status: u16, response: serde_json::Value) {
+        Mock::given(method("POST"))
+            .and(path("/order"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(response))
+            .mount(&self.server)
+            .await;
+    }
+
+    /// What the exchange reports for order `0xlive`.
+    async fn order_reports(&self, status: &str, matched: f64) {
+        Mock::given(method("GET"))
+            .and(path("/data/order/0xlive"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": status,
+                "size_matched": matched.to_string(),
+                "original_size": "6",
+            })))
+            .mount(&self.server)
+            .await;
+    }
+
+    async fn orders_sent(&self) -> usize {
+        let reqs = self.server.received_requests().await.unwrap();
+        reqs.iter().filter(|r| r.url.path() == "/order").count()
     }
 
     fn intents(&self, id: &str) -> Vec<(String, Option<String>)> {
@@ -434,6 +478,142 @@ async fn strategies_keep_separate_books_under_one_engine_cap() {
         .contains("engine exposure"));
 }
 
+// ── live trading ──────────────────────────────────────────────────────────────
+
+const TOKEN: &str = "71321045679252212594626385532706912750332728571942914218458193776864606742198";
+
+fn live_buy() -> Intent {
+    intent(TOKEN, "Yes", Side::Buy, 6.0, 0.75)
+}
+
+#[tokio::test]
+async fn a_paper_strategy_never_reaches_the_exchange() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    let s = Scripted::new(vec![Ok(vec![live_buy()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.orders_sent().await, 0);
+    assert_eq!(h.positions("a").len(), 1);
+    assert!(h.live_positions("a").is_empty());
+}
+
+#[tokio::test]
+async fn a_live_strategy_places_the_order_and_books_the_matched_fill() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    h.order_reports("MATCHED", 6.0).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let s = Scripted::new(vec![Ok(vec![live_buy()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.orders_sent().await, 1);
+    assert_eq!(h.intents("a"), vec![("filled".to_string(), None)]);
+    // Booked at the limit, with the schedule's fee at that price.
+    let live = h.live_positions("a");
+    assert!(close(live[0].cost, 4.5 + 0.05625), "{live:?}");
+    assert!(h.positions("a").is_empty(), "nothing on the paper books");
+    assert!(h.logged("a: live BUY 6.00 @ 0.750"));
+    assert_eq!(
+        engine::load_modes(&h.paths.state).get("a"),
+        Some(&Mode::Live)
+    );
+}
+
+#[tokio::test]
+async fn an_order_the_exchange_refuses_is_a_rejection_and_stays_live() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(400, serde_json::json!({ "error": "not enough balance" }))
+        .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let s = Scripted::new(vec![Ok(vec![live_buy()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let intents = h.intents("a");
+    assert_eq!(intents[0].0, "rejected");
+    assert!(intents[0]
+        .1
+        .as_deref()
+        .unwrap()
+        .contains("not enough balance"));
+    assert!(h.live_positions("a").is_empty());
+    assert_eq!(
+        engine::load_modes(&h.paths.state).get("a"),
+        Some(&Mode::Live)
+    );
+}
+
+#[tokio::test]
+async fn an_unmatched_fok_order_is_unfilled() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    h.order_reports("CANCELED", 0.0).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let s = Scripted::new(vec![Ok(vec![live_buy()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.intents("a")[0].0, "unfilled");
+    assert!(h.live_positions("a").is_empty());
+}
+
+#[tokio::test]
+async fn an_order_of_unknown_fate_takes_the_strategy_off_live_without_a_retry() {
+    let h = Harness::start(None).await;
+    // Accepted, but without an order id: it may be on the exchange.
+    h.exchange_answers(200, serde_json::json!({ "success": true }))
+        .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    // Two orders this tick and one the next: only the first may be sent.
+    let s = Scripted::new(vec![Ok(vec![live_buy(), live_buy()]), Ok(vec![live_buy()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    assert_eq!(h.orders_sent().await, 1);
+    assert_eq!(
+        engine::load_modes(&h.paths.state).get("a"),
+        Some(&Mode::Paper)
+    );
+    assert!(h.logged("a: taken off live trading"));
+    let intents = h.intents("a");
+    assert_eq!(intents[0].0, "unknown");
+    assert!(intents[0]
+        .1
+        .as_deref()
+        .unwrap()
+        .contains("may have been placed"));
+    // The next tick trades on paper.
+    assert_eq!(intents[1].0, "filled");
+    assert!(h.live_positions("a").is_empty());
+    assert_eq!(h.positions("a").len(), 1);
+}
+
+#[tokio::test]
+async fn stop_live_takes_only_live_strategies_to_paper() {
+    let h = Harness::start(None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    engine::set_mode(&h.paths.state, "b", Mode::Off).unwrap();
+    engine::set_mode(&h.paths.state, "c", Mode::Live).unwrap();
+
+    assert_eq!(engine::stop_live(&h.paths.state).unwrap(), ["a", "c"]);
+    let modes = engine::load_modes(&h.paths.state);
+    assert_eq!(modes.get("a"), Some(&Mode::Paper));
+    assert_eq!(modes.get("b"), Some(&Mode::Off));
+    assert_eq!(modes.get("c"), Some(&Mode::Paper));
+    assert!(engine::stop_live(&h.paths.state).unwrap().is_empty());
+}
+
 // ── reporting ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -448,7 +628,7 @@ async fn report_covers_configured_and_removed_strategies() {
         .unwrap();
     engine::set_mode(&h.paths.state, "new", Mode::Off).unwrap();
 
-    let configured = vec![("new".to_string(), "scripted".to_string())];
+    let configured = vec![instance("new", loose(), Scripted::new(Vec::new()))];
     let reports = engine::report(&h.paths, &configured, chrono::Utc::now()).unwrap();
     assert_eq!(reports.len(), 2);
 

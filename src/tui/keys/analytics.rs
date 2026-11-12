@@ -12,6 +12,7 @@ pub(super) fn handle_analytics_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => {} // already here
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
         KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('r') => tasks::request_analytics(app, tx, &client),
         KeyCode::Char('p') => {

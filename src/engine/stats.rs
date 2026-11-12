@@ -58,8 +58,41 @@ pub struct Stats {
     pub verdict: Verdict,
 }
 
+impl Stats {
+    /// Why this trail does not yet justify live trading: one line per failed
+    /// criterion, with its numbers. Empty when the trail is long enough and
+    /// profitable.
+    pub fn trail_problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.resolved < MIN_RESOLVED {
+            problems.push(format!(
+                "Only {} resolved position{} ({MIN_RESOLVED} needed)",
+                self.resolved,
+                if self.resolved == 1 { "" } else { "s" }
+            ));
+        }
+        if self.days_active < MIN_DAYS {
+            problems.push(format!(
+                "Only {:.0} day{} of history ({MIN_DAYS:.0} needed)",
+                self.days_active.floor(),
+                if self.days_active.floor() == 1.0 {
+                    ""
+                } else {
+                    "s"
+                }
+            ));
+        }
+        if self.resolved > 0 && self.pnl <= 0.0 {
+            problems.push(format!("Net P&L is {:+.2} USD", self.pnl));
+        }
+        problems
+    }
+}
+
 /// Mean and event-clustered t of per-position returns. `None` for the t when
-/// fewer than two events have resolved or the returns do not vary.
+/// fewer than two events have resolved or the returns do not vary (identical
+/// returns leave only rounding noise as their spread, and a t over that
+/// would be astronomically large for no reason).
 fn clustered(returns: &[(f64, &str)]) -> (Option<f64>, Option<f64>) {
     let n = returns.len() as f64;
     if returns.is_empty() {
@@ -75,7 +108,7 @@ fn clustered(returns: &[(f64, &str)]) -> (Option<f64>, Option<f64>) {
         return (Some(mean), None);
     }
     let var = by_event.values().map(|v| v * v).sum::<f64>() / (n * n) * (g / (g - 1.0));
-    let t = (var > 0.0).then(|| mean / var.sqrt());
+    let t = (var.sqrt() > 1e-9).then(|| mean / var.sqrt());
     (Some(mean), t)
 }
 
@@ -209,6 +242,40 @@ mod tests {
         assert_eq!(strong.verdict, Verdict::Proven);
         assert!(strong.t.unwrap() >= 2.0);
         assert!((strong.return_per_usd.unwrap() - (29.0 * 0.2 - 0.2) / 30.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn trail_problems_name_each_failed_criterion() {
+        assert!(compute(&trail(30, 30, 29, 1.0), now())
+            .trail_problems()
+            .is_empty());
+        assert_eq!(
+            compute(&trail(12, 6, 12, 0.0), now()).trail_problems(),
+            [
+                "Only 12 resolved positions (30 needed)",
+                "Only 6 days of history (14 needed)"
+            ]
+        );
+        assert_eq!(
+            compute(&trail(30, 30, 24, 5.0), now()).trail_problems(),
+            ["Net P&L is -6.00 USD"]
+        );
+        // Nothing resolved yet: short, but not yet a loss.
+        assert_eq!(
+            compute(&[], now()).trail_problems(),
+            [
+                "Only 0 resolved positions (30 needed)",
+                "Only 0 days of history (14 needed)"
+            ]
+        );
+    }
+
+    #[test]
+    fn identical_returns_have_no_t() {
+        // 30 wins of exactly +20%: nothing to estimate a spread from.
+        let s = compute(&trail(30, 30, 30, 0.0), now());
+        assert_eq!(s.t, None);
+        assert_eq!(s.verdict, Verdict::Promising);
     }
 
     #[test]

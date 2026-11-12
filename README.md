@@ -65,6 +65,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Balance | `3` | Cash, positions, net worth and its change over 1d/7d/30d, plus a net-worth chart (1d/1w/1m/all) |
 | Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
+| Strategies | `6` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders |
 
 Prices on the Markets rows around the selection, on starred markets and on held positions update live from Polymarket's market feed; a list sorted by probability re-orders every couple of seconds as they move (not while you are moving the selection), keeping the cursor on its market. The tab bar shows `● list live` while it is connected and `● list stale` when it is down — the list then shows prices from its last reload (about once a minute) until the feed reconnects.
 
@@ -75,7 +76,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `?` shows every key of every screen, from the same list; it scrolls with `↑↓` / `PgUp`/`PgDn`
 
 **Navigation**
-- `1`–`5` switch tabs (from market detail, the open tab's digit goes back to its list), `Tab` cycles tabs/panels
+- `1`–`6` switch tabs (from market detail, the open tab's digit goes back to its list), `Tab` cycles tabs/panels
 - `/` jumps to Markets search from every tab but Viewer, where it enters an address, and from market detail
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
 - `q` opens the menu (`q` or `y` again quits, `Esc` cancels), `?` opens help, `Esc` goes back, `Ctrl+C` force quits
@@ -129,6 +130,12 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `↑↓` / `jk` navigate positions, `Enter` open market detail
 - `r` refresh
 
+**Strategies**
+- `↑↓` / `jk` select a strategy; the pane below shows its paper and live record, its limits and the latest orders it asked for, with the reason for each one that was refused
+- `m` changes the selected strategy's mode: off → paper → live → off. Off and paper apply at once. Live — real orders — asks first, showing the paper trail and the limits; when the trail is shorter than 30 resolved positions or 14 days, or has not made money, the dialog says so in red, and only `y` confirms it (`Enter` does nothing). Live needs credentials
+- `K` stops live trading: every live strategy goes back to paper, without asking
+- `r` refresh (the tab also refreshes every 5 seconds)
+
 ## CLI Commands
 
 ```bash
@@ -171,8 +178,8 @@ poly watch <token-id> --interval 2         # live order book
 poly collect                               # hourly market snapshots without the TUI
 poly collect --once                        # one snapshot, then exit (cron/launchd)
 
-# Strategy engine (paper trading)
-poly engine run                            # run every configured strategy on paper
+# Strategy engine
+poly engine run                            # run every configured strategy in its mode
 poly engine run --once                     # one evaluation and settlement pass, then exit
 poly engine status                         # is it running, what does each strategy hold
 poly engine report                         # each strategy's paper track record and verdict
@@ -226,9 +233,9 @@ To run it hourly under launchd on macOS, save this as `~/Library/LaunchAgents/co
 </plist>
 ```
 
-### Paper-trading strategies
+### Trading strategies
 
-`poly engine run` runs trading strategies on paper: each one proposes orders, a risk check approves or rejects them, and approved orders fill against the live order book at the market's real taker fee. No order reaches the exchange. Fills settle when their market resolves, and `poly engine report` shows each strategy's record:
+The strategy engine runs trading strategies: each one proposes orders, a risk check approves or rejects them, and approved orders fill on paper against the live order book at the market's real taker fee. Nothing reaches the exchange unless a strategy has been set live on the Strategies tab. Fills settle when their market resolves, and `poly engine report` shows each strategy's paper record:
 
 ```
 STRATEGY              VERDICT     RESOLVED   WIN%   DAYS    NET PNL    RET/$      T  FILLED  REJECTED
@@ -260,7 +267,11 @@ kill_trailing_n = 40            # stop buying while the mean PnL of the
 kill_min_ev = 0.0               # last 40 settled positions is below $0
 ```
 
-This release ships the engine without a strategy kind; kinds are added in `src/engine/registry.rs`. Only one engine runs at a time. The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason.
+The engine runs inside the TUI while it is open, and `poly engine run` runs it without the TUI; only one runs at a time, and whichever starts second leaves it to the first. A strategy's mode is kept across restarts, so a strategy left live is live again when the engine next starts.
+
+A live strategy places fill-or-kill or immediate-or-cancel orders under the same limits, and its fills are booked at the order's limit price (the worst it could have paid), apart from the paper record. Its orders come from the same wallet as your manual trades, and its limits count only what the engine itself holds. If the exchange does not say whether an order was placed, the order is not retried and the strategy goes back to paper until you set it live again.
+
+This release ships the engine without a strategy kind; kinds are added in `src/engine/registry.rs`. The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason.
 
 ## Configuration
 

@@ -9,7 +9,9 @@ use ratatui::{
 use super::{
     commands::{Command, Group, COMMANDS},
     root_menu_items,
-    screens::{alerts, analytics, balance, detail, markets, order, positions, setup, viewer},
+    screens::{
+        alerts, analytics, balance, detail, markets, order, positions, setup, strategies, viewer,
+    },
     theme,
     widgets::{status_bar, tab_bar},
     App, DateFilter, ProbFilter, Screen, SortMode, Tab, VolumeFilter,
@@ -58,6 +60,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             Tab::Balance => balance::render(f, content, app),
             Tab::Analytics => analytics::render(f, content, app),
             Tab::Viewer => viewer::render(f, content, app),
+            Tab::Strategies => strategies::render(f, content, app),
         },
     }
 
@@ -88,6 +91,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         Some(Screen::CancelAllConfirm) => render_cancel_all_confirm(f, full, app),
         Some(Screen::RedeemConfirm) => render_redeem_confirm(f, full, app),
         Some(Screen::RedeemAllConfirm) => render_redeem_all_confirm(f, full, app),
+        Some(Screen::StrategyLiveConfirm) => strategies::render_live_confirm(f, full, app),
         _ => {}
     }
 

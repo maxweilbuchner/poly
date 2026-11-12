@@ -48,12 +48,12 @@ src/
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
 ├── collect.rs    Market snapshot pass shared by the TUI's hourly task and `poly collect`
-├── engine/       Strategy engine (`poly engine`), paper only
+├── engine/       Strategy engine (`poly engine`, Strategies tab): paper by default, live per strategy
 │   ├── mod.rs        Run loop, modes (`strategies_state.json`), single-runner lock, reports
 │   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext` — strategies emit intents, nothing else
 │   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
-│   ├── broker.rs     Paper fills against the live order book at the market's taker fee
+│   ├── broker.rs     Paper fills against the live order book at the market's taker fee; live orders via `place_order`
 │   ├── ledger.rs     `engine.db`: intents, fills, settlement (cashflow accounting)
 │   └── stats.rs      Track record and verdict (too short / negative / promising / proven)
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
@@ -185,7 +185,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 
 **Key types in `state.rs`:**
 - `App` — all TUI state (markets, positions, balance, filters, UI state)
-- `Tab` — `Markets | Positions | Balance | Analytics | Viewer`
+- `Tab` — `Markets | Positions | Balance | Analytics | Viewer | Strategies`
 - `Screen` — `MarketList | MarketDetail | OrderEntry | Help | QuitConfirm | Setup | ...`
 - `AppEvent` — all events (data loads, user actions, errors, WebSocket updates)
 

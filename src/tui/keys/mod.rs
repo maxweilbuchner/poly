@@ -24,6 +24,7 @@ mod modals;
 mod order;
 mod palette;
 mod positions;
+mod strategies;
 mod viewer;
 
 pub use modals::root_menu_items;
@@ -40,6 +41,7 @@ use positions::{
     handle_cancel_all_confirm_key, handle_cancel_order_confirm_key, handle_close_confirm_key,
     handle_positions_key, handle_redeem_all_confirm_key, handle_redeem_confirm_key, open_amend,
 };
+use strategies::{handle_live_confirm_key, handle_strategies_key};
 use viewer::handle_viewer_key;
 
 pub(super) fn handle_key(
@@ -120,6 +122,10 @@ pub(super) fn handle_key(
         handle_redeem_all_confirm_key(app, key, client, tx);
         return false;
     }
+    if let Some(Screen::StrategyLiveConfirm) = app.current_screen() {
+        handle_live_confirm_key(app, key);
+        return false;
+    }
     if let Some(Screen::Alerts) = app.current_screen() {
         handle_alerts_key(app, key, client, tx);
         return false;
@@ -166,6 +172,10 @@ pub(super) fn handle_key(
             handle_viewer_key(app, key, client, tx);
             false
         }
+        Tab::Strategies => {
+            handle_strategies_key(app, key, client, tx);
+            false
+        }
     }
 }
 
@@ -200,6 +210,7 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
         Tab::Balance => vec![Screen::MarketList],
         Tab::Analytics => vec![Screen::MarketList],
         Tab::Viewer => vec![Screen::MarketList],
+        Tab::Strategies => vec![Screen::MarketList],
     };
 
     match tab {
@@ -233,6 +244,12 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
             }
         }
         Tab::Viewer => {}
+        Tab::Strategies => {
+            if !app.strategies.loaded {
+                app.loading = true;
+            }
+            tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
+        }
     }
 }
 
@@ -272,9 +289,9 @@ pub(super) fn handle_mouse(
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
                 // Tab bar clicked. Layout (each labelled span includes its
                 // own leading + trailing space, separators take 1 col):
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer "
-                //  0         1         2         3         4         5         6
-                //  0123456789012345678901234567890123456789012345678901234567890123
+                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer │ 6 Strategies "
+                //  0         1         2         3         4         5         6         7
+                //  012345678901234567890123456789012345678901234567890123456789012345678901234567
                 let c = mouse.column;
                 let new_tab = if (1..=11).contains(&c) {
                     Some(Tab::Markets)
@@ -286,6 +303,8 @@ pub(super) fn handle_mouse(
                     Some(Tab::Analytics)
                 } else if (53..=62).contains(&c) {
                     Some(Tab::Viewer)
+                } else if (64..=77).contains(&c) {
+                    Some(Tab::Strategies)
                 } else {
                     None
                 };
@@ -865,6 +884,7 @@ mod tests {
             (Tab::Balance, '3'),
             (Tab::Analytics, '4'),
             (Tab::Viewer, '5'),
+            (Tab::Strategies, '6'),
         ] {
             // The digit of the tab detail was opened from goes back to it.
             let mut app = on_detail(tab.clone());

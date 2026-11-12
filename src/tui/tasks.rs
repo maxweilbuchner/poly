@@ -9,6 +9,59 @@ use crate::types::{Market, MarketStatus, OrderBook, OutcomeSeries, PlaceOrderPar
 
 use super::state::{AnalyticsStats, App, AppEvent, CALIBRATION_HOURS};
 
+/// Reads what the Strategies tab shows: the configured strategies, their
+/// modes and their records in the engine's ledger.
+pub fn spawn_load_strategies(tx: UnboundedSender<AppEvent>, paths: crate::engine::EnginePaths) {
+    tokio::task::spawn_blocking(move || {
+        // A config that no longer parses must not hide the books.
+        let (configured, mut error) = match crate::engine::load_instances(&paths) {
+            Ok((_, instances)) => (instances, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let reports = match crate::engine::report(&paths, &configured, chrono::Utc::now()) {
+            Ok(reports) => reports,
+            Err(e) => {
+                error.get_or_insert(format!("{}: {e}", paths.db.display()));
+                Vec::new()
+            }
+        };
+        let _ = tx.send(AppEvent::StrategiesLoaded {
+            running: crate::engine::is_running(&paths.lock),
+            error,
+            reports,
+        });
+    });
+}
+
+/// Runs the strategy engine for as long as the TUI is open. Does nothing
+/// when no strategy is configured or another engine already holds the lock;
+/// the Strategies tab says which.
+pub fn spawn_engine(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    paths: crate::engine::EnginePaths,
+) {
+    tokio::spawn(async move {
+        let Ok((cfg, instances)) = crate::engine::load_instances(&paths) else {
+            return;
+        };
+        if instances.is_empty() || crate::engine::is_running(&paths.lock) {
+            return;
+        }
+        let log = |line: &str| tracing::info!("engine: {line}");
+        match crate::engine::run(client, cfg, instances, &paths, None, &log).await {
+            // Lost the race for the lock to another engine: it runs, that's all.
+            Err(e) if crate::engine::is_running(&paths.lock) => {
+                tracing::info!("engine: not started here: {e}")
+            }
+            Err(e) => {
+                let _ = tx.send(AppEvent::EngineStopped(e));
+            }
+            Ok(()) => {}
+        }
+    });
+}
+
 pub fn copy_to_clipboard(text: &str) {
     use std::io::Write;
 

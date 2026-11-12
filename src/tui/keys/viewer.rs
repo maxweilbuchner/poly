@@ -80,7 +80,8 @@ pub(super) fn handle_viewer_key(
         KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
         KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
         KeyCode::Char('5') => {} // already here
-        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
+        KeyCode::Tab => switch_tab(app, Tab::Strategies, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);

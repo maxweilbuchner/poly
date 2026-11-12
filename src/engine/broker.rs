@@ -1,13 +1,16 @@
-//! Turns an approved intent into a fill. The paper broker fills against the
-//! live order book — never a chart or midpoint price, which reads ~0.50 on
-//! an empty book — and charges the market's real taker fee, so a paper trail
-//! only records trades that could have happened.
+//! Turns an approved intent into a fill. On paper it fills against the live
+//! order book — never a chart or midpoint price, which reads ~0.50 on an
+//! empty book — and charges the market's real taker fee, so a paper trail
+//! only records trades that could have happened. Live, it places the order
+//! on the exchange and reads back what matched.
 
 use std::collections::HashMap;
 
 use crate::client::PolyClient;
 use crate::engine::strategy::Intent;
-use crate::types::{OrderBook, OrderType, PriceLevel, Side};
+use crate::engine::Mode;
+use crate::error::AppError;
+use crate::types::{OrderBook, OrderStatus, OrderType, PlaceOrderParams, PriceLevel, Side};
 
 /// Exchange minimums (CLAUDE.md "Key Constraints").
 const MIN_SHARES: f64 = 5.0;
@@ -33,6 +36,9 @@ pub enum Execution {
     Unfilled(String),
     /// The order itself is not acceptable.
     Rejected(String),
+    /// A live order may or may not be on the exchange. Never retried: the
+    /// engine takes the strategy off live trading instead.
+    Unknown(String),
 }
 
 /// Takes liquidity from `book` up to `size` shares without crossing `limit`.
@@ -72,13 +78,18 @@ pub fn walk_book(
     })
 }
 
+/// How long a live order gets to report its fill before its fate counts as
+/// unknown. FOK and IOC orders match or die at once.
+const FILL_POLLS: u32 = 5;
+const FILL_POLL_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Default)]
-pub struct PaperBroker {
+pub struct Broker {
     /// Taker fee rate per condition id, read once per run.
     fee_rates: HashMap<String, f64>,
 }
 
-impl PaperBroker {
+impl Broker {
     async fn fee_rate(&mut self, client: &PolyClient, condition_id: &str) -> f64 {
         if let Some(rate) = self.fee_rates.get(condition_id) {
             return *rate;
@@ -97,9 +108,15 @@ impl PaperBroker {
         rate
     }
 
-    /// Fills `intent` on paper. `held` is the shares of the token the
-    /// strategy holds, which bounds a sell.
-    pub async fn execute(&mut self, client: &PolyClient, intent: &Intent, held: f64) -> Execution {
+    /// Executes `intent` on paper or on the exchange. `held` is the shares
+    /// of the token the strategy holds in that mode, which bounds a sell.
+    pub async fn execute(
+        &mut self,
+        client: &PolyClient,
+        mode: Mode,
+        intent: &Intent,
+        held: f64,
+    ) -> Execution {
         if intent.order_type == OrderType::Gtc {
             return Execution::Rejected("resting orders are not supported yet".into());
         }
@@ -115,11 +132,14 @@ impl PaperBroker {
                 intent.size
             ));
         }
+        let fee_rate = self.fee_rate(client, &intent.condition_id).await;
+        if mode == Mode::Live {
+            return place_live(client, intent, fee_rate).await;
+        }
         let book = match client.get_order_book(&intent.token_id).await {
             Ok(book) => book,
             Err(e) => return Execution::Unfilled(format!("order book unavailable: {e}")),
         };
-        let fee_rate = self.fee_rate(client, &intent.condition_id).await;
         let Some(fill) = walk_book(
             &book,
             intent.side,
@@ -152,6 +172,63 @@ impl PaperBroker {
             Execution::Partial(fill)
         }
     }
+}
+
+/// Places `intent` on the exchange and reports what matched.
+///
+/// The exchange does not return a fill price, so the fill is booked at the
+/// limit — the worst price the order could have had — and the fee is the
+/// schedule's fee at that price.
+async fn place_live(client: &PolyClient, intent: &Intent, fee_rate: f64) -> Execution {
+    let neg_risk = match client.get_neg_risk(&intent.token_id).await {
+        Ok(neg_risk) => neg_risk,
+        Err(e) => return Execution::Rejected(e.to_string()),
+    };
+    let params = PlaceOrderParams {
+        token_id: intent.token_id.clone(),
+        price: intent.limit_price,
+        // The exchange takes sizes to two decimals.
+        size: (intent.size * 100.0).floor() / 100.0,
+        side: intent.side,
+        order_type: intent.order_type,
+        expiry: None,
+        neg_risk,
+    };
+    let order_id = match client.place_order(&params).await {
+        Ok(id) => id,
+        // The exchange answered and said no: nothing was placed.
+        Err(e @ (AppError::Api { .. } | AppError::Auth(_))) => {
+            return Execution::Rejected(e.to_string())
+        }
+        // Anything else may have reached the exchange.
+        Err(e) => return Execution::Unknown(format!("order may have been placed: {e}")),
+    };
+    for attempt in 0..FILL_POLLS {
+        if attempt > 0 {
+            tokio::time::sleep(FILL_POLL_DELAY).await;
+        }
+        let Ok(Some(status)) = client.get_order_status(&order_id).await else {
+            continue;
+        };
+        let fill = Fill {
+            price: params.price,
+            size: status.size_matched,
+            fee: status.size_matched * fee_rate * params.price * (1.0 - params.price),
+        };
+        if status.size_matched >= params.size - 1e-9 {
+            return Execution::Filled(fill);
+        }
+        match status.status {
+            OrderStatus::Filled | OrderStatus::Cancelled if status.size_matched > 0.0 => {
+                return Execution::Partial(fill)
+            }
+            OrderStatus::Cancelled => {
+                return Execution::Unfilled(format!("order {order_id} was not matched"))
+            }
+            _ => {}
+        }
+    }
+    Execution::Unknown(format!("order {order_id} did not report a fill"))
 }
 
 #[cfg(test)]
