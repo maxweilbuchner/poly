@@ -304,6 +304,16 @@ pub struct RewardMarket {
     pub tokens: Vec<(String, String)>,
 }
 
+/// What a wallet earned in liquidity rewards in one market on one day.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RewardEarning {
+    pub condition_id: String,
+    pub question: String,
+    pub usd: f64,
+    /// The wallet's share of the market's pool, in percent.
+    pub share_pct: f64,
+}
+
 /// Parameters for placing a single order, passed to `PolyClient::place_order`
 /// and `spawn_place_order`.
 #[derive(Debug, Clone)]

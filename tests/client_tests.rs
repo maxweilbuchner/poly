@@ -1,5 +1,5 @@
 use poly::client::PolyClient;
-use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{header_exists, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -1561,4 +1561,66 @@ async fn test_get_reward_rate_sums_the_pools_of_one_market() {
         let c = client(&server.uri(), &server.uri(), &server.uri());
         assert_eq!(c.get_reward_rate("0xc").await.unwrap(), expected, "{body}");
     }
+}
+
+// ── get_reward_earnings ───────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_reward_earnings_lists_the_markets_that_paid_most_first() {
+    let server = MockServer::start().await;
+    // The list has every reward market, most of them with nothing earned.
+    let row = |id: &str, earned: &[f64], pct: f64| {
+        serde_json::json!({
+            "condition_id": id,
+            "question": format!("Question {id}?"),
+            "earning_percentage": pct,
+            "earnings": earned
+                .iter()
+                .map(|e| serde_json::json!({ "asset_address": "0xa", "asset_rate": 1, "earnings": e }))
+                .collect::<Vec<_>>(),
+            "rewards_config": [{ "rate_per_day": 100 }],
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path("/rewards/user/markets"))
+        .and(query_param("date", "2026-11-11"))
+        .and(query_param("signature_type", "0"))
+        .and(query_param("next_cursor", "NTAw"))
+        .and(header_exists("POLY_SIGNATURE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [row("c", &[4.0, 0.5], 12.5), row("d", &[], 0.0)],
+            "next_cursor": "LTE=",
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rewards/user/markets"))
+        .and(query_param("date", "2026-11-11"))
+        .and(query_param("signature_type", "0"))
+        .and(header_exists("POLY_SIGNATURE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [row("a", &[0.0], 0.0), row("b", &[1.25], 3.0)],
+            "next_cursor": "NTAw",
+        })))
+        .mount(&server)
+        .await;
+
+    let earned = authed_client(&server)
+        .get_reward_earnings("2026-11-11")
+        .await
+        .unwrap();
+
+    let got: Vec<(&str, f64, f64)> = earned
+        .iter()
+        .map(|e| (e.condition_id.as_str(), e.usd, e.share_pct))
+        .collect();
+    assert_eq!(got, [("c", 4.5, 12.5), ("b", 1.25, 3.0)]);
+    assert_eq!(earned[0].question, "Question c?");
+}
+
+#[tokio::test]
+async fn test_get_reward_earnings_needs_credentials() {
+    let server = MockServer::start().await;
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    assert!(c.get_reward_earnings("2026-11-11").await.is_err());
 }

@@ -207,6 +207,14 @@ enum Command {
     #[command(display_order = 13)]
     Positions,
 
+    /// Show the liquidity rewards your wallet earned on a day
+    #[command(display_order = 13)]
+    Rewards {
+        /// Day as YYYY-MM-DD (UTC); yesterday when omitted
+        #[arg(long)]
+        date: Option<String>,
+    },
+
     /// Cancel a specific order
     #[command(display_order = 14)]
     Cancel {
@@ -500,6 +508,7 @@ async fn main() {
         }
         Command::Orders => cmd_orders(&client, json).await,
         Command::Positions => cmd_positions(&client, json).await,
+        Command::Rewards { date } => cmd_rewards(&client, date, json).await,
         Command::Cancel { order_id } => cmd_cancel(&client, &order_id, json).await,
         Command::CancelAll => cmd_cancel_all(&client, json).await,
         Command::Balance => cmd_balance(&client, json).await,
@@ -819,6 +828,35 @@ async fn cmd_orders(client: &PolyClient, json: bool) -> client::Result<()> {
         );
     } else {
         display::print_orders(&orders);
+    }
+    Ok(())
+}
+
+async fn cmd_rewards(client: &PolyClient, date: Option<String>, json: bool) -> client::Result<()> {
+    let date = match date {
+        Some(d) => {
+            if chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").is_err() {
+                return Err("--date must be a day as YYYY-MM-DD".into());
+            }
+            d
+        }
+        // Rewards are paid out per finished day.
+        None => (chrono::Utc::now() - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string(),
+    };
+    if !json {
+        display::print_info(&format!("Fetching liquidity rewards for {date}…"));
+    }
+    let earned = client.get_reward_earnings(&date).await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "date": date, "markets": earned }))
+                .map_err(AppError::other)?
+        );
+    } else {
+        display::print_reward_earnings(&date, &earned);
     }
     Ok(())
 }
@@ -1812,6 +1850,7 @@ fn needs_auth(cmd: &Command) -> bool {
             | Command::Sell { .. }
             | Command::Orders
             | Command::Positions
+            | Command::Rewards { .. }
             | Command::Cancel { .. }
             | Command::CancelAll
             | Command::CancelMarket { .. }

@@ -158,6 +158,7 @@ poly buy <token-id> 10 0.65 --dry-run      # validate (includes est. fee)
 poly orders
 poly order <order-id>                      # fill status for one order
 poly positions
+poly rewards --date 2026-11-11            # liquidity rewards your wallet earned that day, by market
 poly cancel <order-id>
 poly cancel-all
 poly cancel-market <condition-id>

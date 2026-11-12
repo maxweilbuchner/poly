@@ -168,6 +168,43 @@ pub fn print_order_book(book: &OrderBook, outcome_name: &str) {
 
 // ── Orders list ───────────────────────────────────────────────────────────────
 
+pub fn print_reward_earnings(date: &str, earned: &[crate::types::RewardEarning]) {
+    if earned.is_empty() {
+        println!(
+            "{}",
+            format!("No liquidity rewards earned on {date}.").yellow()
+        );
+        return;
+    }
+    println!(
+        "{:<60}  {:>7}  {:>9}",
+        "MARKET".bold(),
+        "SHARE".bold(),
+        "EARNED".bold()
+    );
+    println!("{}", "─".repeat(80).dimmed());
+    for e in earned {
+        println!(
+            "{:<60}  {:>6.1}%  {:>9}",
+            truncate(&e.question, 60),
+            e.share_pct,
+            format!("${:.2}", e.usd)
+        );
+    }
+    let total: f64 = earned.iter().map(|e| e.usd).sum();
+    println!("{}", "─".repeat(80).dimmed());
+    println!(
+        "{:<60}  {:>7}  {:>9}",
+        format!(
+            "{} market{} on {date}",
+            earned.len(),
+            if earned.len() == 1 { "" } else { "s" }
+        ),
+        "",
+        format!("${total:.2}").bold()
+    );
+}
+
 pub fn print_orders(orders: &[Order]) {
     if orders.is_empty() {
         println!("{}", "No open orders.".yellow());

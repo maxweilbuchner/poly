@@ -12,7 +12,7 @@ use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
     Fill, Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
-    PlaceOrderParams, Position, PriceLevel, PricePoint, RewardMarket, Side, Trade,
+    PlaceOrderParams, Position, PriceLevel, PricePoint, RewardEarning, RewardMarket, Side, Trade,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -799,6 +799,89 @@ impl PolyClient {
             .gamma_market_by_condition::<GammaFees>(condition_id, false)
             .await?
             .map(|m| m.taker_rate()))
+    }
+
+    /// What the wallet earned in liquidity rewards on `date` (`YYYY-MM-DD`,
+    /// UTC), market by market, most first. Markets it earned nothing in are
+    /// left out.
+    ///
+    /// The endpoint lists every reward market with the wallet's earnings
+    /// in it, so all of it is read: a few dozen pages.
+    pub async fn get_reward_earnings(&self, date: &str) -> Result<Vec<RewardEarning>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Vec<Row>,
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default)]
+            condition_id: String,
+            #[serde(default)]
+            question: String,
+            /// The wallet's share of the pool, in percent.
+            #[serde(default)]
+            earning_percentage: f64,
+            #[serde(default)]
+            earnings: Vec<Earned>,
+        }
+        #[derive(Deserialize)]
+        struct Earned {
+            #[serde(default)]
+            earnings: f64,
+        }
+
+        let (auth, wallet) = self.require_auth()?;
+        let signer = wallet.address();
+        let signer_str = format!("{signer:#x}");
+        let path = "/rewards/user/markets";
+        // As for orders: 1 when a proxy wallet holds the funds.
+        let signature_type =
+            u8::from(self.funder_address.is_some() && self.funder_address != Some(signer));
+        let mut earned = Vec::new();
+        let mut cursor: Option<String> = None;
+        // Far above the pages a real list needs; see `get_reward_markets`.
+        for _ in 0..200 {
+            let mut params = vec![
+                ("date", date.to_string()),
+                ("signature_type", signature_type.to_string()),
+                ("page_size", "500".to_string()),
+            ];
+            if let Some(c) = &cursor {
+                params.push(("next_cursor", c.clone()));
+            }
+            let url = reqwest::Url::parse_with_params(&format!("{}{path}", self.clob_url), &params)
+                .map_err(AppError::other)?;
+            let headers = auth.headers("GET", path, None, &signer_str)?;
+            let resp = self
+                .throttled_send(|| self.http.get(url.clone()).headers(headers.clone()))
+                .await
+                .map_err(net_err)?;
+            if !resp.status().is_success() {
+                return Err(api_err(resp).await);
+            }
+            let page: Page = resp.json().await?;
+            let rows = page.data.len();
+            for m in page.data {
+                let usd: f64 = m.earnings.iter().map(|e| e.earnings).sum();
+                if usd > 0.0 {
+                    earned.push(RewardEarning {
+                        condition_id: m.condition_id,
+                        question: m.question,
+                        usd,
+                        share_pct: m.earning_percentage,
+                    });
+                }
+            }
+            cursor = page.next_cursor.filter(|c| !c.is_empty() && c != "LTE=");
+            if rows == 0 || cursor.is_none() {
+                break;
+            }
+        }
+        earned.sort_by(|a, b| b.usd.total_cmp(&a.usd));
+        Ok(earned)
     }
 
     /// The liquidity-reward pool of one market, in USD per day: 0 when it has
