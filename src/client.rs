@@ -1053,10 +1053,33 @@ impl PolyClient {
                     markets.push(m);
                 }
             }
-            return Ok(markets);
+            if !markets.is_empty() {
+                return Ok(markets);
+            }
         }
 
+        // Not found — or a Protocol V2 market, which is worth saying.
+        if self.is_v2_slug(slug).await {
+            return Err(AppError::Other(PROTOCOL_V2_UNSUPPORTED.into()));
+        }
         Ok(vec![])
+    }
+
+    /// Whether Gamma knows `slug` as a Protocol V2 market or event. It
+    /// leaves those out of a slug lookup that does not ask for the version.
+    async fn is_v2_slug(&self, slug: &str) -> bool {
+        for kind in ["markets", "events"] {
+            let url = format!(
+                "{}/{kind}?slug={}&version=v2&limit=1",
+                self.gamma_url,
+                urlencoded(slug)
+            );
+            let found: Result<Vec<serde_json::Value>> = self.api_get(&url).await;
+            if found.is_ok_and(|rows| !rows.is_empty()) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Every open market of the event with this slug, each carrying the

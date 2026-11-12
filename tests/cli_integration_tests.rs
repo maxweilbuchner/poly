@@ -282,6 +282,37 @@ async fn get_market_by_slug_falls_back_to_markets_endpoint() {
 }
 
 #[tokio::test]
+async fn get_market_by_slug_names_protocol_v2_instead_of_not_found() {
+    let server = MockServer::start().await;
+
+    // Gamma answers for a V2 slug only when asked for the version.
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("version", "v2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"[{"slug":"polyv2-some-market","version":"v2"}]"#),
+        )
+        .mount(&server)
+        .await;
+    for endpoint in ["/events", "/markets"] {
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+    }
+
+    let c = client(&server);
+    let err = c
+        .get_market_by_slug("polyv2-some-market")
+        .await
+        .unwrap_err();
+
+    assert!(poly::client::is_protocol_v2_error(&err), "{err}");
+}
+
+#[tokio::test]
 async fn get_market_by_slug_returns_empty_when_not_found() {
     let server = MockServer::start().await;
 
