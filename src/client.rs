@@ -789,6 +789,40 @@ impl PolyClient {
         }))
     }
 
+    /// The taker fee rate of a market: the `rate` in
+    /// `fee = shares × rate × price × (1 − price)`, read from Gamma's
+    /// `feeSchedule`. `Ok(Some(0.0))` for a fee-free market, `Ok(None)` when
+    /// the market is not found among the open ones. (`get_fee_rate` reads the
+    /// CLOB's `base_fee`, which is not this rate.)
+    pub async fn get_taker_fee_rate(&self, condition_id: &str) -> Result<Option<f64>> {
+        #[derive(Deserialize)]
+        struct Schedule {
+            #[serde(default)]
+            rate: Option<serde_json::Value>,
+        }
+        #[derive(Deserialize)]
+        struct Fees {
+            #[serde(rename = "feesEnabled", default)]
+            fees_enabled: Option<bool>,
+            #[serde(rename = "feeSchedule", default)]
+            fee_schedule: Option<Schedule>,
+        }
+        let Some(m) = self
+            .gamma_market_by_condition::<Fees>(condition_id, false)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if m.fees_enabled != Some(true) {
+            return Ok(Some(0.0));
+        }
+        Ok(Some(
+            m.fee_schedule
+                .map(|s| value_to_f64_str(&s.rate))
+                .unwrap_or(0.0),
+        ))
+    }
+
     /// Fetch a single market by its condition ID (hex string), open or closed.
     pub async fn get_market_by_id(&self, condition_id: &str) -> Result<Option<Market>> {
         let gm: GammaMarket = match self.gamma_market_by_condition(condition_id, false).await? {

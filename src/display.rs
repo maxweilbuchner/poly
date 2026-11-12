@@ -442,6 +442,110 @@ pub fn print_info(msg: &str) {
     println!("{} {}", "→".dimmed(), msg);
 }
 
+// ── Engine ────────────────────────────────────────────────────────────────────
+
+pub fn print_engine_status(
+    running: bool,
+    config: &std::path::Path,
+    reports: &[crate::engine::StrategyReport],
+) {
+    if running {
+        println!("Engine: {}", "running".green().bold());
+    } else {
+        println!("Engine: {}", "not running".yellow().bold());
+    }
+    if reports.is_empty() {
+        println!(
+            "{}",
+            format!("No strategies configured in {}.", config.display()).yellow()
+        );
+        return;
+    }
+    println!(
+        "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:<19}",
+        "STRATEGY".bold(),
+        "KIND".bold(),
+        "MODE".bold(),
+        "OPEN".bold(),
+        "EXPOSURE".bold(),
+        "LAST INTENT".bold()
+    );
+    for r in reports {
+        println!(
+            "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:<19}",
+            truncate(&r.id, 20),
+            truncate(r.kind.as_deref().unwrap_or("(removed)"), 12),
+            r.mode.as_str(),
+            r.stats.open,
+            format!("${:.2}", r.stats.exposure),
+            r.last_intent
+                .as_deref()
+                .map(|ts| ts.chars().take(19).collect::<String>().replace('T', " "))
+                .unwrap_or_else(|| "—".to_string()),
+        );
+    }
+}
+
+pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
+    if reports.is_empty() {
+        println!("{}", "No strategies have a track record yet.".yellow());
+        return;
+    }
+    println!(
+        "{:<20}  {:<10}  {:>8}  {:>5}  {:>5}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}",
+        "STRATEGY".bold(),
+        "VERDICT".bold(),
+        "RESOLVED".bold(),
+        "WIN%".bold(),
+        "DAYS".bold(),
+        "NET PNL".bold(),
+        "RET/$".bold(),
+        "T".bold(),
+        "FILLED".bold(),
+        "REJECTED".bold()
+    );
+    for r in reports {
+        let s = &r.stats;
+        let dash = || "—".to_string();
+        let count = |status: &str| r.intents.get(status).copied().unwrap_or(0);
+        let pnl = format!("{:+.2}", s.pnl);
+        println!(
+            "{:<20}  {:<10}  {:>8}  {:>5}  {:>5.0}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}",
+            truncate(&r.id, 20),
+            s.verdict.label(),
+            s.resolved,
+            if s.resolved > 0 {
+                format!("{:.0}", 100.0 * s.wins as f64 / s.resolved as f64)
+            } else {
+                dash()
+            },
+            s.days_active,
+            if s.pnl > 0.0 {
+                pnl.green()
+            } else if s.pnl < 0.0 {
+                pnl.red()
+            } else {
+                pnl.normal()
+            },
+            s.return_per_usd
+                .map(|v| format!("{:+.1}%", 100.0 * v))
+                .unwrap_or_else(dash),
+            s.t.map(|v| format!("{v:+.1}")).unwrap_or_else(dash),
+            count("filled") + count("partial"),
+            count("rejected"),
+        );
+    }
+    println!(
+        "{}",
+        format!(
+            "A trail is too short below {} resolved positions or {:.0} days; proven at t ≥ 2.",
+            crate::engine::stats::MIN_RESOLVED,
+            crate::engine::stats::MIN_DAYS
+        )
+        .dimmed()
+    );
+}
+
 // ── Private helpers ───────────────────────────────────────────────────────────
 
 fn truncate(s: &str, max: usize) -> String {

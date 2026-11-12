@@ -1449,3 +1449,42 @@ async fn test_replace_order_reports_a_failed_placement_after_the_cancel() {
     );
     assert_eq!(request_methods(&server).await, ["DELETE", "POST"]);
 }
+
+// ── get_taker_fee_rate ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_taker_fee_rate_reads_the_fee_schedule() {
+    let cases = [
+        // The schedule's rate, not the 1000 the base-fee fields carry.
+        (
+            r#"[{"takerBaseFee":1000,"feesEnabled":true,"feeSchedule":{"rate":0.05,"exponent":1}}]"#,
+            Some(0.05),
+        ),
+        (
+            r#"[{"feesEnabled":true,"feeSchedule":{"rate":"0.07"}}]"#,
+            Some(0.07),
+        ),
+        (
+            r#"[{"feesEnabled":false,"feeSchedule":{"rate":0.05}}]"#,
+            Some(0.0),
+        ),
+        (r#"[{"conditionId":"0xc"}]"#, Some(0.0)),
+        ("[]", None),
+    ];
+    for (body, expected) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .and(query_param("condition_ids", "0xc"))
+            .and(query_param("closed", "false"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let c = client(&server.uri(), &server.uri(), &server.uri());
+        assert_eq!(
+            c.get_taker_fee_rate("0xc").await.unwrap(),
+            expected,
+            "{body}"
+        );
+    }
+}

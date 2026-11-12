@@ -48,6 +48,14 @@ src/
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
 ├── collect.rs    Market snapshot pass shared by the TUI's hourly task and `poly collect`
+├── engine/       Strategy engine (`poly engine`), paper only
+│   ├── mod.rs        Run loop, modes (`strategies_state.json`), single-runner lock, reports
+│   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext` — strategies emit intents, nothing else
+│   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
+│   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
+│   ├── broker.rs     Paper fills against the live order book at the market's taker fee
+│   ├── ledger.rs     `engine.db`: intents, fills, settlement (cashflow accounting)
+│   └── stats.rs      Track record and verdict (too short / negative / promising / proven)
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
 ├── error.rs      Typed error handling with actionable messages
@@ -232,6 +240,8 @@ JSON files in `$XDG_DATA_HOME/poly/`:
 - `snapshot.lock` — `flock`ed while a snapshot pass runs, so the TUI and `poly collect` never snapshot the same hour twice (`claim_snapshot`; the kernel releases it when the pass is dropped or the process dies)
 - `watchlist.json` — starred condition IDs (versioned format)
 - `alerts.json` — price alerts, active and triggered (`tui/alerts.rs`)
+- `strategies_state.json` — mode of each engine strategy (`engine/mod.rs`); the runner re-reads it every tick
+- `engine.lock` — `flock`ed by the one running engine (`engine::claim`)
 
 Uses versioned save/load: a `"version"` field is injected into the JSON. Unknown newer versions fall back to defaults (forward-compatible).
 

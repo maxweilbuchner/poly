@@ -4,6 +4,7 @@ mod collect;
 mod config;
 mod db;
 mod display;
+mod engine;
 mod error;
 mod persist;
 mod setup;
@@ -58,6 +59,31 @@ struct Cli {
 
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum EngineCommand {
+    /// Run every configured strategy until interrupted
+    ///
+    /// Only one engine runs at a time; a second one exits with an error.
+    Run {
+        /// Evaluate every strategy once, settle, and exit.
+        #[arg(long)]
+        once: bool,
+    },
+    /// Show whether the engine is running and what each strategy holds
+    Status,
+    /// Show each strategy's paper track record and verdict
+    Report,
+    /// Turn a strategy off or back to paper
+    ///
+    /// A running engine applies the change on its next tick.
+    Mode {
+        /// Strategy id from strategies.toml
+        id: String,
+        #[arg(value_parser = ["off", "paper"])]
+        mode: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -330,11 +356,23 @@ enum Command {
         interval_mins: Option<u64>,
     },
 
+    /// Run trading strategies on paper and review their track record
+    ///
+    /// Strategies are configured in `strategies.toml` in the config folder:
+    /// each `[[strategy]]` names an `id`, a `kind`, and optional `params` and
+    /// `risk` tables. Every strategy trades on paper against the live order
+    /// book; no order reaches the exchange.
+    #[command(display_order = 24)]
+    Engine {
+        #[command(subcommand)]
+        action: EngineCommand,
+    },
+
     /// Interactive setup wizard — configure credentials for trading
     ///
     /// Walks you through setting up your private key, CLOB API credentials,
     /// and optional RPC URL. Can auto-derive CLOB keys from your wallet.
-    #[command(display_order = 24)]
+    #[command(display_order = 25)]
     Setup,
 
     /// Generate shell completions for bash, zsh, or fish
@@ -487,6 +525,7 @@ async fn main() {
         Command::Compact => cmd_compact().await,
         Command::Prune { keep_days } => cmd_prune(keep_days).await,
         Command::Doctor => cmd_doctor(&client, json).await,
+        Command::Engine { action } => cmd_engine(&client, action, json).await,
         Command::Setup | Command::Completions { .. } => unreachable!(),
     };
 
@@ -1234,6 +1273,112 @@ async fn cmd_collect(
     }
 }
 
+/// The configured strategies as (id, kind), or the reason the config can't
+/// be used. A missing file is no strategies, not an error.
+fn engine_instances(
+    paths: &engine::EnginePaths,
+) -> Result<
+    (
+        engine::registry::EngineConfig,
+        Vec<engine::registry::Instance>,
+    ),
+    String,
+> {
+    let text = match std::fs::read_to_string(&paths.config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", paths.config.display())),
+    };
+    engine::registry::build(&text, engine::registry::KINDS)
+        .map_err(|e| format!("{}: {e}", paths.config.display()))
+}
+
+async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> client::Result<()> {
+    let paths = engine::EnginePaths::default();
+    match action {
+        EngineCommand::Run { once } => {
+            let (cfg, instances) = engine_instances(&paths)?;
+            if instances.is_empty() {
+                return Err(format!(
+                    "no strategies configured — add a [[strategy]] to {}",
+                    paths.config.display()
+                )
+                .into());
+            }
+            let modes = engine::load_modes(&paths.state);
+            for inst in &instances {
+                display::print_info(&format!(
+                    "{} ({}) — {}",
+                    inst.id,
+                    inst.kind,
+                    modes.get(&inst.id).copied().unwrap_or_default().as_str()
+                ));
+            }
+            let log = |line: &str| {
+                println!(
+                    "{}  {line}",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+                )
+            };
+            engine::run(
+                std::sync::Arc::new(client.clone()),
+                cfg,
+                instances,
+                &paths,
+                once.then_some(1),
+                &log,
+            )
+            .await?;
+            Ok(())
+        }
+        EngineCommand::Mode { id, mode } => {
+            let (_, instances) = engine_instances(&paths)?;
+            if !instances.iter().any(|i| i.id == id) {
+                return Err(format!("no strategy '{id}' in {}", paths.config.display()).into());
+            }
+            let mode = if mode == "off" {
+                engine::Mode::Off
+            } else {
+                engine::Mode::Paper
+            };
+            engine::set_mode(&paths.state, &id, mode).map_err(AppError::other)?;
+            if json {
+                println!("{}", serde_json::json!({ "id": id, "mode": mode }));
+            } else {
+                display::print_info(&format!("{id} is now {}", mode.as_str()));
+            }
+            Ok(())
+        }
+        action @ (EngineCommand::Status | EngineCommand::Report) => {
+            // A config that no longer parses must not hide the books.
+            let configured: Vec<(String, String)> = match engine_instances(&paths) {
+                Ok((_, instances)) => instances.into_iter().map(|i| (i.id, i.kind)).collect(),
+                Err(e) => {
+                    display::print_warning(&e);
+                    Vec::new()
+                }
+            };
+            let reports =
+                engine::report(&paths, &configured, chrono::Utc::now()).map_err(AppError::other)?;
+            let running = engine::is_running(&paths.lock);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({ "running": running, "strategies": reports })
+                    )
+                    .map_err(AppError::other)?
+                );
+            } else if matches!(action, EngineCommand::Status) {
+                display::print_engine_status(running, &paths.config, &reports);
+            } else {
+                display::print_engine_report(&reports);
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn cmd_compact() -> client::Result<()> {
     let db_path = persist::db_path();
     println!("Database: {}", db_path.display());
@@ -1722,6 +1867,39 @@ mod tests {
             Some(Command::PriceHistory { interval, .. }) => assert_eq!(interval, "1w"),
             _ => panic!("expected PriceHistory"),
         }
+    }
+
+    #[test]
+    fn parses_engine() {
+        let action = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Some(Command::Engine { action }) => action,
+            _ => panic!("expected Engine"),
+        };
+        assert!(matches!(
+            action(&["poly", "engine", "run"]),
+            EngineCommand::Run { once: false }
+        ));
+        assert!(matches!(
+            action(&["poly", "engine", "run", "--once"]),
+            EngineCommand::Run { once: true }
+        ));
+        assert!(matches!(
+            action(&["poly", "engine", "status"]),
+            EngineCommand::Status
+        ));
+        assert!(matches!(
+            action(&["poly", "engine", "report"]),
+            EngineCommand::Report
+        ));
+        match action(&["poly", "engine", "mode", "rabbit", "off"]) {
+            EngineCommand::Mode { id, mode } => {
+                assert_eq!((id.as_str(), mode.as_str()), ("rabbit", "off"))
+            }
+            _ => panic!("expected Mode"),
+        }
+        // Live trading is not a mode the engine has.
+        assert!(Cli::try_parse_from(["poly", "engine", "mode", "rabbit", "live"]).is_err());
+        assert!(Cli::try_parse_from(["poly", "engine"]).is_err());
     }
 
     #[test]

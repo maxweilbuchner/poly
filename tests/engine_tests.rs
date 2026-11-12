@@ -1,0 +1,467 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use poly::client::PolyClient;
+use poly::engine::registry::{EngineConfig, Instance};
+use poly::engine::risk::RiskConfig;
+use poly::engine::strategy::{BoxFuture, Intent, Strategy, TickContext};
+use poly::engine::{self, ledger, EnginePaths, Mode};
+use poly::types::{OrderType, Side};
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+/// Emits one scripted batch of intents per tick; an `Err` batch fails that
+/// evaluation.
+struct Scripted {
+    ticks: VecDeque<Result<Vec<Intent>, String>>,
+    evaluations: Arc<AtomicUsize>,
+    /// Run on the first evaluation — stands in for a front end acting while
+    /// the engine runs.
+    on_first: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Scripted {
+    fn new(ticks: Vec<Result<Vec<Intent>, String>>) -> Self {
+        Self {
+            ticks: ticks.into(),
+            evaluations: Arc::new(AtomicUsize::new(0)),
+            on_first: None,
+        }
+    }
+}
+
+impl Strategy for Scripted {
+    fn evaluate<'a>(
+        &'a mut self,
+        _ctx: &'a TickContext,
+    ) -> BoxFuture<'a, Result<Vec<Intent>, String>> {
+        Box::pin(async move {
+            self.evaluations.fetch_add(1, Ordering::SeqCst);
+            if let Some(f) = self.on_first.take() {
+                f();
+            }
+            self.ticks.pop_front().unwrap_or_else(|| Ok(Vec::new()))
+        })
+    }
+}
+
+fn intent(token: &str, outcome: &str, side: Side, size: f64, price: f64) -> Intent {
+    Intent {
+        token_id: token.into(),
+        condition_id: "0xc".into(),
+        event_slug: "ev".into(),
+        outcome: outcome.into(),
+        side,
+        limit_price: price,
+        size,
+        order_type: OrderType::Fok,
+        label: format!("{outcome} {side}"),
+        context: serde_json::json!({ "why": "test" }),
+    }
+}
+
+fn instance(id: &str, risk: RiskConfig, strategy: Scripted) -> Instance {
+    Instance {
+        id: id.into(),
+        kind: "scripted".into(),
+        risk,
+        strategy: Box::new(strategy),
+    }
+}
+
+/// Limits wide enough that only the book decides.
+fn loose() -> RiskConfig {
+    RiskConfig {
+        per_order_usd: 1_000.0,
+        max_total_exposure_usd: 10_000.0,
+        max_market_exposure_usd: 10_000.0,
+        max_event_exposure_usd: 10_000.0,
+        ..Default::default()
+    }
+}
+
+fn cfg() -> EngineConfig {
+    EngineConfig {
+        tick_secs: 0,
+        settle_secs: 0,
+        max_total_exposure_usd: 100_000.0,
+    }
+}
+
+struct Harness {
+    server: MockServer,
+    _dir: tempfile::TempDir,
+    paths: EnginePaths,
+    log: Mutex<Vec<String>>,
+}
+
+impl Harness {
+    /// An exchange whose every token has the fixture book (asks 150 @ 0.75,
+    /// 300 @ 0.76; best bid 100 @ 0.74), a 5% taker fee, and — when
+    /// `resolution` is set — a market resolved to that outcome.
+    async fn start(resolution: Option<&str>) -> Self {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/book"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                std::fs::read_to_string("tests/fixtures/order_book.json").unwrap(),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .and(query_param("closed", "false"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"[{"conditionId":"0xc","feesEnabled":true,"feeSchedule":{"rate":0.05,"exponent":1}}]"#,
+            ))
+            .mount(&server)
+            .await;
+        let closed = match resolution {
+            Some(winner) => {
+                let prices = if winner == "Yes" {
+                    r#"[\"1\",\"0\"]"#
+                } else {
+                    r#"[\"0\",\"1\"]"#
+                };
+                format!(
+                    r#"[{{"conditionId":"0xc","question":"Q?","outcomes":"[\"Yes\",\"No\"]","outcomePrices":"{prices}"}}]"#
+                )
+            }
+            None => "[]".to_string(),
+        };
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .and(query_param("closed", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(closed))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = EnginePaths::under(dir.path(), dir.path());
+        Self {
+            server,
+            _dir: dir,
+            paths,
+            log: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn run(&self, instances: Vec<Instance>, ticks: u64) -> Result<(), String> {
+        let uri = self.server.uri();
+        let client = Arc::new(PolyClient::new_test(&uri, &uri, &uri));
+        let log = |line: &str| self.log.lock().unwrap().push(line.to_string());
+        engine::run(client, cfg(), instances, &self.paths, Some(ticks), &log).await
+    }
+
+    fn positions(&self, id: &str) -> Vec<ledger::Position> {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        ledger::positions(&conn, id, Mode::Paper).unwrap()
+    }
+
+    fn intents(&self, id: &str) -> Vec<(String, Option<String>)> {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT status, reason FROM intents WHERE strategy = ?1 ORDER BY id")
+            .unwrap();
+        let rows = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    fn logged(&self, needle: &str) -> bool {
+        self.log.lock().unwrap().iter().any(|l| l.contains(needle))
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+// ── fills ─────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_buy_fills_at_the_ask_and_pays_the_taker_fee() {
+    let h = Harness::start(None).await;
+    let s = Scripted::new(vec![Ok(vec![intent("yes", "Yes", Side::Buy, 6.0, 0.75)])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.intents("a"), vec![("filled".to_string(), None)]);
+    let positions = h.positions("a");
+    assert_eq!(positions.len(), 1);
+    // 6 × 0.75 + 6 × 0.05 × 0.75 × 0.25
+    assert!(close(positions[0].cost, 4.5 + 0.05625), "{positions:?}");
+    assert!(close(positions[0].exposure, positions[0].cost));
+    assert_eq!(positions[0].pnl, None);
+    assert!(h.logged("a: paper BUY 6.00 @ 0.750"));
+}
+
+#[tokio::test]
+async fn risk_rejections_are_recorded_with_their_reason() {
+    let h = Harness::start(None).await;
+    // $7.50 against the default $5 per-order cap.
+    let s = Scripted::new(vec![Ok(vec![intent("yes", "Yes", Side::Buy, 10.0, 0.75)])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let intents = h.intents("a");
+    assert_eq!(intents[0].0, "rejected");
+    assert!(intents[0].1.as_deref().unwrap().contains("per-order cap"));
+    assert!(h.positions("a").is_empty());
+}
+
+#[tokio::test]
+async fn exposure_caps_count_what_is_already_held() {
+    let h = Harness::start(None).await;
+    // Default market cap is $10: two $4.56 buys fit, the third does not.
+    let buy = || intent("yes", "Yes", Side::Buy, 6.0, 0.75);
+    let s = Scripted::new(vec![Ok(vec![buy(), buy(), buy()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let statuses: Vec<String> = h.intents("a").into_iter().map(|(s, _)| s).collect();
+    assert_eq!(statuses, ["filled", "filled", "rejected"]);
+    assert!(h.intents("a")[2]
+        .1
+        .as_deref()
+        .unwrap()
+        .contains("market exposure"));
+}
+
+#[tokio::test]
+async fn a_short_book_leaves_fok_unfilled_and_fills_ioc_in_part() {
+    let h = Harness::start(None).await;
+    let mut ioc = intent("yes", "Yes", Side::Buy, 200.0, 0.75);
+    ioc.order_type = OrderType::Ioc;
+    let s = Scripted::new(vec![Ok(vec![
+        intent("yes", "Yes", Side::Buy, 200.0, 0.75),
+        ioc,
+    ])]);
+    h.run(vec![instance("a", loose(), s)], 1).await.unwrap();
+
+    let intents = h.intents("a");
+    assert_eq!(intents[0].0, "unfilled");
+    assert!(intents[0].1.as_deref().unwrap().contains("150.00 of 200"));
+    assert_eq!(intents[1].0, "partial");
+    assert!(close(
+        h.positions("a")[0].cost,
+        150.0 * 0.75 * (1.0 + 0.05 * 0.25)
+    ));
+}
+
+#[tokio::test]
+async fn resting_orders_and_oversized_sells_are_refused() {
+    let h = Harness::start(None).await;
+    let mut gtc = intent("yes", "Yes", Side::Buy, 6.0, 0.75);
+    gtc.order_type = OrderType::Gtc;
+    let s = Scripted::new(vec![Ok(vec![
+        gtc,
+        intent("yes", "Yes", Side::Sell, 6.0, 0.74),
+        intent("yes", "Yes", Side::Buy, 4.0, 0.75),
+    ])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let reasons: Vec<String> = h
+        .intents("a")
+        .into_iter()
+        .map(|(status, reason)| format!("{status}: {}", reason.unwrap()))
+        .collect();
+    assert!(
+        reasons[0].starts_with("rejected: resting orders"),
+        "{reasons:?}"
+    );
+    assert!(reasons[1].starts_with("rejected: sell of 6 exceeds the 0 shares held"));
+    assert!(reasons[2].starts_with("rejected: size 4 is below the 5-share minimum"));
+}
+
+// ── settlement ────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn settlement_pays_the_winning_leg_and_zeroes_the_loser() {
+    let h = Harness::start(Some("No")).await;
+    let s = Scripted::new(vec![Ok(vec![
+        intent("yes", "Yes", Side::Buy, 6.0, 0.75),
+        intent("no", "No", Side::Buy, 6.0, 0.75),
+    ])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let positions = h.positions("a");
+    let pnl = |token: &str| {
+        positions
+            .iter()
+            .find(|p| p.token_id == token)
+            .unwrap()
+            .pnl
+            .unwrap()
+    };
+    let cost = 4.5 + 0.05625;
+    assert!(close(pnl("yes"), -cost), "{positions:?}");
+    assert!(close(pnl("no"), 6.0 - cost));
+    assert!(positions.iter().all(|p| p.exposure == 0.0));
+    assert!(h.logged("settled 2 fill(s): Q? → No"));
+}
+
+#[tokio::test]
+async fn a_round_trip_books_the_price_difference_whatever_the_outcome() {
+    for winner in ["Yes", "No"] {
+        let h = Harness::start(Some(winner)).await;
+        let s = Scripted::new(vec![Ok(vec![
+            intent("yes", "Yes", Side::Buy, 6.0, 0.75),
+            intent("yes", "Yes", Side::Sell, 6.0, 0.74),
+        ])]);
+        h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+            .await
+            .unwrap();
+
+        let positions = h.positions("a");
+        assert_eq!(positions.len(), 1);
+        // Bought at 0.75, sold at 0.74, a taker fee each way.
+        let fees = 6.0 * 0.05 * (0.75 * 0.25 + 0.74 * 0.26);
+        assert!(
+            close(positions[0].pnl.unwrap(), 6.0 * (0.74 - 0.75) - fees),
+            "{winner}: {positions:?}"
+        );
+    }
+}
+
+// ── the runner ────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_mode_change_takes_effect_on_the_next_tick() {
+    let h = Harness::start(None).await;
+    let mut s = Scripted::new(Vec::new());
+    let evaluations = s.evaluations.clone();
+    let state = h.paths.state.clone();
+    s.on_first = Some(Box::new(move || {
+        engine::set_mode(&state, "a", Mode::Off).unwrap()
+    }));
+    h.run(vec![instance("a", RiskConfig::default(), s)], 3)
+        .await
+        .unwrap();
+
+    assert_eq!(evaluations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_strategy_that_is_off_is_never_evaluated() {
+    let h = Harness::start(None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Off).unwrap();
+    let s = Scripted::new(vec![Ok(vec![intent("yes", "Yes", Side::Buy, 6.0, 0.75)])]);
+    let evaluations = s.evaluations.clone();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    assert_eq!(evaluations.load(Ordering::SeqCst), 0);
+    assert!(h.intents("a").is_empty());
+}
+
+#[tokio::test]
+async fn a_second_engine_refuses_to_start() {
+    let h = Harness::start(None).await;
+    let _running = engine::claim(&h.paths.lock).unwrap();
+    let s = Scripted::new(vec![Ok(vec![intent("yes", "Yes", Side::Buy, 6.0, 0.75)])]);
+    let evaluations = s.evaluations.clone();
+    let err = h
+        .run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err, "the engine is already running");
+    assert_eq!(evaluations.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn one_failing_strategy_does_not_stop_the_others() {
+    let h = Harness::start(None).await;
+    let broken = Scripted::new(vec![Err("feed is down".into())]);
+    let healthy = Scripted::new(vec![Ok(vec![intent("yes", "Yes", Side::Buy, 6.0, 0.75)])]);
+    h.run(
+        vec![
+            instance("broken", RiskConfig::default(), broken),
+            instance("healthy", RiskConfig::default(), healthy),
+        ],
+        1,
+    )
+    .await
+    .unwrap();
+
+    assert!(h.logged("broken: evaluation failed: feed is down"));
+    assert_eq!(h.positions("healthy").len(), 1);
+}
+
+#[tokio::test]
+async fn strategies_keep_separate_books_under_one_engine_cap() {
+    let h = Harness::start(None).await;
+    let buy = || Ok(vec![intent("yes", "Yes", Side::Buy, 6.0, 0.75)]);
+    let uri = h.server.uri();
+    let client = Arc::new(PolyClient::new_test(&uri, &uri, &uri));
+    // Room for one $4.56 position engine-wide.
+    let tight = EngineConfig {
+        max_total_exposure_usd: 6.0,
+        ..cfg()
+    };
+    engine::run(
+        client,
+        tight,
+        vec![
+            instance("a", RiskConfig::default(), Scripted::new(vec![buy()])),
+            instance("b", RiskConfig::default(), Scripted::new(vec![buy()])),
+        ],
+        &h.paths,
+        Some(1),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(h.positions("a").len(), 1);
+    assert!(h.positions("b").is_empty());
+    assert!(h.intents("b")[0]
+        .1
+        .as_deref()
+        .unwrap()
+        .contains("engine exposure"));
+}
+
+// ── reporting ─────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn report_covers_configured_and_removed_strategies() {
+    let h = Harness::start(Some("Yes")).await;
+    let s = Scripted::new(vec![Ok(vec![
+        intent("yes", "Yes", Side::Buy, 6.0, 0.75),
+        intent("yes", "Yes", Side::Buy, 10.0, 0.75),
+    ])]);
+    h.run(vec![instance("old", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+    engine::set_mode(&h.paths.state, "new", Mode::Off).unwrap();
+
+    let configured = vec![("new".to_string(), "scripted".to_string())];
+    let reports = engine::report(&h.paths, &configured, chrono::Utc::now()).unwrap();
+    assert_eq!(reports.len(), 2);
+
+    assert_eq!(reports[0].id, "new");
+    assert_eq!(reports[0].mode, Mode::Off);
+    assert_eq!(reports[0].stats.resolved, 0);
+
+    let old = &reports[1];
+    assert_eq!((old.id.as_str(), old.kind.as_deref()), ("old", None));
+    assert_eq!(old.mode, Mode::Paper);
+    assert_eq!(old.intents.get("filled"), Some(&1));
+    assert_eq!(old.intents.get("rejected"), Some(&1));
+    assert_eq!((old.stats.resolved, old.stats.wins), (1, 1));
+    assert!(close(old.stats.pnl, 6.0 - 4.5 - 0.05625));
+    assert!(old.last_intent.is_some());
+}

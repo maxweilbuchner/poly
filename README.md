@@ -171,6 +171,13 @@ poly watch <token-id> --interval 2         # live order book
 poly collect                               # hourly market snapshots without the TUI
 poly collect --once                        # one snapshot, then exit (cron/launchd)
 
+# Strategy engine (paper trading)
+poly engine run                            # run every configured strategy on paper
+poly engine run --once                     # one evaluation and settlement pass, then exit
+poly engine status                         # is it running, what does each strategy hold
+poly engine report                         # each strategy's paper track record and verdict
+poly engine mode <id> off                  # stop a strategy (or `paper` to resume it)
+
 # Shell completions
 poly completions bash > ~/.local/share/bash-completion/completions/poly
 poly completions zsh  > ~/.zfunc/_poly
@@ -219,6 +226,42 @@ To run it hourly under launchd on macOS, save this as `~/Library/LaunchAgents/co
 </plist>
 ```
 
+### Paper-trading strategies
+
+`poly engine run` runs trading strategies on paper: each one proposes orders, a risk check approves or rejects them, and approved orders fill against the live order book at the market's real taker fee. No order reaches the exchange. Fills settle when their market resolves, and `poly engine report` shows each strategy's record:
+
+```
+STRATEGY              VERDICT     RESOLVED   WIN%   DAYS    NET PNL    RET/$      T  FILLED  REJECTED
+rabbit                promising         41     93     62      +9.40    +4.6%   +1.4      47        12
+```
+
+The verdict is `too short` below 30 resolved positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between.
+
+Strategies are configured in `strategies.toml` in the config folder (`~/.config/poly/`). Each entry is one book: a strategy kind with its own parameters and limits, so the same kind can run several times side by side.
+
+```toml
+[engine]
+tick_secs = 60                  # seconds between evaluations
+settle_secs = 300               # seconds between settlement checks
+max_total_exposure_usd = 200    # open exposure over all strategies
+
+[[strategy]]
+id = "my-book"
+kind = "<kind>"
+[strategy.params]               # read by the strategy kind
+[strategy.risk]                 # all optional; these are the defaults
+per_order_usd = 5
+max_orders_per_day = 20
+max_daily_loss_usd = 10
+max_total_exposure_usd = 50
+max_market_exposure_usd = 10
+max_event_exposure_usd = 10
+kill_trailing_n = 40            # stop buying while the mean PnL of the
+kill_min_ev = 0.0               # last 40 settled positions is below $0
+```
+
+This release ships the engine without a strategy kind; kinds are added in `src/engine/registry.rs`. Only one engine runs at a time. The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason.
+
 ## Configuration
 
 Config file: `~/.poly/config.toml` (or `$XDG_CONFIG_HOME/poly/config.toml`)
@@ -266,6 +309,7 @@ src/
 ├── display.rs    CLI terminal output (tables, colors)
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
 ├── collect.rs    Market snapshot pass shared by the TUI and `poly collect`
+├── engine/       Strategy engine: strategy contract, registry, risk, paper broker, ledger, stats
 ├── weather.rs    Weather-market metadata: resolving airport, true local end-of-day
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── error.rs      Typed error handling with actionable messages

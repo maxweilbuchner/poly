@@ -3,6 +3,7 @@ pub mod client;
 pub mod collect;
 pub mod config;
 pub mod db;
+pub mod engine;
 pub mod error;
 pub mod persist;
 pub mod setup;
