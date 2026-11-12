@@ -50,12 +50,13 @@ src/
 ├── collect.rs    Market snapshot pass shared by the TUI's hourly task and `poly collect`
 ├── engine/       Strategy engine (`poly engine`, Strategies tab): paper by default, live per strategy
 │   ├── mod.rs        Run loop, modes (`strategies_state.json`), single-runner lock, quote reconciliation, reports
-│   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext` — strategies emit intents, nothing else
+│   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext`, `Accrual` — strategies emit intents and estimated non-trade income, nothing else
 │   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
 │   ├── follow.rs     `follow` kind: copy chosen wallets' large buys once, at the ask, hold to resolution
+│   ├── rewards.rs    `rewards` kind: two-sided quotes in unquoted liquidity-reward markets; reward income is an unverified estimate (`accruals`)
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; resting (GTC, paper-only) orders fill from the trade tape (`tape_fill`); live orders via `place_order`
-│   ├── ledger.rs     `engine.db`: intents, fills, resting orders, settlement (cashflow accounting)
+│   ├── ledger.rs     `engine.db`: intents, fills, resting orders, accruals, settlement (cashflow accounting)
 │   └── stats.rs      Track record and verdict (too short / negative / promising / proven)
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)

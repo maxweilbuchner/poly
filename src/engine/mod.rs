@@ -15,6 +15,7 @@ pub mod broker;
 pub mod follow;
 pub mod ledger;
 pub mod registry;
+pub mod rewards;
 pub mod risk;
 pub mod stats;
 pub mod strategy;
@@ -244,6 +245,8 @@ pub async fn run(
                 stake_usd: inst.risk.per_order_usd,
                 entered: ledger::entered_tokens(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
+                resting: ledger::open_resting(&conn, &inst.id, mode)
+                    .map_err(|e| format!("ledger: {e}"))?,
             };
             let intents = match inst.strategy.evaluate(&ctx).await {
                 Ok(intents) => intents,
@@ -253,6 +256,8 @@ pub async fn run(
                     continue;
                 }
             };
+            ledger::record_accruals(&conn, &inst.id, mode, &inst.strategy.accruals(), ctx.now)
+                .map_err(|e| format!("ledger: {e}"))?;
             // On paper a GTC intent is a quote to keep resting; live, the
             // broker refuses it like any other order it can't place.
             let (quotes, orders): (Vec<&Intent>, Vec<&Intent>) = intents
@@ -565,6 +570,9 @@ pub struct StrategyReport {
     /// buys have spoken for.
     pub resting: usize,
     pub committed: f64,
+    /// Non-trade income it estimates it earned on paper (liquidity rewards).
+    /// Unverified, and not part of `stats`.
+    pub accrued: f64,
 }
 
 /// How many intents a report carries per strategy.
@@ -604,6 +612,7 @@ pub fn report(
                 recent: ledger::recent_intents(&conn, &id, RECENT_INTENTS)?,
                 resting,
                 committed,
+                accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
                 id,
                 intents,
                 last_intent,

@@ -12,7 +12,7 @@ use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
     Fill, Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
-    PlaceOrderParams, Position, PriceLevel, PricePoint, Side, Trade,
+    PlaceOrderParams, Position, PriceLevel, PricePoint, RewardMarket, Side, Trade,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -821,6 +821,106 @@ impl PolyClient {
                 .map(|s| value_to_f64_str(&s.rate))
                 .unwrap_or(0.0),
         ))
+    }
+
+    /// Every market with an active liquidity-reward pool, largest pool first.
+    ///
+    /// The list is sorted by daily rate and has far more rows without a pool
+    /// than with one, so paging stops at the first page that has none.
+    pub async fn get_reward_markets(&self) -> Result<Vec<RewardMarket>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Vec<Raw>,
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            condition_id: String,
+            #[serde(default)]
+            question: String,
+            #[serde(default)]
+            event_slug: String,
+            #[serde(default)]
+            end_date: Option<String>,
+            #[serde(default)]
+            rewards_min_size: f64,
+            /// In cents.
+            #[serde(default)]
+            rewards_max_spread: f64,
+            #[serde(default)]
+            rewards_config: Vec<RawConfig>,
+            #[serde(default)]
+            tokens: Vec<RawToken>,
+        }
+        #[derive(Deserialize)]
+        struct RawConfig {
+            #[serde(default)]
+            rate_per_day: f64,
+        }
+        #[derive(Deserialize)]
+        struct RawToken {
+            #[serde(default)]
+            token_id: String,
+            #[serde(default)]
+            outcome: String,
+        }
+
+        let mut markets = Vec::new();
+        let mut cursor: Option<String> = None;
+        // Far above the pages a real list needs; a cursor that never ends
+        // must not loop forever.
+        for _ in 0..200 {
+            let mut params = vec![
+                ("order_by", "rate_per_day".to_string()),
+                ("position", "DESC".to_string()),
+                ("page_size", "500".to_string()),
+            ];
+            if let Some(c) = &cursor {
+                params.push(("next_cursor", c.clone()));
+            }
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/rewards/markets/multi", self.clob_url),
+                &params,
+            )
+            .map_err(AppError::other)?;
+            let page: Page = self.api_get(url.as_str()).await?;
+            let before = markets.len();
+            for m in page.data {
+                let rate: f64 = m.rewards_config.iter().map(|c| c.rate_per_day).sum();
+                if rate <= 0.0 {
+                    continue;
+                }
+                markets.push(RewardMarket {
+                    condition_id: m.condition_id,
+                    question: m.question,
+                    event_slug: m.event_slug,
+                    // "2026-12-10 04:59:00+00" → RFC 3339.
+                    end_date: m.end_date.map(|d| {
+                        let d = d.replacen(' ', "T", 1);
+                        match d.strip_suffix("+00") {
+                            Some(utc) => format!("{utc}+00:00"),
+                            None => d,
+                        }
+                    }),
+                    min_size: m.rewards_min_size,
+                    max_spread: m.rewards_max_spread / 100.0,
+                    rate_per_day: rate,
+                    tokens: m
+                        .tokens
+                        .into_iter()
+                        .map(|t| (t.token_id, t.outcome))
+                        .collect(),
+                });
+            }
+            cursor = page.next_cursor.filter(|c| !c.is_empty() && c != "LTE=");
+            if markets.len() == before || cursor.is_none() {
+                break;
+            }
+        }
+        Ok(markets)
     }
 
     /// Fetch a single market by its condition ID (hex string), open or closed.

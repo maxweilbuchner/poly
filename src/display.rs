@@ -494,7 +494,7 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
         return;
     }
     println!(
-        "{:<20}  {:<10}  {:>8}  {:>5}  {:>5}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}",
+        "{:<20}  {:<10}  {:>8}  {:>5}  {:>5}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}  {:>11}",
         "STRATEGY".bold(),
         "VERDICT".bold(),
         "RESOLVED".bold(),
@@ -504,7 +504,8 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
         "RET/$".bold(),
         "T".bold(),
         "FILLED".bold(),
-        "REJECTED".bold()
+        "REJECTED".bold(),
+        "EST REWARDS".bold()
     );
     for r in reports {
         let s = &r.stats;
@@ -512,7 +513,7 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
         let count = |status: &str| r.intents.get(status).copied().unwrap_or(0);
         let pnl = format!("{:+.2}", s.pnl);
         println!(
-            "{:<20}  {:<10}  {:>8}  {:>5}  {:>5.0}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}",
+            "{:<20}  {:<10}  {:>8}  {:>5}  {:>5.0}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}  {:>11}",
             truncate(&r.id, 20),
             s.verdict.label(),
             s.resolved,
@@ -535,6 +536,11 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
             s.t.map(|v| format!("{v:+.1}")).unwrap_or_else(dash),
             count("filled") + count("partial"),
             count("rejected"),
+            if r.accrued > 0.0 {
+                format!("{:+.2}", r.accrued)
+            } else {
+                dash()
+            },
         );
     }
     println!(
@@ -546,6 +552,13 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
         )
         .dimmed()
     );
+    if reports.iter().any(|r| r.accrued > 0.0) {
+        println!(
+            "{}",
+            "EST REWARDS is a strategy's own estimate of liquidity rewards: unverified, and not in NET PNL or the verdict."
+                .dimmed()
+        );
+    }
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────

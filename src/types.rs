@@ -286,6 +286,24 @@ pub struct Trade {
     pub side: Option<Side>,
 }
 
+/// A market with a liquidity-reward pool, from the CLOB's reward list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RewardMarket {
+    pub condition_id: String,
+    pub question: String,
+    pub event_slug: String,
+    /// RFC 3339.
+    pub end_date: Option<String>,
+    /// Smallest order, in shares, that scores.
+    pub min_size: f64,
+    /// Furthest from the midpoint, in price units, an order may be to score.
+    pub max_spread: f64,
+    /// The pool, in USD per day.
+    pub rate_per_day: f64,
+    /// (token id, outcome name), first outcome first.
+    pub tokens: Vec<(String, String)>,
+}
+
 /// Parameters for placing a single order, passed to `PolyClient::place_order`
 /// and `spawn_place_order`.
 #[derive(Debug, Clone)]

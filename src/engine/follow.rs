@@ -141,7 +141,7 @@ fn signals(fills: &[Fill], now: i64, p: &Params) -> Vec<Signal> {
 
 /// Days from `now` until a Gamma end date (RFC 3339, or a bare date read as
 /// its midnight UTC). `None` when it can't be read.
-fn days_to_end(end_date: &str, now: chrono::DateTime<chrono::Utc>) -> Option<f64> {
+pub(super) fn days_to_end(end_date: &str, now: chrono::DateTime<chrono::Utc>) -> Option<f64> {
     let end = chrono::DateTime::parse_from_rfc3339(end_date)
         .map(|d| d.with_timezone(&chrono::Utc))
         .or_else(|_| {

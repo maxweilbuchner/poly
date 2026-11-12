@@ -365,6 +365,21 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         ];
         lines.extend(labelled("Resting", &resting, width, |_| text));
     }
+    if r.accrued > 0.0 {
+        let rewards = [
+            format!("{:+.2} USD", r.accrued),
+            "its own estimate".to_string(),
+            "unverified".to_string(),
+            "not in the record above".to_string(),
+        ];
+        lines.extend(labelled("Rewards", &rewards, width, |i| {
+            if i == 0 {
+                text
+            } else {
+                Style::default().fg(theme::DIM)
+            }
+        }));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),
@@ -529,6 +544,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         recent: Vec::new(),
         resting: 0,
         committed: 0.0,
+        accrued: 0.0,
     }
 }
 
@@ -680,6 +696,26 @@ mod tests {
             text.contains("Resting 2 orders · $8.34 committed"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn estimated_rewards_are_shown_as_unverified_and_apart_from_the_record() {
+        let mut r = test_report("quotes", Mode::Paper);
+        let mut app = app_with(vec![r.clone()]);
+        assert!(!terminal_text(&mut app, 140, 30).contains("Rewards"));
+
+        r.accrued = 12.345;
+        let mut app = app_with(vec![r]);
+        let text = terminal_text(&mut app, 140, 30);
+        assert!(
+            text.contains(
+                "Rewards +12.35 USD · its own estimate · unverified · not in the record above"
+            ),
+            "{text}"
+        );
+        // The record itself is untouched by it.
+        let row = text.lines().find(|l| l.contains("▸ quotes")).unwrap();
+        assert!(row.contains("too short") && row.contains("+0.00"), "{row}");
     }
 
     fn confirm_text(stats: Stats, w: u16, h: u16) -> String {

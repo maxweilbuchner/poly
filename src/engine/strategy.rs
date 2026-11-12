@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::client::PolyClient;
+use crate::engine::ledger::RestingOrder;
 use crate::types::{OrderType, Side};
 
 /// One desired order, emitted by a strategy on a tick. Prices are CLOB
@@ -51,6 +52,19 @@ pub struct TickContext {
     /// settled — from the ledger, so "one entry per token" survives a
     /// restart.
     pub entered: HashSet<String>,
+    /// The strategy's orders resting on the book as the tick starts.
+    pub resting: Vec<RestingOrder>,
+}
+
+/// Income a strategy estimates it earned that is not a trade — a liquidity
+/// reward, say. Recorded apart from the track record and never counted in
+/// it: nothing in the engine can check the amount.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accrual {
+    pub condition_id: String,
+    pub usd: f64,
+    /// How the amount was arrived at.
+    pub note: String,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -70,4 +84,10 @@ pub trait Strategy: Send {
         &'a mut self,
         ctx: &'a TickContext,
     ) -> BoxFuture<'a, Result<Vec<Intent>, String>>;
+
+    /// What the strategy estimates it earned outside its trades since the
+    /// last call. Asked after every successful `evaluate`.
+    fn accruals(&mut self) -> Vec<Accrual> {
+        Vec::new()
+    }
 }

@@ -273,7 +273,7 @@ A live strategy places fill-or-kill or immediate-or-cancel orders under the same
 
 A strategy can also quote: a GTC order rests on a paper book. It takes whatever the real book offers inside its limit when it is placed (at the taker fee) and the rest waits. Each tick the engine reads the market's real trades, and a resting buy fills when a trade prints below its price, a resting sell when one prints above — at the order's own price and without a fee, as a maker's. A trade at exactly the order's price does not fill it, since its place in the queue is unknown. A quote rests for as long as its strategy keeps asking for it; it is cancelled when the strategy stops, changes mode or is switched off, and when its market resolves. Cash promised to resting buys counts against the limits. Resting orders are paper-only: a live strategy that asks for one is refused.
 
-The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; one ships:
+The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; two ship:
 
 **`follow`** copies the large buys of wallets you choose. When a followed wallet buys one outcome for at least `min_usd` within `window_mins`, at an average price inside the price band, the strategy buys that outcome once at the ask — if the ask is no more than `max_chase` above what the wallet paid and still inside the band — and holds it to resolution. It never sells, and it enters each outcome once, also across restarts.
 
@@ -293,6 +293,29 @@ wallets_per_tick = 20           # wallets polled per tick, in rotation
 ```
 
 Only `wallets` is required; the other values shown are the defaults. Each order is sized to the book's `per_order_usd`.
+
+**`rewards`** rests two-sided quotes in [liquidity-reward](https://docs.polymarket.com/programs/liquidity-rewards) markets that nobody else is quoting. A reward market pays a daily pool to resting orders near its midpoint, and where no other order scores, a quote anywhere inside the market's maximum spread has the whole score — so the strategy quotes as far out as still counts, to be filled as rarely as possible. It uses cash only: a buy of the first outcome below the market's last traded price, and a buy of the second below one minus it, each of the market's minimum scoring size. Quotes follow the last trade once it has moved half the quoting distance. When a quote fills, the market is dropped and the position held to resolution; it is also dropped when someone else starts quoting.
+
+```toml
+[[strategy]]
+id = "my-quotes"
+kind = "rewards"
+[strategy.params]               # all optional; these are the defaults
+max_markets = 25                # markets quoted at once, one per event
+min_rate_per_day = 1.0          # smallest pool worth quoting, USD per day
+max_min_size = 50               # skip markets whose minimum scoring size is larger (shares)
+min_days_to_end = 3
+spread_frac = 0.8               # where to quote, as a fraction of the maximum spread
+max_anchor_age_days = 7         # skip markets whose last trade is older
+reselect_hours = 6              # how often the reward list is read again
+[strategy.risk]                 # each market ties up about its minimum size in USD
+per_order_usd = 50
+max_market_exposure_usd = 60
+max_event_exposure_usd = 60
+max_total_exposure_usd = 2000
+```
+
+Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. Since resting orders are paper-only, this strategy cannot be set live.
 
 ## Configuration
 

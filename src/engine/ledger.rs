@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
 
 use crate::engine::risk::PortfolioState;
-use crate::engine::strategy::Intent;
+use crate::engine::strategy::{Accrual, Intent};
 use crate::engine::Mode;
 use crate::types::Side;
 
@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS resting (
     closed_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS resting_open ON resting (strategy, mode) WHERE status = 'open';
+CREATE TABLE IF NOT EXISTS accruals (
+    strategy     TEXT NOT NULL,
+    mode         TEXT NOT NULL,
+    condition_id TEXT NOT NULL,
+    day          TEXT NOT NULL,
+    usd          REAL NOT NULL,
+    note         TEXT NOT NULL,
+    PRIMARY KEY (strategy, mode, condition_id, day)
+);
 ";
 
 /// What became of an intent.
@@ -563,6 +572,39 @@ pub fn resting_summary(
          FROM resting WHERE status = 'open' AND strategy = ?1 AND mode = ?2",
         params![strategy, mode.as_str()],
         |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
+    )
+}
+
+// ── Accruals ──────────────────────────────────────────────────────────────────
+
+/// Adds a strategy's estimated non-trade income to the day's total for each
+/// market: one row per market and UTC day, with the latest note.
+pub fn record_accruals(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    accruals: &[Accrual],
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    let day = now.format("%Y-%m-%d").to_string();
+    for a in accruals {
+        conn.execute(
+            "INSERT INTO accruals (strategy, mode, condition_id, day, usd, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (strategy, mode, condition_id, day)
+             DO UPDATE SET usd = usd + excluded.usd, note = excluded.note",
+            params![strategy, mode.as_str(), a.condition_id, day, a.usd, a.note],
+        )?;
+    }
+    Ok(())
+}
+
+/// Everything `strategy` has accrued in `mode`.
+pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Result<f64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(usd), 0) FROM accruals WHERE strategy = ?1 AND mode = ?2",
+        params![strategy, mode.as_str()],
+        |r| r.get(0),
     )
 }
 
