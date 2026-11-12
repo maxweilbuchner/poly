@@ -211,6 +211,10 @@ struct Rewards {
     markets: Vec<Quoted>,
     /// When the reward list is next read.
     next_select: Option<DateTime<Utc>>,
+    /// When the reward list was last read, and with it the pools' sizes.
+    rates_at: Option<DateTime<Utc>>,
+    /// When they are next read without looking for new markets.
+    next_refresh: Option<DateTime<Utc>>,
     last_tick: Option<DateTime<Utc>>,
     /// Estimated since the engine last asked.
     pending: Vec<Accrual>,
@@ -226,6 +230,8 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         params,
         markets: Vec::new(),
         next_select: None,
+        rates_at: None,
+        next_refresh: None,
         last_tick: None,
         pending: Vec::new(),
     }))
@@ -237,6 +243,11 @@ const CHECKS_PER_MARKET: usize = 8;
 /// How soon a pass that failed, or came up short because requests failed,
 /// is tried again.
 const RETRY_MINS: i64 = 10;
+/// How often the pools' sizes are read again between passes: a pool that
+/// ends or shrinks must not keep accruing at its old rate.
+const REFRESH_MINS: i64 = 15;
+/// Pool sizes older than this accrue nothing — the list could not be read.
+const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted
 /// engine did not have quotes scoring in the meantime.
 const MAX_ACCRUAL_MINS: f64 = 2.0;
@@ -308,9 +319,11 @@ impl Rewards {
 
     /// Re-reads the reward list and rebuilds the set of quoted markets:
     /// those already quoted that still have a pool, then the largest pools
-    /// nobody is quoting, one market per event. Returns how many candidates
-    /// could not be looked at because a request failed.
-    async fn select(&mut self, ctx: &TickContext) -> Result<usize, String> {
+    /// nobody is quoting, one market per event — of which at most `checks`
+    /// are looked at, so with none the pass only brings the quoted markets
+    /// up to date. Returns how many candidates could not be looked at
+    /// because a request failed.
+    async fn select(&mut self, ctx: &TickContext, mut checks: usize) -> Result<usize, String> {
         let list = ctx
             .client
             .get_reward_markets()
@@ -323,7 +336,6 @@ impl Rewards {
             .filter(|m| m.tokens.iter().any(|(t, _)| ctx.entered.contains(t)))
             .map(event_key)
             .collect();
-        let mut checks = self.params.max_markets * CHECKS_PER_MARKET;
         let mut failed = 0;
         for market in list {
             if chosen.len() >= self.params.max_markets {
@@ -365,6 +377,8 @@ impl Rewards {
             }
         }
         self.markets = chosen;
+        self.rates_at = Some(ctx.now);
+        self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
         Ok(failed)
     }
 
@@ -407,7 +421,8 @@ impl Strategy for Rewards {
         Box::pin(async move {
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
-                match self.select(ctx).await {
+                let checks = self.params.max_markets * CHECKS_PER_MARKET;
+                match self.select(ctx, checks).await {
                     // Short of markets because requests failed: the pass
                     // says little about what can be quoted.
                     Ok(failed) if failed > 0 && self.markets.len() < self.params.max_markets => {
@@ -429,8 +444,16 @@ impl Strategy for Rewards {
                         tracing::warn!("rewards: {e}; keeping the current markets");
                     }
                 }
+            } else if self.next_refresh.is_some_and(|at| ctx.now >= at) {
+                if let Err(e) = self.select(ctx, 0).await {
+                    self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
+                    tracing::warn!("rewards: {e}; pool sizes not refreshed");
+                }
             }
-            let minutes = self.last_tick.map_or(0.0, |last| {
+            let rates_known = self
+                .rates_at
+                .is_some_and(|at| (ctx.now - at).num_minutes() < MAX_RATE_AGE_MINS);
+            let minutes = self.last_tick.filter(|_| rates_known).map_or(0.0, |last| {
                 ((ctx.now - last).num_seconds() as f64 / 60.0).clamp(0.0, MAX_ACCRUAL_MINS)
             });
             self.last_tick = Some(ctx.now);
@@ -679,6 +702,11 @@ mod tests {
     /// 20-share orders within 4.5¢) and whose book for it is wide and empty
     /// of scoring orders.
     async fn server() -> MockServer {
+        server_listing(u64::MAX).await
+    }
+
+    /// `server`, whose reward list answers only the first `reads` requests.
+    async fn server_listing(reads: u64) -> MockServer {
         let server = MockServer::start().await;
         let row = serde_json::json!({
             "condition_id": "m1",
@@ -699,6 +727,7 @@ mod tests {
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
             )
+            .up_to_n_times(reads)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -742,6 +771,25 @@ mod tests {
             entered: HashSet::new(),
             resting: Vec::new(),
         }
+    }
+
+    /// `quotes` as orders resting on the book.
+    fn resting(quotes: &[Intent]) -> Vec<crate::engine::ledger::RestingOrder> {
+        quotes
+            .iter()
+            .map(|q| crate::engine::ledger::RestingOrder {
+                id: 0,
+                strategy: "book".into(),
+                token_id: q.token_id.clone(),
+                condition_id: q.condition_id.clone(),
+                side: q.side,
+                price: q.limit_price,
+                size: q.size,
+                filled: 0.0,
+                label: q.label.clone(),
+                tape_ts: 0,
+            })
+            .collect()
     }
 
     fn strategy() -> Box<dyn Strategy> {
@@ -826,26 +874,63 @@ mod tests {
 
         // Both quotes rest through the next minute.
         let mut next = ctx(&server, now + chrono::Duration::minutes(1));
-        next.resting = quotes
-            .iter()
-            .map(|q| crate::engine::ledger::RestingOrder {
-                id: 0,
-                strategy: "book".into(),
-                token_id: q.token_id.clone(),
-                condition_id: q.condition_id.clone(),
-                side: q.side,
-                price: q.limit_price,
-                size: q.size,
-                filled: 0.0,
-                label: q.label.clone(),
-                tape_ts: 0,
-            })
-            .collect();
+        next.resting = resting(&quotes);
         rewards.evaluate(&next).await.unwrap();
 
         let accrued = rewards.accruals();
         assert_eq!(accrued.len(), 1);
         // Alone in a $100/day pool: all of one minute's share of it.
         assert!(close(accrued[0].usd, 100.0 / 1440.0), "{}", accrued[0].usd);
+    }
+
+    #[tokio::test]
+    async fn a_pool_that_ends_stops_accruing_at_the_next_refresh() {
+        let server = server_listing(1).await;
+        // From the second read on the list has no pool for `m1`.
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/multi"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [], "next_cursor": "LTE=" })),
+            )
+            .mount(&server)
+            .await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert_eq!(quotes.len(), 2);
+
+        // Long before the next pass over the list for new markets.
+        let mut next = ctx(&server, now + chrono::Duration::minutes(REFRESH_MINS + 1));
+        next.resting = resting(&quotes);
+        assert!(rewards.evaluate(&next).await.unwrap().is_empty());
+        assert!(rewards.accruals().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pool_sizes_that_cannot_be_refreshed_stop_accruing() {
+        // The list answers the first pass and then fails.
+        let server = server_listing(1).await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        let at = |mins: i64| {
+            let mut next = ctx(&server, now + chrono::Duration::minutes(mins));
+            next.resting = resting(&quotes);
+            next
+        };
+
+        // One failed refresh: the sizes are 16 minutes old and still used.
+        assert_eq!(
+            rewards.evaluate(&at(REFRESH_MINS + 1)).await.unwrap().len(),
+            2
+        );
+        assert_eq!(rewards.accruals().len(), 1);
+        // Past the limit the quotes stay, and earn no estimate.
+        let quoted = rewards.evaluate(&at(MAX_RATE_AGE_MINS + 2)).await.unwrap();
+        assert_eq!(quoted.len(), 2);
+        assert!(rewards.accruals().is_empty());
     }
 }

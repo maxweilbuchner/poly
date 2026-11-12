@@ -307,7 +307,7 @@ max_min_size = 50               # skip markets whose minimum scoring size is lar
 min_days_to_end = 3
 spread_frac = 0.8               # where to quote, as a fraction of the maximum spread
 max_anchor_age_days = 7         # skip markets whose last trade is older
-reselect_hours = 6              # how often the reward list is read again
+reselect_hours = 6              # how often new markets are looked for
 [strategy.risk]                 # each market ties up about its minimum size in USD
 per_order_usd = 50
 max_market_exposure_usd = 60
@@ -315,7 +315,7 @@ max_event_exposure_usd = 60
 max_total_exposure_usd = 2000
 ```
 
-Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. Since resting orders are paper-only, this strategy cannot be set live: on the Strategies tab `m` takes it from paper to off.
+Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The pools' sizes are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while the list has not been readable for half an hour. Since resting orders are paper-only, this strategy cannot be set live: on the Strategies tab `m` takes it from paper to off.
 
 ## Configuration
 
