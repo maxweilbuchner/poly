@@ -178,6 +178,16 @@ fn fair_value(trades: &[Trade], first_token: &str, now: i64, max_age_days: f64) 
     anchor(trades, first_token, now, max_age_days).filter(|a| (0.10..=0.90).contains(a))
 }
 
+/// The event a market belongs to, for "one market per event": its slug, or
+/// the market itself when it has none.
+fn event_key(m: &RewardMarket) -> String {
+    if m.event_slug.is_empty() {
+        m.condition_id.clone()
+    } else {
+        m.event_slug.clone()
+    }
+}
+
 /// A market being quoted.
 #[derive(Debug, Clone)]
 struct Quoted {
@@ -307,7 +317,12 @@ impl Rewards {
             .await
             .map_err(|e| format!("reward list: {e}"))?;
         let mut chosen: Vec<Quoted> = Vec::new();
-        let mut events: HashSet<String> = HashSet::new();
+        // An event the strategy holds a position in is taken already.
+        let mut events: HashSet<String> = list
+            .iter()
+            .filter(|m| m.tokens.iter().any(|(t, _)| ctx.entered.contains(t)))
+            .map(event_key)
+            .collect();
         let mut checks = self.params.max_markets * CHECKS_PER_MARKET;
         let mut failed = 0;
         for market in list {
@@ -318,11 +333,7 @@ impl Rewards {
                 continue;
             }
             // Markets of one event move together.
-            let event = if market.event_slug.is_empty() {
-                market.condition_id.clone()
-            } else {
-                market.event_slug.clone()
-            };
+            let event = event_key(&market);
             if events.contains(&event) {
                 continue;
             }

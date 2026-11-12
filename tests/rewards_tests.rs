@@ -280,6 +280,24 @@ async fn a_fill_ends_the_market_and_the_position_is_held() {
 }
 
 #[tokio::test]
+async fn a_fill_keeps_the_strategy_out_of_the_rest_of_the_event() {
+    let h = Harness::start(vec![market("m1", "e1", 100.0), market("m2", "e1", 90.0)]).await;
+    h.quiet("m2").await;
+    // As above: `m1` is quoted, then a print goes through its Yes bid.
+    h.book("m1", 0.33, 0.67).await;
+    h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(2))
+        .await;
+    h.tape("m1", vec![print("m1", "m1-yes", 0.40, -10)], None)
+        .await;
+    h.run(rewards("", 50), 1, 0).await;
+
+    // A new run chooses again, with a position in `e1`.
+    h.run(rewards("", 50), 2, 0).await;
+    assert_eq!(h.statuses(), ["filled", "cancelled"]);
+    assert!(h.quotes().is_empty());
+}
+
+#[tokio::test]
 async fn the_quotes_follow_the_last_trade_only_once_it_has_moved_far_enough() {
     // Requests for the tape: two on the first tick (choosing the market,
     // then quoting it), so the third and later see the moved price.
