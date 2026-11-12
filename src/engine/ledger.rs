@@ -934,6 +934,8 @@ pub fn intent_counts(
 pub struct IntentRow {
     pub ts: String,
     pub mode: String,
+    pub condition_id: String,
+    pub outcome: String,
     pub side: String,
     pub limit_price: f64,
     pub size: f64,
@@ -949,8 +951,8 @@ pub fn recent_intents(
     n: usize,
 ) -> rusqlite::Result<Vec<IntentRow>> {
     let mut stmt = conn.prepare(
-        "SELECT ts, mode, side, limit_price, size, label, status, reason FROM intents
-         WHERE strategy = ?1 ORDER BY id DESC LIMIT ?2",
+        "SELECT ts, mode, side, limit_price, size, label, status, reason, condition_id, outcome
+         FROM intents WHERE strategy = ?1 ORDER BY id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![strategy, n as i64], |r| {
         Ok(IntentRow {
@@ -962,6 +964,8 @@ pub fn recent_intents(
             label: r.get(5)?,
             status: r.get(6)?,
             reason: r.get(7)?,
+            condition_id: r.get(8)?,
+            outcome: r.get(9)?,
         })
     })?;
     rows.collect()

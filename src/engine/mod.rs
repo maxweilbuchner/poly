@@ -737,8 +737,9 @@ impl QuotingNet {
     }
 }
 
-/// How many intents a report carries per strategy.
-const RECENT_INTENTS: usize = 8;
+/// How many intents a report carries per strategy: enough for eight quotes
+/// of two sides each.
+const RECENT_INTENTS: usize = 16;
 
 /// Reports every configured strategy, plus any the ledger still has books
 /// for.

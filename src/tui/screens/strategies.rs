@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use super::util::truncate;
+use crate::engine::ledger::IntentRow;
 use crate::engine::stats::{Stats, Verdict};
 use crate::engine::{Mode, StrategyReport};
 use crate::tui::{theme, App};
@@ -413,43 +414,159 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     if r.recent.is_empty() {
         lines.push(Line::from(dim("  None yet.")));
     }
-    for row in &r.recent {
-        // "2026-11-12T16:06:31…" → "11-12 16:06"
-        let when = row.ts.get(5..16).unwrap_or(&row.ts).replace('T', " ");
-        let status_color = match row.status.as_str() {
-            "filled" | "partial" => theme::GREEN,
-            "rejected" => theme::YELLOW,
-            "unknown" => theme::ERROR,
-            _ => theme::DIM,
-        };
-        // when(11) + mode(5) + order(24) + status and the gaps between.
-        let order = format!("{:<4} {:>7.2} @ {:.3}", row.side, row.size, row.limit_price);
-        let fixed = 2 + 11 + 2 + 5 + 2 + order.chars().count() + 2 + 2 + row.status.len();
-        let label = truncate(&row.label, width.saturating_sub(fixed + 2).max(8));
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            dim(format!("{when}  ")),
-            mode_span(
-                if row.mode == "live" {
-                    Mode::Live
-                } else {
-                    Mode::Paper
-                },
-                5,
-            ),
-            Span::styled(format!("  {order}  {label}  "), text),
-            Span::styled(row.status.clone(), Style::default().fg(status_color)),
-        ]));
-        if let Some(reason) = &row.reason {
-            let indent = 2 + 11 + 2 + 5 + 2;
-            lines.push(Line::from(dim(format!(
-                "{}{}",
-                " ".repeat(indent),
-                truncate(reason, width.saturating_sub(indent).max(8))
-            ))));
-        }
+    for row in latest_rows(&r.recent) {
+        lines.push(latest_line(&row, width));
     }
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Rows the latest-orders list shows.
+const LATEST_ROWS: usize = 8;
+/// Longest outcome name a merged quote spells out.
+const OUTCOME_W: usize = 10;
+
+/// One row of the latest-orders list: an order, or the two sides of a quote
+/// in one market, first outcome first.
+struct LatestRow<'a> {
+    first: &'a IntentRow,
+    second: Option<&'a IntentRow>,
+}
+
+/// Whether `a` and `b` are the two sides of one quote: the same market,
+/// mode, side and size, different outcomes, asked for in the same tick.
+/// (They are recorded one after the other, moments apart.)
+fn same_quote(a: &IntentRow, b: &IntentRow) -> bool {
+    let at = |row: &IntentRow| chrono::DateTime::parse_from_rfc3339(&row.ts).ok();
+    let together = matches!(
+        (at(a), at(b)),
+        (Some(a), Some(b)) if (a - b).num_seconds().abs() <= 5
+    );
+    together
+        && !a.condition_id.is_empty()
+        && a.condition_id == b.condition_id
+        && a.outcome != b.outcome
+        && a.mode == b.mode
+        && a.side == b.side
+        && (a.size - b.size).abs() < 1e-9
+}
+
+/// `recent` (newest first) as the rows to show: a quote's two sides are one
+/// position and take one row.
+fn latest_rows(recent: &[IntentRow]) -> Vec<LatestRow<'_>> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < recent.len() && rows.len() < LATEST_ROWS {
+        match recent.get(i + 1) {
+            // The older of the two was asked for first.
+            Some(older) if same_quote(&recent[i], older) => {
+                rows.push(LatestRow {
+                    first: older,
+                    second: Some(&recent[i]),
+                });
+                i += 2;
+            }
+            _ => {
+                rows.push(LatestRow {
+                    first: &recent[i],
+                    second: None,
+                });
+                i += 1;
+            }
+        }
+    }
+    rows
+}
+
+fn status_color(status: &str) -> ratatui::style::Color {
+    match status {
+        "filled" | "partial" => theme::GREEN,
+        "rejected" => theme::YELLOW,
+        "unknown" => theme::ERROR,
+        _ => theme::DIM,
+    }
+}
+
+/// `row` on one line of `width` columns: when, mode, the order, what it is
+/// in, what became of it and why. The question gives way first, then the
+/// reason; neither ever takes a second line.
+fn latest_line(row: &LatestRow, width: usize) -> Line<'static> {
+    let text = Style::default().fg(theme::TEXT);
+    let a = row.first;
+    let chars = |s: &str| s.chars().count();
+    // "2026-11-12T16:06:31…" → "11-12 16:06", or "16:06" where room is short.
+    let when = if width >= 100 {
+        a.ts.get(5..16).unwrap_or(&a.ts).replace('T', " ")
+    } else {
+        a.ts.get(11..16).unwrap_or(&a.ts).to_string()
+    };
+    let mut order = format!("{:<4} {:>7.2} @ {:.3}", a.side, a.size, a.limit_price);
+    let mut label = a.label.clone();
+    // What became of it, as (text, color) with " · " between.
+    let mut outcome: Vec<(String, ratatui::style::Color)> =
+        vec![(a.status.clone(), status_color(&a.status))];
+    let mut reason = a.reason.clone();
+    if let Some(b) = row.second {
+        let name = |r: &IntentRow| truncate(&r.outcome, OUTCOME_W);
+        order = format!("{order} {} / {:.3} {}", name(a), b.limit_price, name(b));
+        // An intent is labelled "question — outcome".
+        if let Some(question) = a.label.strip_suffix(&format!(" — {}", a.outcome)) {
+            label = question.to_string();
+        }
+        if a.status != b.status {
+            outcome = [a, b]
+                .iter()
+                .map(|r| (format!("{} {}", name(r), r.status), status_color(&r.status)))
+                .collect();
+        }
+        reason = match (&a.reason, &b.reason) {
+            (Some(x), Some(y)) if x != y => Some(format!("{}: {x} · {}: {y}", name(a), name(b))),
+            (x, y) => x.clone().or_else(|| y.clone()),
+        };
+    }
+
+    let outcome_w: usize =
+        outcome.iter().map(|(s, _)| chars(s)).sum::<usize>() + 3 * (outcome.len() - 1);
+    // Indent, when, mode and order with their gaps, then the gap before the
+    // status; the label and the reason share what is left.
+    let fixed = 2 + chars(&when) + 2 + 5 + 2 + chars(&order) + 2 + 2 + outcome_w;
+    // One column stays free before the border.
+    let room = width.saturating_sub(fixed + 1);
+    // The question keeps this much before the reason is cut.
+    let keep = chars(&label).min(24);
+    // A reason cut down to a few letters says nothing: whole, or a good
+    // part of it, or not at all — and then the question has the room.
+    let reason = reason.filter(|r| room.saturating_sub(keep + 3) >= chars(r).min(12));
+    let reason_w = reason.as_deref().map_or(0, |r| chars(r) + 3);
+    let label_w = room
+        .saturating_sub(reason_w)
+        .max(keep.min(room))
+        .max(8)
+        .min(chars(&label));
+    let reason_room = room.saturating_sub(label_w + 3);
+
+    let mut spans = vec![
+        Span::raw("  "),
+        dim(format!("{when}  ")),
+        mode_span(
+            if a.mode == "live" {
+                Mode::Live
+            } else {
+                Mode::Paper
+            },
+            5,
+        ),
+        Span::styled(format!("  {order}  {}  ", truncate(&label, label_w)), text),
+    ];
+    for (n, (status, color)) in outcome.into_iter().enumerate() {
+        if n > 0 {
+            spans.push(dim(" · "));
+        }
+        spans.push(Span::styled(status, Style::default().fg(color)));
+    }
+    if let Some(reason) = reason {
+        spans.push(dim(format!(" · {}", truncate(&reason, reason_room))));
+    }
+    Line::from(spans)
 }
 
 /// The go-live confirmation: what will happen, the paper trail it rests on,
@@ -579,7 +696,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::ledger::{IntentRow, Position};
+    use crate::engine::ledger::Position;
     use crate::tui::{test_app, Screen, Tab};
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -694,20 +811,168 @@ mod tests {
             label: "Fed hikes".into(),
             status: "rejected".into(),
             reason: Some("order $7.50 exceeds the per-order cap $5.00".into()),
+            condition_id: "fed".into(),
+            outcome: "Yes".into(),
         }];
         let mut app = app_with(vec![r]);
         let text = terminal_text(&mut app, 140, 30);
         let row = text.lines().find(|l| l.contains("Fed hikes")).unwrap();
         assert!(row.contains("11-12 16:06"), "{row}");
         assert!(row.contains("BUY    10.00 @ 0.750"), "{row}");
-        assert!(row.contains("Fed hikes  rejected"), "{row}");
-        assert!(!row.contains("exceeds"), "{row}");
-        // The reason sits under the order, not wrapped to the left edge.
-        let reason = text.lines().find(|l| l.contains("exceeds")).unwrap();
+        // The reason follows the status on the order's own line.
         assert!(
-            reason.contains("                      order $7.50 exceeds the per-order cap $5.00"),
-            "{reason}"
+            row.contains("Fed hikes  rejected · order $7.50 exceeds the per-order cap $5.00"),
+            "{row}"
         );
+    }
+
+    /// An intent of a quote in market `id`, `secs` seconds into 19:52.
+    fn quote(id: &str, outcome: &str, price: f64, secs: u32, status: &str) -> IntentRow {
+        IntentRow {
+            ts: format!("2026-11-12T19:52:{secs:02}.123456+00:00"),
+            mode: "paper".into(),
+            side: "BUY".into(),
+            limit_price: price,
+            size: 50.0,
+            label: format!("Will {id} be the next to leave the Cabinet before 2029? — {outcome}"),
+            status: status.into(),
+            reason: (status == "cancelled").then(|| "no longer quoted".to_string()),
+            condition_id: id.into(),
+            outcome: outcome.into(),
+        }
+    }
+
+    /// The lines of the latest-orders list, as drawn.
+    fn latest_text(recent: Vec<IntentRow>, w: u16) -> Vec<String> {
+        let mut r = test_report("quotes", Mode::Paper);
+        r.recent = recent;
+        let mut app = app_with(vec![r]);
+        let text = terminal_text(&mut app, w, 30);
+        text.lines()
+            .skip_while(|l| !l.contains("Latest orders it asked for"))
+            .skip(1)
+            .take_while(|l| l.contains("BUY") || l.contains("no longer"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn the_two_sides_of_a_quote_take_one_row_at_every_width() {
+        // Newest first, as the ledger hands them over: a requote at 19:52:40
+        // over the pair of 19:52:10, which it cancelled.
+        let recent = vec![
+            quote("Lutnick", "No", 0.37, 40, "resting"),
+            quote("Lutnick", "Yes", 0.57, 40, "resting"),
+            quote("Lutnick", "No", 0.47, 10, "cancelled"),
+            quote("Lutnick", "Yes", 0.47, 10, "cancelled"),
+        ];
+        for w in [80, 100, 140] {
+            let rows = latest_text(recent.clone(), w);
+            assert_eq!(rows.len(), 2, "{w}: {rows:#?}");
+            assert!(
+                rows[0].contains("BUY    50.00 @ 0.570 Yes / 0.370 No"),
+                "{w}: {}",
+                rows[0]
+            );
+            assert!(rows[0].contains("  resting"), "{w}: {}", rows[0]);
+            assert!(
+                rows[1].contains("BUY    50.00 @ 0.470 Yes / 0.470 No"),
+                "{w}: {}",
+                rows[1]
+            );
+            assert!(rows[1].contains("  cancelled"), "{w}: {}", rows[1]);
+            // The outcome is in the order, not repeated after the question.
+            assert!(!rows[0].contains("— Yes") && !rows[0].contains("— No"));
+        }
+        // With room, the question is whole and the reason follows the status.
+        let wide = latest_text(recent, 160);
+        assert!(
+            wide[1].contains("before 2029?  cancelled · no longer quoted"),
+            "{}",
+            wide[1]
+        );
+        assert!(wide[0].contains("11-12 19:52"), "{}", wide[0]);
+    }
+
+    #[test]
+    fn sides_that_fared_differently_are_each_named() {
+        let mut refused = quote("Lutnick", "No", 0.37, 40, "rejected");
+        refused.reason = Some("strategy exposure $9.40 + $9.40 exceeds the cap $10.00".into());
+        let rows = latest_text(
+            vec![refused, quote("Lutnick", "Yes", 0.57, 40, "resting")],
+            160,
+        );
+        assert_eq!(rows.len(), 1, "{rows:#?}");
+        assert!(
+            rows[0].contains("Yes resting · No rejected · strategy exposure"),
+            "{}",
+            rows[0]
+        );
+    }
+
+    #[test]
+    fn only_the_two_sides_of_one_quote_are_merged() {
+        // Two markets quoted in the same tick, and a lone order.
+        let mut alone = quote("Bessent", "Yes", 0.60, 5, "filled");
+        alone.label = "Bessent out?".into();
+        let rows = latest_text(
+            vec![
+                quote("Rubio", "No", 0.26, 41, "resting"),
+                quote("Rubio", "Yes", 0.64, 41, "resting"),
+                quote("Lutnick", "No", 0.37, 40, "resting"),
+                quote("Lutnick", "Yes", 0.57, 40, "resting"),
+                alone,
+            ],
+            140,
+        );
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert!(
+            rows[0].contains("0.640 Yes / 0.260 No  Will Rubio"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].contains("0.570 Yes / 0.370 No  Will Lutnick"),
+            "{}",
+            rows[1]
+        );
+        assert!(
+            rows[2].contains("BUY    50.00 @ 0.600  Bessent out?  filled"),
+            "{}",
+            rows[2]
+        );
+        // The same market on a later tick is another quote, not the other side.
+        let rows = latest_text(
+            vec![
+                quote("Lutnick", "No", 0.37, 40, "resting"),
+                quote("Lutnick", "Yes", 0.57, 10, "resting"),
+            ],
+            140,
+        );
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+    }
+
+    #[test]
+    fn the_list_shows_eight_positions_and_none_runs_past_the_pane() {
+        let recent: Vec<IntentRow> = (0..10)
+            .flat_map(|n| {
+                let id = format!("Candidate{n}");
+                [
+                    quote(&id, "No", 0.37, 59 - n, "cancelled"),
+                    quote(&id, "Yes", 0.57, 59 - n, "cancelled"),
+                ]
+            })
+            .collect();
+        for w in [80u16, 100, 140] {
+            let rows = latest_text(recent.clone(), w);
+            assert_eq!(rows.len(), 8, "{w}");
+            for row in &rows {
+                assert!(row.contains("cancelled"), "{w}: {row}");
+                // Inside the pane's border, with nothing cut off by it.
+                assert!(row.trim_end().ends_with('│'), "{w}: {row}");
+                assert!(row.chars().count() <= w as usize, "{w}: {row}");
+            }
+        }
     }
 
     #[test]
