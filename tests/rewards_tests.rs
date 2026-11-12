@@ -378,12 +378,9 @@ async fn resting_quotes_accrue_an_estimate_that_stays_out_of_the_record() {
     h.run(rewards("", 50), 3, 1).await;
 
     let report = h.report();
-    // $1 a minute for the whole pool, over about two seconds.
-    assert!(
-        report.accrued > 0.02 && report.accrued < 0.12,
-        "{}",
-        report.accrued
-    );
+    // $1 a minute for the whole pool, over two seconds or more. (The exact
+    // amount for a given time is a unit test of the strategy.)
+    assert!(report.accrued > 0.02, "{}", report.accrued);
     // Not a trade: the record and its verdict know nothing of it.
     assert_eq!(report.stats.pnl, 0.0);
     assert_eq!(report.stats.resolved + report.stats.open, 0);

@@ -812,4 +812,38 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+
+    #[tokio::test]
+    async fn a_minute_of_resting_quotes_accrues_a_minute_of_the_pool() {
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert!(rewards.accruals().is_empty(), "nothing rested before");
+
+        // Both quotes rest through the next minute.
+        let mut next = ctx(&server, now + chrono::Duration::minutes(1));
+        next.resting = quotes
+            .iter()
+            .map(|q| crate::engine::ledger::RestingOrder {
+                id: 0,
+                strategy: "book".into(),
+                token_id: q.token_id.clone(),
+                condition_id: q.condition_id.clone(),
+                side: q.side,
+                price: q.limit_price,
+                size: q.size,
+                filled: 0.0,
+                label: q.label.clone(),
+                tape_ts: 0,
+            })
+            .collect();
+        rewards.evaluate(&next).await.unwrap();
+
+        let accrued = rewards.accruals();
+        assert_eq!(accrued.len(), 1);
+        // Alone in a $100/day pool: all of one minute's share of it.
+        assert!(close(accrued[0].usd, 100.0 / 1440.0), "{}", accrued[0].usd);
+    }
 }
