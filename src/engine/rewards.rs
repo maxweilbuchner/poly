@@ -495,7 +495,9 @@ impl Strategy for Rewards {
                     intents.push(Intent {
                         token_id: token.clone(),
                         condition_id: m.condition_id.clone(),
-                        event_slug: m.event_slug.clone(),
+                        // The key the markets were chosen by, so risk
+                        // counts the same events.
+                        event_slug: event_key(&m),
                         outcome: outcome.clone(),
                         side: Side::Buy,
                         limit_price: (price * 1e6).round() / 1e6,

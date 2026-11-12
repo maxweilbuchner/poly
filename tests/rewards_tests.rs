@@ -256,6 +256,19 @@ async fn one_market_per_event_and_no_more_than_max_markets() {
 // ── living with the quotes ────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn markets_without_an_event_are_not_one_event_to_the_limits() {
+    let h = Harness::start(vec![market("m1", "", 100.0), market("m2", "", 90.0)]).await;
+    h.quiet("m1").await;
+    h.quiet("m2").await;
+    // The event cap fits one market's two $9.40 quotes, not two markets'.
+    let mut book = rewards("", 50);
+    book[0].risk.max_event_exposure_usd = 20.0;
+    h.run(book, 1, 0).await;
+
+    assert_eq!(h.statuses(), ["resting"; 4]);
+}
+
+#[tokio::test]
 async fn a_fill_ends_the_market_and_the_position_is_held() {
     let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
     h.book("m1", 0.33, 0.67).await;
