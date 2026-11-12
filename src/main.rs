@@ -74,7 +74,13 @@ enum EngineCommand {
     /// Show whether the engine is running and what each strategy holds
     Status,
     /// Show each strategy's paper track record and verdict
-    Report,
+    ///
+    /// With a strategy id: that strategy's quoting market by market — what
+    /// it estimates it earned against what its fills came to.
+    Report {
+        /// Strategy id from strategies.toml
+        id: Option<String>,
+    },
     /// Turn a strategy off or back to paper
     ///
     /// A running engine applies the change on its next tick.
@@ -1329,7 +1335,7 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
             }
             Ok(())
         }
-        action @ (EngineCommand::Status | EngineCommand::Report) => {
+        action @ (EngineCommand::Status | EngineCommand::Report { .. }) => {
             // A config that no longer parses must not hide the books.
             let configured = match engine::load_instances(&paths) {
                 Ok((_, instances)) => instances,
@@ -1338,8 +1344,18 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
                     Vec::new()
                 }
             };
-            let reports =
+            let mut reports =
                 engine::report(&paths, &configured, chrono::Utc::now()).map_err(AppError::other)?;
+            let one = match &action {
+                EngineCommand::Report { id: Some(id) } => {
+                    reports.retain(|r| r.id == *id);
+                    if reports.is_empty() {
+                        return Err(format!("no strategy '{id}' has a track record").into());
+                    }
+                    true
+                }
+                _ => false,
+            };
             let running = engine::is_running(&paths.lock);
             if json {
                 println!(
@@ -1351,6 +1367,8 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
                 );
             } else if matches!(action, EngineCommand::Status) {
                 display::print_engine_status(running, &paths.config, &reports);
+            } else if one {
+                display::print_engine_quoting(&reports[0]);
             } else {
                 display::print_engine_report(&reports);
             }
@@ -1869,7 +1887,11 @@ mod tests {
         ));
         assert!(matches!(
             action(&["poly", "engine", "report"]),
-            EngineCommand::Report
+            EngineCommand::Report { id: None }
+        ));
+        assert!(matches!(
+            action(&["poly", "engine", "report", "rabbit"]),
+            EngineCommand::Report { id: Some(id) } if id == "rabbit"
         ));
         match action(&["poly", "engine", "mode", "rabbit", "off"]) {
             EngineCommand::Mode { id, mode } => {

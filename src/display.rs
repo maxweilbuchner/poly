@@ -488,6 +488,52 @@ pub fn print_engine_status(
     }
 }
 
+/// One strategy's quoting, market by market: what it estimates it earned
+/// against what its fills came to.
+pub fn print_engine_quoting(r: &crate::engine::StrategyReport) {
+    let Some(net) = &r.quoting else {
+        println!(
+            "{}",
+            format!("{} has no estimated income to set against its fills.", r.id).yellow()
+        );
+        return;
+    };
+    println!(
+        "{:<44}  {:>4}  {:>11}  {:>5}  {:>4}  {:>9}  {:>9}",
+        "MARKET".bold(),
+        "DAYS".bold(),
+        "EST REWARDS".bold(),
+        "FILLS".bold(),
+        "OPEN".bold(),
+        "FILL PNL".bold(),
+        "NET".bold()
+    );
+    for m in &r.quoted {
+        let net = format!("{:+.2}", m.net());
+        println!(
+            "{:<44}  {:>4}  {:>11}  {:>5}  {:>4}  {:>9}  {:>9}",
+            truncate(&m.label, 44),
+            m.quote_days,
+            format!("{:+.2}", m.est_rewards),
+            m.fills,
+            m.open_fills,
+            format!("{:+.2}", m.fill_pnl),
+            if m.net() < 0.0 {
+                net.red()
+            } else {
+                net.normal()
+            },
+        );
+    }
+    println!();
+    println!("{}", net.parts().join("  ·  "));
+    println!(
+        "{}",
+        "EST REWARDS is the strategy's own estimate: unverified. FILL PNL counts settled fills only; rates are fills per 100 market-days. None of this is in NET PNL or the verdict."
+            .dimmed()
+    );
+}
+
 pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
     if reports.is_empty() {
         println!("{}", "No strategies have a track record yet.".yellow());
@@ -559,10 +605,24 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
                 .dimmed()
         );
     }
+    if reports.iter().any(|r| r.quoting.is_some()) {
+        println!();
+        println!("{}", "REWARDS AGAINST FILLS".bold());
+        for r in reports {
+            if let Some(net) = &r.quoting {
+                println!("{:<20}  {}", truncate(&r.id, 20), net.parts().join("  ·  "));
+            }
+        }
+        println!(
+            "{}",
+            "Estimated rewards plus settled fills, with fills per 100 market-days; `poly engine report <id>` lists it by market. An estimate, not in NET PNL or the verdict."
+                .dimmed()
+        );
+    }
     let marked: Vec<_> = reports.iter().filter(|r| !r.markouts.is_empty()).collect();
     if !marked.is_empty() {
         println!();
-        println!("{}", "FILLS, A WHILE ON".bold());
+        println!("{}", "MARKOUT".bold());
         for r in &marked {
             let parts: Vec<String> = r.markouts.iter().map(|m| m.label()).collect();
             println!("{:<20}  {}", truncate(&r.id, 20), parts.join("  ·  "));

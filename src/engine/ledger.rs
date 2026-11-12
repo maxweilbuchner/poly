@@ -646,6 +646,76 @@ pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resul
     )
 }
 
+// ── Quoting: estimated income against fills ───────────────────────────────────
+
+/// One market a strategy quoted: what it estimates it earned there and
+/// what its fills there came to.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct QuotedMarket {
+    pub condition_id: String,
+    /// The market's question, from the strategy's intents.
+    pub label: String,
+    /// Days on which the quotes accrued something.
+    pub quote_days: u64,
+    pub est_rewards: f64,
+    /// Outcomes filled, and how many of those have not settled.
+    pub fills: u64,
+    pub open_fills: u64,
+    /// P&L of the settled fills.
+    pub fill_pnl: f64,
+}
+
+impl QuotedMarket {
+    /// Estimated income plus settled fills. Open fills are not in it.
+    pub fn net(&self) -> f64 {
+        self.est_rewards + self.fill_pnl
+    }
+}
+
+/// Every market `strategy` accrued or was filled in, in `mode`, worst net
+/// first.
+pub fn quoted_markets(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<Vec<QuotedMarket>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.condition_id,
+                COALESCE((SELECT MIN(label) FROM intents i
+                          WHERE i.strategy = ?1 AND i.condition_id = c.condition_id), ''),
+                COALESCE(a.days, 0), COALESCE(a.usd, 0),
+                COALESCE(f.fills, 0), COALESCE(f.open, 0), COALESCE(f.pnl, 0)
+         FROM (SELECT condition_id FROM accruals WHERE strategy = ?1 AND mode = ?2
+               UNION
+               SELECT condition_id FROM fills WHERE strategy = ?1 AND mode = ?2) c
+         LEFT JOIN (SELECT condition_id, COUNT(*) AS days, SUM(usd) AS usd
+                    FROM accruals WHERE strategy = ?1 AND mode = ?2
+                    GROUP BY condition_id) a ON a.condition_id = c.condition_id
+         LEFT JOIN (SELECT condition_id, COUNT(DISTINCT token_id) AS fills,
+                           COUNT(DISTINCT CASE WHEN settled_at IS NULL THEN token_id END) AS open,
+                           COALESCE(SUM(pnl), 0) AS pnl
+                    FROM fills WHERE strategy = ?1 AND mode = ?2
+                    GROUP BY condition_id) f ON f.condition_id = c.condition_id
+         ORDER BY COALESCE(a.usd, 0) + COALESCE(f.pnl, 0), c.condition_id",
+    )?;
+    let rows = stmt.query_map(params![strategy, mode.as_str()], |r| {
+        let label: String = r.get(1)?;
+        Ok(QuotedMarket {
+            condition_id: r.get(0)?,
+            // An intent is labelled "question — outcome".
+            label: label
+                .rsplit_once(" — ")
+                .map_or(label.clone(), |(question, _)| question.to_string()),
+            quote_days: r.get(2)?,
+            est_rewards: r.get(3)?,
+            fills: r.get(4)?,
+            open_fills: r.get(5)?,
+            fill_pnl: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
 // ── Markouts ──────────────────────────────────────────────────────────────────
 
 /// A fill whose price `horizon` seconds on has not been looked up yet.

@@ -380,6 +380,18 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             }
         }));
     }
+    if let Some(net) = &r.quoting {
+        let mut parts = net.parts();
+        parts.push("an estimate, not in the record above".to_string());
+        let last = parts.len() - 1;
+        lines.extend(labelled("Net", &parts, width, |i| {
+            if i == last {
+                Style::default().fg(theme::DIM)
+            } else {
+                text
+            }
+        }));
+    }
     if !r.markouts.is_empty() {
         let mut parts: Vec<String> = r.markouts.iter().map(|m| m.label()).collect();
         let readings = parts.len();
@@ -559,6 +571,8 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         committed: 0.0,
         accrued: 0.0,
         markouts: Vec::new(),
+        quoted: Vec::new(),
+        quoting: None,
     }
 }
 
@@ -730,6 +744,36 @@ mod tests {
         // The record itself is untouched by it.
         let row = text.lines().find(|l| l.contains("▸ quotes")).unwrap();
         assert!(row.contains("too short") && row.contains("+0.00"), "{row}");
+    }
+
+    #[test]
+    fn the_net_of_quoting_is_shown_as_an_estimate_at_every_width() {
+        let mut r = test_report("quotes", Mode::Paper);
+        r.quoting = Some(crate::engine::QuotingNet {
+            est_rewards: 8.0,
+            fill_pnl: -9.4,
+            net: -1.4,
+            market_days: 4,
+            fills: 2,
+            open_fills: 1,
+            fill_rate: Some(50.0),
+            break_even_rate: Some(21.3),
+        });
+        for width in [80, 140] {
+            let mut app = app_with(vec![r.clone()]);
+            let text = terminal_text(&mut app, width, 30);
+            assert!(text.contains("Net     +8.00 est. rewards"), "{text}");
+            for part in [
+                "-9.40 on settled fills",
+                "net -1.40",
+                "2 fills in 4 market-days (50.0 per 100)",
+                "breaks even at 21.3 per 100",
+                "1 fill still open, not counted",
+                "an estimate, not in the record above",
+            ] {
+                assert!(text.contains(part), "{part}\n{text}");
+            }
+        }
     }
 
     #[test]

@@ -649,6 +649,92 @@ pub struct StrategyReport {
     pub accrued: f64,
     /// How its paper fills stood an hour and a day on. Not part of `stats`.
     pub markouts: Vec<ledger::Markout>,
+    /// The markets it quoted on paper, and what they add up to. `None` for
+    /// a strategy that estimates no income.
+    pub quoted: Vec<ledger::QuotedMarket>,
+    pub quoting: Option<QuotingNet>,
+}
+
+/// Whether quoting pays, as far as paper can tell: the income a strategy
+/// estimates against what its settled fills cost. As unverified as the
+/// estimate in it, and not part of the record or the verdict.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QuotingNet {
+    pub est_rewards: f64,
+    /// P&L of the fills that have settled.
+    pub fill_pnl: f64,
+    pub net: f64,
+    /// Markets times days with an estimate.
+    pub market_days: u64,
+    pub fills: u64,
+    /// Fills not settled yet, and so in neither figure.
+    pub open_fills: u64,
+    /// Fills per 100 market-days so far.
+    pub fill_rate: Option<f64>,
+    /// The fill rate at which the estimate and the fills cancel, at the
+    /// mean loss of a settled fill. `None` until a fill has settled at a
+    /// loss on balance.
+    pub break_even_rate: Option<f64>,
+}
+
+impl QuotingNet {
+    pub fn of(markets: &[ledger::QuotedMarket]) -> Option<Self> {
+        let est_rewards: f64 = markets.iter().map(|m| m.est_rewards).sum();
+        if est_rewards <= 0.0 {
+            return None;
+        }
+        let fill_pnl: f64 = markets.iter().map(|m| m.fill_pnl).sum();
+        let market_days: u64 = markets.iter().map(|m| m.quote_days).sum();
+        let fills: u64 = markets.iter().map(|m| m.fills).sum();
+        let open_fills: u64 = markets.iter().map(|m| m.open_fills).sum();
+        let settled = fills - open_fills;
+        let per_100_days = |n: f64| (market_days > 0).then(|| 100.0 * n / market_days as f64);
+        Some(Self {
+            est_rewards,
+            fill_pnl,
+            net: est_rewards + fill_pnl,
+            market_days,
+            fills,
+            open_fills,
+            fill_rate: per_100_days(fills as f64),
+            break_even_rate: (settled > 0 && fill_pnl < 0.0)
+                .then(|| est_rewards / (-fill_pnl / settled as f64))
+                .and_then(per_100_days),
+        })
+    }
+
+    /// The figures as short phrases, for a report line.
+    pub fn parts(&self) -> Vec<String> {
+        let plural = |n: u64| if n == 1 { "" } else { "s" };
+        let mut parts = vec![
+            format!("{:+.2} est. rewards", self.est_rewards),
+            format!("{:+.2} on settled fills", self.fill_pnl),
+            format!("net {:+.2}", self.net),
+        ];
+        let rate = self
+            .fill_rate
+            .map(|r| format!(" ({r:.1} per 100)"))
+            .unwrap_or_default();
+        parts.push(format!(
+            "{} fill{} in {} market-day{}{rate}",
+            self.fills,
+            plural(self.fills),
+            self.market_days,
+            plural(self.market_days),
+        ));
+        parts.push(match self.break_even_rate {
+            Some(r) => format!("breaks even at {r:.1} per 100"),
+            None => "no settled loss to break even against yet".to_string(),
+        });
+        if self.open_fills > 0 {
+            parts.push(format!(
+                "{} fill{} still open, not counted",
+                self.open_fills,
+                plural(self.open_fills)
+            ));
+        }
+        parts
+    }
 }
 
 /// How many intents a report carries per strategy.
@@ -676,6 +762,7 @@ pub fn report(
         .map(|(id, inst)| {
             let (intents, last_intent) = ledger::intent_counts(&conn, &id, Mode::Paper)?;
             let (resting, committed) = ledger::resting_summary(&conn, &id, Mode::Paper)?;
+            let quoted = ledger::quoted_markets(&conn, &id, Mode::Paper)?;
             let trail = |mode| -> rusqlite::Result<stats::Stats> {
                 Ok(stats::compute(&ledger::positions(&conn, &id, mode)?, now))
             };
@@ -690,6 +777,8 @@ pub fn report(
                 committed,
                 accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
                 markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
+                quoting: QuotingNet::of(&quoted),
+                quoted,
                 id,
                 intents,
                 last_intent,
@@ -805,6 +894,94 @@ mod tests {
         assert!((marks[0].usd - 1.30).abs() < 1e-9, "{}", marks[0].usd);
         assert!((marks[0].per_share - 0.065).abs() < 1e-9);
         assert_eq!(marks[0].label(), "1h +6.5¢/share (+$1.30, 2 fills)");
+    }
+
+    #[test]
+    fn estimated_rewards_are_set_against_settled_fills_market_by_market() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+        let now = Utc::now();
+        let accrual = |condition_id: &str, usd: f64| strategy::Accrual {
+            condition_id: condition_id.into(),
+            usd,
+            note: String::new(),
+        };
+        // Two markets quoted for two days each: $3 and $1 a day.
+        for day in [now - chrono::Duration::days(1), now] {
+            let both = [accrual("quiet", 3.0), accrual("hit", 1.0)];
+            ledger::record_accruals(&conn, "book", Mode::Paper, &both, day).unwrap();
+        }
+        // In `hit` a quote filled — 20 shares at 0.47 — and resolved No.
+        let intent = Intent {
+            token_id: "hit-yes".into(),
+            condition_id: "hit".into(),
+            event_slug: "e".into(),
+            outcome: "Yes".into(),
+            side: crate::types::Side::Buy,
+            limit_price: 0.47,
+            size: 20.0,
+            order_type: OrderType::Gtc,
+            label: "Will it? — Yes".into(),
+            context: serde_json::Value::Null,
+        };
+        let id = ledger::record_intent(
+            &conn,
+            "book",
+            Mode::Paper,
+            &intent,
+            now,
+            IntentStatus::Filled,
+            None,
+        )
+        .unwrap();
+        ledger::record_fill(
+            &conn,
+            id,
+            "book",
+            Mode::Paper,
+            &intent,
+            now,
+            0.47,
+            20.0,
+            0.0,
+        )
+        .unwrap();
+
+        // Before it settles the fill is open and in no figure.
+        let open = ledger::quoted_markets(&conn, "book", Mode::Paper).unwrap();
+        let net = QuotingNet::of(&open).unwrap();
+        assert_eq!((net.fills, net.open_fills, net.fill_pnl), (1, 1, 0.0));
+        assert_eq!(net.break_even_rate, None);
+
+        ledger::settle(&conn, "hit", "No", now).unwrap();
+        let markets = ledger::quoted_markets(&conn, "book", Mode::Paper).unwrap();
+        // Worst first: `hit` lost 20 × 0.47 against $2 of estimate.
+        assert_eq!(markets[0].condition_id, "hit");
+        assert_eq!(markets[0].label, "Will it?");
+        assert_eq!((markets[0].quote_days, markets[0].fills), (2, 1));
+        assert!((markets[0].net() - (2.0 - 9.4)).abs() < 1e-9);
+        assert!((markets[1].net() - 6.0).abs() < 1e-9);
+
+        let net = QuotingNet::of(&markets).unwrap();
+        assert!((net.est_rewards - 8.0).abs() < 1e-9);
+        assert!((net.net - (8.0 - 9.4)).abs() < 1e-9);
+        // One fill in four market-days is 25 per 100; $8 pays for 8 / 9.4
+        // fills in those four days, 21.3 per 100.
+        assert_eq!(net.fill_rate, Some(25.0));
+        let break_even = net.break_even_rate.unwrap();
+        assert!((break_even - 100.0 * (8.0 / 9.4) / 4.0).abs() < 1e-9);
+        assert_eq!(
+            net.parts(),
+            [
+                "+8.00 est. rewards",
+                "-9.40 on settled fills",
+                "net -1.40",
+                "1 fill in 4 market-days (25.0 per 100)",
+                "breaks even at 21.3 per 100",
+            ]
+        );
+        // A strategy that estimates nothing has no such figure.
+        assert_eq!(QuotingNet::of(&[]), None);
     }
 
     #[test]

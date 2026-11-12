@@ -183,6 +183,7 @@ poly engine run                            # run every configured strategy in it
 poly engine run --once                     # one evaluation and settlement pass, then exit
 poly engine status                         # is it running, what does each strategy hold
 poly engine report                         # each strategy's paper track record and verdict
+poly engine report <id>                    # one strategy's estimated rewards against its fills, by market
 poly engine mode <id> off                  # stop a strategy (or `paper` to resume it)
 
 # Shell completions
@@ -245,6 +246,8 @@ rabbit                promising         41     93     62      +9.40    +4.6%   +
 The verdict is `too short` below 30 resolved positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between.
 
 A record waits for markets to resolve, so the engine also notes the price an hour and a day after each fill. The report lists the result below the table, and the Strategies tab as "Markout": the mean move per share since the fill, in the fill's favour when positive, and its sum in dollars. It is a reading of positions that are mostly still open, and is never part of the P&L or the verdict.
+
+For a strategy that estimates income outside its trades, such as `rewards`, the report also sets that estimate against its settled fills: the net of the two, how many fills there were per 100 market-days, and the fill rate at which the estimate would just pay for them at the mean loss of a fill so far. `poly engine report <id>` lists the same market by market, and the Strategies tab shows it as "Net". Fills that have not settled are counted but not valued. It is as unverified as the estimate in it.
 
 Strategies are configured in `strategies.toml` in the config folder (`~/.config/poly/`). Each entry is one book: a strategy kind with its own parameters and limits, so the same kind can run several times side by side.
 
