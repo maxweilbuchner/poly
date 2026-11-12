@@ -16,6 +16,7 @@ use rusqlite::{params, Connection};
 use crate::engine::risk::PortfolioState;
 use crate::engine::strategy::Intent;
 use crate::engine::Mode;
+use crate::types::Side;
 
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
@@ -57,6 +58,26 @@ CREATE TABLE IF NOT EXISTS fills (
 );
 CREATE INDEX IF NOT EXISTS fills_strategy ON fills (strategy, mode);
 CREATE INDEX IF NOT EXISTS fills_open ON fills (condition_id) WHERE settled_at IS NULL;
+CREATE TABLE IF NOT EXISTS resting (
+    id           INTEGER PRIMARY KEY,
+    intent_id    INTEGER NOT NULL REFERENCES intents (id),
+    ts           TEXT NOT NULL,
+    strategy     TEXT NOT NULL,
+    mode         TEXT NOT NULL,
+    token_id     TEXT NOT NULL,
+    condition_id TEXT NOT NULL,
+    event_slug   TEXT NOT NULL,
+    outcome      TEXT NOT NULL,
+    side         TEXT NOT NULL,
+    price        REAL NOT NULL,
+    size         REAL NOT NULL,
+    filled       REAL NOT NULL,
+    label        TEXT NOT NULL,
+    tape_ts      INTEGER NOT NULL,
+    status       TEXT NOT NULL,
+    closed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS resting_open ON resting (strategy, mode) WHERE status = 'open';
 ";
 
 /// What became of an intent.
@@ -71,6 +92,11 @@ pub enum IntentStatus {
     Rejected,
     /// A live order whose fate the exchange did not report.
     Unknown,
+    /// On the book, waiting. Becomes `filled`, `partial` or `cancelled`
+    /// when the order closes.
+    Resting,
+    /// A resting order taken off the book before any of it filled.
+    Cancelled,
 }
 
 impl IntentStatus {
@@ -81,6 +107,8 @@ impl IntentStatus {
             IntentStatus::Unfilled => "unfilled",
             IntentStatus::Rejected => "rejected",
             IntentStatus::Unknown => "unknown",
+            IntentStatus::Resting => "resting",
+            IntentStatus::Cancelled => "cancelled",
         }
     }
 }
@@ -228,6 +256,34 @@ pub fn portfolio_state(
         }
     }
 
+    // Cash promised to resting buys is as spoken for as cash already spent.
+    let mut stmt = conn.prepare(
+        "SELECT strategy, mode, condition_id, event_slug, price * (size - filled)
+         FROM resting WHERE status = 'open' AND side = 'BUY'",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, f64>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (s, m, cond, event, committed) = row?;
+        state.engine_exposure += committed;
+        if s == strategy && m == mode.as_str() {
+            state.total_exposure += committed;
+            if cond == condition_id {
+                state.market_exposure += committed;
+            }
+            if event == event_slug {
+                state.event_exposure += committed;
+            }
+        }
+    }
+
     state.orders_today = conn.query_row(
         "SELECT COUNT(*) FROM intents
          WHERE strategy = ?1 AND mode = ?2 AND side = 'BUY'
@@ -269,6 +325,245 @@ pub fn entered_tokens(
         conn.prepare("SELECT DISTINCT token_id FROM fills WHERE strategy = ?1 AND mode = ?2")?;
     let rows = stmt.query_map(params![strategy, mode.as_str()], |r| r.get(0))?;
     rows.collect()
+}
+
+// ── Resting orders ────────────────────────────────────────────────────────────
+
+/// An order waiting on the (paper) book.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestingOrder {
+    pub id: i64,
+    pub strategy: String,
+    pub token_id: String,
+    pub condition_id: String,
+    pub side: Side,
+    pub price: f64,
+    /// The size asked for; `filled` of it has traded.
+    pub size: f64,
+    pub filled: f64,
+    pub label: String,
+    /// Time (epoch seconds) of the latest trade print already applied.
+    pub tape_ts: i64,
+}
+
+impl RestingOrder {
+    pub fn remaining(&self) -> f64 {
+        self.size - self.filled
+    }
+}
+
+const RESTING_COLUMNS: &str =
+    "id, strategy, token_id, condition_id, side, price, size, filled, label, tape_ts";
+
+fn resting_row(r: &rusqlite::Row) -> rusqlite::Result<RestingOrder> {
+    Ok(RestingOrder {
+        id: r.get(0)?,
+        strategy: r.get(1)?,
+        token_id: r.get(2)?,
+        condition_id: r.get(3)?,
+        side: if r.get::<_, String>(4)? == "SELL" {
+            Side::Sell
+        } else {
+            Side::Buy
+        },
+        price: r.get(5)?,
+        size: r.get(6)?,
+        filled: r.get(7)?,
+        label: r.get(8)?,
+        tape_ts: r.get(9)?,
+    })
+}
+
+/// The open resting orders of `strategy` in `mode`, oldest first.
+pub fn open_resting(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<Vec<RestingOrder>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RESTING_COLUMNS} FROM resting
+         WHERE status = 'open' AND strategy = ?1 AND mode = ?2 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![strategy, mode.as_str()], resting_row)?;
+    rows.collect()
+}
+
+/// Every open resting order in `condition_id`, in any strategy and mode.
+pub fn open_resting_in(
+    conn: &Connection,
+    condition_id: &str,
+) -> rusqlite::Result<Vec<RestingOrder>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RESTING_COLUMNS} FROM resting
+         WHERE status = 'open' AND condition_id = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![condition_id], resting_row)?;
+    rows.collect()
+}
+
+/// Open resting orders of `strategy` in every mode but `keep`: what is left
+/// behind when a strategy changes mode or is switched off (`keep: None`).
+pub fn stale_resting(
+    conn: &Connection,
+    strategy: &str,
+    keep: Option<Mode>,
+) -> rusqlite::Result<Vec<RestingOrder>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RESTING_COLUMNS} FROM resting
+         WHERE status = 'open' AND strategy = ?1 AND mode IS NOT ?2 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![strategy, keep.map(Mode::as_str)], resting_row)?;
+    rows.collect()
+}
+
+/// Markets with an open resting order.
+pub fn resting_conditions(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT condition_id FROM resting WHERE status = 'open' ORDER BY 1")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Shares of `token_id` the strategy already has resting for sale.
+pub fn resting_sell_size(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    token_id: &str,
+) -> rusqlite::Result<f64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(size - filled), 0) FROM resting
+         WHERE status = 'open' AND side = 'SELL'
+           AND strategy = ?1 AND mode = ?2 AND token_id = ?3",
+        params![strategy, mode.as_str(), token_id],
+        |r| r.get(0),
+    )
+}
+
+/// Puts the order of intent `intent_id` on the book. `filled` is what it
+/// took from the book on the way in.
+pub fn insert_resting(
+    conn: &Connection,
+    intent_id: i64,
+    strategy: &str,
+    mode: Mode,
+    intent: &Intent,
+    now: DateTime<Utc>,
+    filled: f64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO resting (intent_id, ts, strategy, mode, token_id, condition_id, event_slug,
+                              outcome, side, price, size, filled, label, tape_ts, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'open')",
+        params![
+            intent_id,
+            now.to_rfc3339(),
+            strategy,
+            mode.as_str(),
+            intent.token_id,
+            intent.condition_id,
+            intent.event_slug,
+            intent.outcome,
+            intent.side.to_string(),
+            intent.limit_price,
+            intent.size,
+            filled,
+            intent.label,
+            now.timestamp(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Books `size` shares of resting order `id` as filled at its own price —
+/// a maker fill, so without a fee — and moves its tape mark to `tape_ts`.
+/// The order closes, and its intent reads `filled`, once nothing remains.
+pub fn fill_resting(
+    conn: &mut Connection,
+    id: i64,
+    size: f64,
+    tape_ts: i64,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO fills (intent_id, ts, strategy, mode, token_id, condition_id, event_slug,
+                            outcome, side, price, size, fee, label)
+         SELECT intent_id, ?1, strategy, mode, token_id, condition_id, event_slug,
+                outcome, side, price, ?2, 0, label
+         FROM resting WHERE id = ?3",
+        params![now.to_rfc3339(), size, id],
+    )?;
+    tx.execute(
+        "UPDATE resting SET filled = filled + ?1, tape_ts = ?2 WHERE id = ?3",
+        params![size, tape_ts, id],
+    )?;
+    let done = tx.execute(
+        "UPDATE resting SET status = 'filled', closed_at = ?1
+         WHERE id = ?2 AND filled >= size - 1e-9",
+        params![now.to_rfc3339(), id],
+    )?;
+    if done > 0 {
+        tx.execute(
+            "UPDATE intents SET status = ?1
+             WHERE id = (SELECT intent_id FROM resting WHERE id = ?2)",
+            params![IntentStatus::Filled.as_str(), id],
+        )?;
+    }
+    tx.commit()
+}
+
+/// Moves a resting order's tape mark without a fill.
+pub fn mark_tape(conn: &Connection, id: i64, tape_ts: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE resting SET tape_ts = ?1 WHERE id = ?2",
+        params![tape_ts, id],
+    )?;
+    Ok(())
+}
+
+/// Takes resting order `id` off the book. Its intent reads `partial` when
+/// some of it had filled and `cancelled` otherwise, with `reason`.
+pub fn cancel_resting(
+    conn: &mut Connection,
+    id: i64,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE resting SET status = 'cancelled', closed_at = ?1 WHERE id = ?2",
+        params![now.to_rfc3339(), id],
+    )?;
+    tx.execute(
+        "UPDATE intents SET reason = ?1,
+            status = (SELECT CASE WHEN filled > 0 THEN ?3 ELSE ?4 END
+                      FROM resting WHERE id = ?2)
+         WHERE id = (SELECT intent_id FROM resting WHERE id = ?2)",
+        params![
+            reason,
+            id,
+            IntentStatus::Partial.as_str(),
+            IntentStatus::Cancelled.as_str()
+        ],
+    )?;
+    tx.commit()
+}
+
+/// How many orders `strategy` has resting in `mode`, and the cash its
+/// resting buys have spoken for.
+pub fn resting_summary(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<(usize, f64)> {
+    conn.query_row(
+        "SELECT COUNT(*),
+                COALESCE(SUM(CASE side WHEN 'BUY' THEN price * (size - filled) ELSE 0 END), 0)
+         FROM resting WHERE status = 'open' AND strategy = ?1 AND mode = ?2",
+        params![strategy, mode.as_str()],
+        |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
+    )
 }
 
 /// Markets that still have unsettled fills.

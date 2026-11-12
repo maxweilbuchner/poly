@@ -462,22 +462,24 @@ pub fn print_engine_status(
         return;
     }
     println!(
-        "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:<19}",
+        "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:>7}  {:<19}",
         "STRATEGY".bold(),
         "KIND".bold(),
         "MODE".bold(),
         "OPEN".bold(),
         "EXPOSURE".bold(),
+        "RESTING".bold(),
         "LAST INTENT".bold()
     );
     for r in reports {
         println!(
-            "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:<19}",
+            "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:>7}  {:<19}",
             truncate(&r.id, 20),
             truncate(r.kind.as_deref().unwrap_or("(removed)"), 12),
             r.mode.as_str(),
             r.stats.open,
             format!("${:.2}", r.stats.exposure),
+            r.resting,
             r.last_intent
                 .as_deref()
                 .map(|ts| ts.chars().take(19).collect::<String>().replace('T', " "))

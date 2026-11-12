@@ -60,7 +60,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// the engine owns risk, execution, settlement, and the ledger.
 pub trait Strategy: Send {
     /// One evaluation pass. Called on every engine tick while the strategy is
-    /// not off; returns the orders it wants *right now*. The engine does not
+    /// not off; returns the orders it wants *right now*. A GTC intent is a
+    /// quote: it rests for as long as the strategy keeps returning it with
+    /// the same token, side, price and size, and is cancelled on the first
+    /// tick it is missing (not on a tick whose evaluation fails). The engine does not
     /// dedupe: a strategy that wants one entry per token must remember what
     /// it already asked for. An `Err` is logged and skips this tick only.
     fn evaluate<'a>(

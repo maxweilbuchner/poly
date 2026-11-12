@@ -354,6 +354,17 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
     lines.extend(labelled("Limits", &limits_parts(r), width, |_| text));
+    if r.resting > 0 {
+        let resting = [
+            format!(
+                "{} order{}",
+                r.resting,
+                if r.resting == 1 { "" } else { "s" }
+            ),
+            format!("${:.2} committed", r.committed),
+        ];
+        lines.extend(labelled("Resting", &resting, width, |_| text));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),
@@ -516,6 +527,8 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         stats: empty.clone(),
         live: empty,
         recent: Vec::new(),
+        resting: 0,
+        committed: 0.0,
     }
 }
 
@@ -650,6 +663,22 @@ mod tests {
         assert!(
             reason.contains("                      order $7.50 exceeds the per-order cap $5.00"),
             "{reason}"
+        );
+    }
+
+    #[test]
+    fn resting_orders_are_listed_only_when_there_are_some() {
+        let mut r = test_report("quotes", Mode::Paper);
+        let mut app = app_with(vec![r.clone()]);
+        assert!(!terminal_text(&mut app, 120, 30).contains("Resting"));
+
+        r.resting = 2;
+        r.committed = 8.34;
+        let mut app = app_with(vec![r]);
+        let text = terminal_text(&mut app, 120, 30);
+        assert!(
+            text.contains("Resting 2 orders · $8.34 committed"),
+            "{text}"
         );
     }
 

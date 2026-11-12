@@ -300,12 +300,9 @@ async fn a_short_book_leaves_fok_unfilled_and_fills_ioc_in_part() {
 }
 
 #[tokio::test]
-async fn resting_orders_and_oversized_sells_are_refused() {
+async fn oversized_sells_and_undersized_orders_are_refused() {
     let h = Harness::start(None).await;
-    let mut gtc = intent("yes", "Yes", Side::Buy, 6.0, 0.75);
-    gtc.order_type = OrderType::Gtc;
     let s = Scripted::new(vec![Ok(vec![
-        gtc,
         intent("yes", "Yes", Side::Sell, 6.0, 0.74),
         intent("yes", "Yes", Side::Buy, 4.0, 0.75),
     ])]);
@@ -318,12 +315,314 @@ async fn resting_orders_and_oversized_sells_are_refused() {
         .into_iter()
         .map(|(status, reason)| format!("{status}: {}", reason.unwrap()))
         .collect();
-    assert!(
-        reasons[0].starts_with("rejected: resting orders"),
-        "{reasons:?}"
+    assert!(reasons[0].starts_with("rejected: sell of 6 exceeds the 0 shares held"));
+    assert!(reasons[1].starts_with("rejected: size 4 is below the 5-share minimum"));
+}
+
+// ── resting orders ────────────────────────────────────────────────────────────
+
+/// A GTC order: a quote that rests.
+fn quote(token: &str, side: Side, size: f64, price: f64) -> Intent {
+    let mut q = intent(
+        token,
+        if token == "no" { "No" } else { "Yes" },
+        side,
+        size,
+        price,
     );
-    assert!(reasons[1].starts_with("rejected: sell of 6 exceeds the 0 shares held"));
-    assert!(reasons[2].starts_with("rejected: size 4 is below the 5-share minimum"));
+    q.order_type = OrderType::Gtc;
+    q
+}
+
+/// A bid for 6 Yes at 0.70, under the fixture's 0.75 ask.
+fn bid() -> Intent {
+    quote("yes", Side::Buy, 6.0, 0.70)
+}
+
+/// A trade print a few seconds from now, so it is after any order placed
+/// in the test.
+fn print(token: &str, price: f64, size: f64) -> serde_json::Value {
+    serde_json::json!({
+        "side": "SELL",
+        "token_id": token,
+        "condition_id": "0xc",
+        "price": price,
+        "size": size,
+        "timestamp": chrono::Utc::now().timestamp() + 10,
+    })
+}
+
+impl Harness {
+    /// What the market's trade tape shows.
+    async fn tape(&self, prints: Vec<serde_json::Value>) {
+        Mock::given(method("GET"))
+            .and(path("/v2/trades"))
+            .and(query_param("condition", "0xc"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": prints })),
+            )
+            .mount(&self.server)
+            .await;
+    }
+
+    fn resting(&self, id: &str) -> Vec<ledger::RestingOrder> {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        ledger::open_resting(&conn, id, Mode::Paper).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_quote_under_the_ask_rests_and_its_cash_is_spoken_for() {
+    let h = Harness::start(None).await;
+    let s = Scripted::new(vec![Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.intents("a"), vec![("resting".to_string(), None)]);
+    assert!(h.positions("a").is_empty(), "nothing has traded");
+    let open = h.resting("a");
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].price, open[0].size, open[0].filled),
+        (0.70, 6.0, 0.0)
+    );
+    assert!(h.logged("a: paper resting BUY 6.00 @ 0.700"));
+
+    let reports = engine::report(&h.paths, &[], chrono::Utc::now()).unwrap();
+    assert_eq!(reports[0].resting, 1);
+    assert!(close(reports[0].committed, 4.2));
+}
+
+#[tokio::test]
+async fn a_quote_stays_while_it_is_repeated_and_goes_when_it_is_not() {
+    let h = Harness::start(None).await;
+    // Quoted for three ticks, then not.
+    let s = Scripted::new(vec![
+        Ok(vec![bid()]),
+        Ok(vec![bid()]),
+        Ok(vec![bid()]),
+        Ok(Vec::new()),
+    ]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 3)
+        .await
+        .unwrap();
+    assert_eq!(h.intents("a").len(), 1, "one order, not one per tick");
+    assert_eq!(h.resting("a").len(), 1);
+
+    let s = Scripted::new(vec![Ok(Vec::new())]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.intents("a"),
+        vec![(
+            "cancelled".to_string(),
+            Some("no longer quoted".to_string())
+        )]
+    );
+    assert!(h.resting("a").is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_price_replaces_the_quote() {
+    let h = Harness::start(None).await;
+    let s = Scripted::new(vec![
+        Ok(vec![bid()]),
+        Ok(vec![quote("yes", Side::Buy, 6.0, 0.71)]),
+    ]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    let statuses: Vec<String> = h.intents("a").into_iter().map(|(s, _)| s).collect();
+    assert_eq!(statuses, ["cancelled", "resting"]);
+    let open = h.resting("a");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].price, 0.71);
+}
+
+#[tokio::test]
+async fn a_failed_evaluation_leaves_the_quotes_alone() {
+    let h = Harness::start(None).await;
+    let s = Scripted::new(vec![Ok(vec![bid()]), Err("feed is down".into())]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+    assert_eq!(h.resting("a").len(), 1);
+}
+
+#[tokio::test]
+async fn a_print_through_the_quote_fills_it_at_its_price_without_a_fee() {
+    let h = Harness::start(None).await;
+    // 10 shares trade at 0.69, under the 0.70 bid.
+    h.tape(vec![print("yes", 0.69, 10.0)]).await;
+    let s = Scripted::new(vec![Ok(vec![bid()]), Err("pause".into())]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    assert_eq!(h.intents("a"), vec![("filled".to_string(), None)]);
+    assert!(h.resting("a").is_empty());
+    let positions = h.positions("a");
+    assert!(close(positions[0].cost, 6.0 * 0.70), "{positions:?}");
+    assert!(h.logged("a: resting BUY filled 6.00 @ 0.700"));
+}
+
+#[tokio::test]
+async fn a_small_print_fills_part_and_a_cancel_leaves_the_intent_partial() {
+    let h = Harness::start(None).await;
+    // 4 shares through the bid, on the other outcome: No at 0.31 is Yes at 0.69.
+    h.tape(vec![print("no", 0.31, 4.0)]).await;
+    let s = Scripted::new(vec![Ok(vec![bid()]), Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    // Still the one order: the same quote matches it, part-filled or not.
+    assert_eq!(h.intents("a"), vec![("resting".to_string(), None)]);
+    let open = h.resting("a");
+    assert_eq!((open.len(), open[0].filled), (1, 4.0));
+    assert!(close(h.positions("a")[0].cost, 4.0 * 0.70));
+
+    // The print is not applied twice, and dropping the quote closes it.
+    let s = Scripted::new(vec![Ok(Vec::new())]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+    assert_eq!(h.intents("a")[0].0, "partial");
+    assert!(close(h.positions("a")[0].cost, 4.0 * 0.70));
+}
+
+#[tokio::test]
+async fn a_print_at_the_quotes_price_does_not_fill_it() {
+    let h = Harness::start(None).await;
+    h.tape(vec![print("yes", 0.70, 100.0)]).await;
+    let s = Scripted::new(vec![Ok(vec![bid()]), Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+    assert_eq!(h.resting("a")[0].filled, 0.0);
+    assert!(h.positions("a").is_empty());
+}
+
+#[tokio::test]
+async fn a_quote_that_crosses_takes_the_book_and_rests_the_remainder() {
+    let h = Harness::start(None).await;
+    // 200 at 0.75 against 150 offered there.
+    let s = Scripted::new(vec![Ok(vec![quote("yes", Side::Buy, 200.0, 0.75)])]);
+    h.run(vec![instance("a", loose(), s)], 1).await.unwrap();
+
+    assert_eq!(h.intents("a")[0].0, "resting");
+    let open = h.resting("a");
+    assert_eq!((open[0].size, open[0].filled), (200.0, 150.0));
+    // The part taken pays the taker fee.
+    assert!(close(
+        h.positions("a")[0].cost,
+        150.0 * 0.75 * (1.0 + 0.05 * 0.25)
+    ));
+}
+
+#[tokio::test]
+async fn switching_a_strategy_off_cancels_its_quotes() {
+    let h = Harness::start(None).await;
+    let s = Scripted::new(vec![Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+    engine::set_mode(&h.paths.state, "a", Mode::Off).unwrap();
+    let s = Scripted::new(vec![Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.intents("a"),
+        vec![(
+            "cancelled".to_string(),
+            Some("strategy left this mode".to_string())
+        )]
+    );
+    assert!(h.resting("a").is_empty());
+}
+
+#[tokio::test]
+async fn a_resolved_market_cancels_the_quotes_resting_in_it() {
+    let h = Harness::start(Some("No")).await;
+    let s = Scripted::new(vec![Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.intents("a"),
+        vec![("cancelled".to_string(), Some("market resolved".to_string()))]
+    );
+}
+
+#[tokio::test]
+async fn resting_buys_count_against_the_exposure_caps() {
+    let h = Harness::start(None).await;
+    // $4.20 + $4.14 fit the default $10 market cap; $4.08 more does not.
+    let s = Scripted::new(vec![Ok(vec![
+        bid(),
+        quote("yes", Side::Buy, 6.0, 0.69),
+        quote("yes", Side::Buy, 6.0, 0.68),
+    ])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let intents = h.intents("a");
+    assert_eq!(intents[0].0, "resting");
+    assert_eq!(intents[1].0, "resting");
+    assert_eq!(intents[2].0, "rejected");
+    assert!(intents[2].1.as_deref().unwrap().contains("market exposure"));
+}
+
+#[tokio::test]
+async fn resting_sells_cannot_promise_more_than_is_held() {
+    let h = Harness::start(None).await;
+    // Buy 12, then offer 8 and 8 above the bid: only 4 are left for the second.
+    let s = Scripted::new(vec![
+        Ok(vec![intent("yes", "Yes", Side::Buy, 12.0, 0.75)]),
+        Ok(vec![
+            quote("yes", Side::Sell, 8.0, 0.80),
+            quote("yes", Side::Sell, 8.0, 0.81),
+        ]),
+    ]);
+    h.run(vec![instance("a", loose(), s)], 2).await.unwrap();
+
+    let intents = h.intents("a");
+    assert_eq!(intents[1].0, "resting");
+    assert_eq!(intents[2].0, "rejected");
+    assert!(intents[2]
+        .1
+        .as_deref()
+        .unwrap()
+        .contains("sell of 8 exceeds the 4 shares held"));
+}
+
+#[tokio::test]
+async fn a_live_strategy_cannot_rest_orders() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let s = Scripted::new(vec![Ok(vec![bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.intents("a"),
+        vec![(
+            "rejected".to_string(),
+            Some("resting orders are paper-only".to_string())
+        )]
+    );
+    assert_eq!(h.orders_sent().await, 0);
+    assert!(h.resting("a").is_empty());
 }
 
 // ── settlement ────────────────────────────────────────────────────────────────

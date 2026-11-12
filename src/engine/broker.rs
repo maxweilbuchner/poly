@@ -3,14 +3,19 @@
 //! empty book — and charges the market's real taker fee, so a paper trail
 //! only records trades that could have happened. Live, it places the order
 //! on the exchange and reads back what matched.
+//!
+//! A GTC order rests (on paper only): it takes what the book offers inside
+//! its limit on the way in, and the rest fills later, when the market's
+//! real trades print through its price ([`tape_fill`]).
 
 use std::collections::HashMap;
 
 use crate::client::PolyClient;
+use crate::engine::ledger::RestingOrder;
 use crate::engine::strategy::Intent;
 use crate::engine::Mode;
 use crate::error::AppError;
-use crate::types::{OrderBook, OrderStatus, OrderType, PlaceOrderParams, PriceLevel, Side};
+use crate::types::{OrderBook, OrderStatus, OrderType, PlaceOrderParams, PriceLevel, Side, Trade};
 
 /// Exchange minimums (CLAUDE.md "Key Constraints").
 const MIN_SHARES: f64 = 5.0;
@@ -39,6 +44,42 @@ pub enum Execution {
     /// A live order may or may not be on the exchange. Never retried: the
     /// engine takes the strategy off live trading instead.
     Unknown(String),
+    /// A GTC order now on the book, after taking the fill (if any) the book
+    /// offered inside its limit.
+    Resting(Option<Fill>),
+}
+
+/// How much of resting `order` the market's `trades` filled since its tape
+/// mark, and the new mark.
+///
+/// A buy fills on prints strictly below its price and a sell on prints
+/// strictly above: only a trade *through* the level proves the level traded,
+/// whatever our place in its queue. A print on the market's other outcome
+/// counts at one minus its price — a taker buying No at 0.45 sells Yes at
+/// 0.55.
+pub fn tape_fill(order: &RestingOrder, trades: &[Trade]) -> (f64, i64) {
+    let mut through = 0.0;
+    let mut mark = order.tape_ts;
+    for t in trades {
+        let ts = t.timestamp as i64;
+        if ts <= order.tape_ts {
+            continue;
+        }
+        mark = mark.max(ts);
+        let price = if t.token_id == order.token_id {
+            t.price
+        } else {
+            1.0 - t.price
+        };
+        let is_through = match order.side {
+            Side::Buy => price < order.price - 1e-9,
+            Side::Sell => price > order.price + 1e-9,
+        };
+        if is_through {
+            through += t.size;
+        }
+    }
+    (through.min(order.remaining()), mark)
 }
 
 /// Takes liquidity from `book` up to `size` shares without crossing `limit`.
@@ -109,7 +150,8 @@ impl Broker {
     }
 
     /// Executes `intent` on paper or on the exchange. `held` is the shares
-    /// of the token the strategy holds in that mode, which bounds a sell.
+    /// of the token the strategy can still sell in that mode: what it holds,
+    /// less what already rests for sale.
     pub async fn execute(
         &mut self,
         client: &PolyClient,
@@ -117,8 +159,15 @@ impl Broker {
         intent: &Intent,
         held: f64,
     ) -> Execution {
-        if intent.order_type == OrderType::Gtc {
-            return Execution::Rejected("resting orders are not supported yet".into());
+        let resting = intent.order_type == OrderType::Gtc;
+        if resting && mode == Mode::Live {
+            return Execution::Rejected("resting orders are paper-only".into());
+        }
+        if resting && intent.size * intent.limit_price < MIN_NOTIONAL_USD {
+            return Execution::Rejected(format!(
+                "order ${:.2} is below the ${MIN_NOTIONAL_USD:.0} minimum",
+                intent.size * intent.limit_price
+            ));
         }
         if intent.size < MIN_SHARES {
             return Execution::Rejected(format!(
@@ -131,6 +180,26 @@ impl Broker {
                 "sell of {} exceeds the {held} shares held",
                 intent.size
             ));
+        }
+        if resting {
+            let fee_rate = self.fee_rate(client, &intent.condition_id).await;
+            // Without a book to cross, the whole order rests.
+            let taken = match client.get_order_book(&intent.token_id).await {
+                Ok(book) => walk_book(
+                    &book,
+                    intent.side,
+                    intent.limit_price,
+                    intent.size,
+                    fee_rate,
+                ),
+                Err(_) => None,
+            };
+            return match taken {
+                Some(fill) if fill.size >= intent.size - 1e-9 => Execution::Filled(fill),
+                // Too little left to be an order of its own.
+                Some(fill) if intent.size - fill.size < MIN_SHARES => Execution::Partial(fill),
+                taken => Execution::Resting(taken),
+            };
         }
         let fee_rate = self.fee_rate(client, &intent.condition_id).await;
         if mode == Mode::Live {
@@ -265,6 +334,77 @@ mod tests {
         assert_eq!(fill.size, 20.0);
         assert!((fill.price - (7.8 + 7.5) / 20.0).abs() < 1e-12);
         assert!(walk_book(&book(), Side::Sell, 0.79, 5.0, 0.0).is_none());
+    }
+
+    fn resting(side: Side, price: f64, size: f64, filled: f64) -> RestingOrder {
+        RestingOrder {
+            id: 1,
+            strategy: "s".into(),
+            token_id: "yes".into(),
+            condition_id: "0xc".into(),
+            side,
+            price,
+            size,
+            filled,
+            label: String::new(),
+            tape_ts: 100,
+        }
+    }
+
+    fn print(token: &str, ts: u64, price: f64, size: f64) -> Trade {
+        Trade {
+            token_id: token.into(),
+            timestamp: ts,
+            price,
+            size,
+            side: None,
+        }
+    }
+
+    #[test]
+    fn a_resting_buy_fills_only_on_prints_through_its_price() {
+        let bid = resting(Side::Buy, 0.70, 10.0, 0.0);
+        // Below the bid: the level traded.
+        assert_eq!(tape_fill(&bid, &[print("yes", 101, 0.69, 4.0)]), (4.0, 101));
+        // At the bid: maybe ahead of us in the queue, maybe not — no fill.
+        assert_eq!(tape_fill(&bid, &[print("yes", 101, 0.70, 4.0)]), (0.0, 101));
+        // Above it: nothing to do with us.
+        assert_eq!(tape_fill(&bid, &[print("yes", 101, 0.75, 4.0)]), (0.0, 101));
+    }
+
+    #[test]
+    fn a_resting_sell_mirrors_the_buy() {
+        let ask = resting(Side::Sell, 0.80, 10.0, 0.0);
+        assert_eq!(tape_fill(&ask, &[print("yes", 101, 0.81, 4.0)]), (4.0, 101));
+        assert_eq!(tape_fill(&ask, &[print("yes", 101, 0.80, 4.0)]), (0.0, 101));
+        assert_eq!(tape_fill(&ask, &[print("yes", 101, 0.70, 4.0)]), (0.0, 101));
+    }
+
+    #[test]
+    fn a_print_on_the_other_outcome_counts_at_one_minus_its_price() {
+        let bid = resting(Side::Buy, 0.70, 10.0, 0.0);
+        // No at 0.31 is Yes at 0.69: through the bid.
+        assert_eq!(tape_fill(&bid, &[print("no", 101, 0.31, 4.0)]), (4.0, 101));
+        // No at 0.30 is Yes at 0.70: at the bid.
+        assert_eq!(tape_fill(&bid, &[print("no", 101, 0.30, 4.0)]), (0.0, 101));
+        let ask = resting(Side::Sell, 0.80, 10.0, 0.0);
+        // No at 0.19 is Yes at 0.81: through the ask.
+        assert_eq!(tape_fill(&ask, &[print("no", 101, 0.19, 4.0)]), (4.0, 101));
+    }
+
+    #[test]
+    fn only_prints_after_the_mark_count_and_never_more_than_remains() {
+        let bid = resting(Side::Buy, 0.70, 10.0, 7.0);
+        let tape = [
+            print("yes", 130, 0.65, 2.0),
+            print("yes", 120, 0.68, 5.0),
+            // At and before the mark: already applied.
+            print("yes", 100, 0.60, 50.0),
+            print("yes", 90, 0.60, 50.0),
+        ];
+        // 7 shares printed through, 3 remain; the mark moves to the newest.
+        assert_eq!(tape_fill(&bid, &tape), (3.0, 130));
+        assert_eq!(tape_fill(&bid, &[]), (0.0, 100));
     }
 
     #[test]
