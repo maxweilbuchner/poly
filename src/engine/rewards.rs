@@ -218,7 +218,8 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
 /// Candidates looked at per pass, per market wanted: each costs a book, a
 /// tape and a tick-size request.
 const CHECKS_PER_MARKET: usize = 8;
-/// How soon a failed pass over the reward list is tried again.
+/// How soon a pass that failed, or came up short because requests failed,
+/// is tried again.
 const RETRY_MINS: i64 = 10;
 /// Longest gap between ticks that still accrues: a stalled or restarted
 /// engine did not have quotes scoring in the meantime.
@@ -253,20 +254,36 @@ impl Rewards {
                 .is_some_and(|days| days >= self.params.min_days_to_end)
     }
 
-    /// Looks at one candidate: its book, last trade and tick.
-    async fn probe(&self, ctx: &TickContext, market: RewardMarket) -> Option<Quoted> {
+    /// Looks at one candidate: its book, last trade and tick. `Ok(None)`
+    /// when it cannot be quoted, `Err` when a request failed and nothing is
+    /// known about it.
+    async fn probe(
+        &self,
+        ctx: &TickContext,
+        market: RewardMarket,
+    ) -> Result<Option<Quoted>, String> {
         let first = &market.tokens[0].0;
-        let book = ctx.client.get_order_book(first).await.ok()?;
-        let trades = ctx.client.get_trades(&market.condition_id, 50).await.ok()?;
-        let anchor = anchor(
+        let book = ctx
+            .client
+            .get_order_book(first)
+            .await
+            .map_err(|e| e.to_string())?;
+        let trades = ctx
+            .client
+            .get_trades(&market.condition_id, 50)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(anchor) = anchor(
             &trades,
             first,
             ctx.now.timestamp(),
             self.params.max_anchor_age_days,
-        )?;
+        ) else {
+            return Ok(None);
+        };
         // Near the ends a quote that loses one side stops scoring at all.
         if !(0.10..=0.90).contains(&anchor) {
-            return None;
+            return Ok(None);
         }
         let tick = ctx.client.get_tick_size(first).await.unwrap_or(0.01);
         let q = Quoted {
@@ -274,13 +291,14 @@ impl Rewards {
             tick,
             anchor,
         };
-        self.quotes(&q, &book).map(|_| q)
+        Ok(self.quotes(&q, &book).map(|_| q))
     }
 
     /// Re-reads the reward list and rebuilds the set of quoted markets:
     /// those already quoted that still have a pool, then the largest pools
-    /// nobody is quoting, one market per event.
-    async fn select(&mut self, ctx: &TickContext) -> Result<(), String> {
+    /// nobody is quoting, one market per event. Returns how many candidates
+    /// could not be looked at because a request failed.
+    async fn select(&mut self, ctx: &TickContext) -> Result<usize, String> {
         let list = ctx
             .client
             .get_reward_markets()
@@ -289,6 +307,7 @@ impl Rewards {
         let mut chosen: Vec<Quoted> = Vec::new();
         let mut events: HashSet<String> = HashSet::new();
         let mut checks = self.params.max_markets * CHECKS_PER_MARKET;
+        let mut failed = 0;
         for market in list {
             if chosen.len() >= self.params.max_markets {
                 break;
@@ -317,7 +336,14 @@ impl Rewards {
                 None if checks == 0 => None,
                 None => {
                     checks -= 1;
-                    self.probe(ctx, market).await
+                    match self.probe(ctx, market).await {
+                        Ok(quoted) => quoted,
+                        Err(e) => {
+                            tracing::debug!("rewards: probe failed: {e}");
+                            failed += 1;
+                            None
+                        }
+                    }
                 }
             };
             if let Some(q) = quoted {
@@ -326,7 +352,7 @@ impl Rewards {
             }
         }
         self.markets = chosen;
-        Ok(())
+        Ok(failed)
     }
 
     /// What the quotes resting in `q` earned over the last `minutes`.
@@ -369,7 +395,16 @@ impl Strategy for Rewards {
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
                 match self.select(ctx).await {
-                    Ok(()) => {
+                    // Short of markets because requests failed: the pass
+                    // says little about what can be quoted.
+                    Ok(failed) if failed > 0 && self.markets.len() < self.params.max_markets => {
+                        self.next_select = Some(ctx.now + chrono::Duration::minutes(RETRY_MINS));
+                        tracing::warn!(
+                            "rewards: {failed} markets could not be read; \
+                             choosing again in {RETRY_MINS} minutes"
+                        );
+                    }
+                    Ok(_) => {
                         let secs = (self.params.reselect_hours * 3600.0) as i64;
                         self.next_select = Some(ctx.now + chrono::Duration::seconds(secs));
                     }
@@ -604,5 +639,116 @@ mod tests {
         assert!(build("max_marketz = 3")
             .unwrap_err()
             .starts_with("params: "));
+    }
+
+    // ── against a mock API ───────────────────────────────────────────────────
+
+    use std::sync::Arc;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// A server whose reward list has market `m1` (tokens `m1-yes`/`m1-no`,
+    /// 20-share orders within 4.5¢) and whose book for it is wide and empty
+    /// of scoring orders.
+    async fn server() -> MockServer {
+        let server = MockServer::start().await;
+        let row = serde_json::json!({
+            "condition_id": "m1",
+            "question": "Question?",
+            "event_slug": "e1",
+            "end_date": "2099-06-01 00:00:00+00",
+            "rewards_min_size": 20,
+            "rewards_max_spread": 4.5,
+            "rewards_config": [{ "rate_per_day": 100.0 }],
+            "tokens": [
+                { "token_id": "m1-yes", "outcome": "Yes" },
+                { "token_id": "m1-no", "outcome": "No" },
+            ],
+        });
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/multi"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/book"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "bids": [{ "price": "0.33", "size": "80" }],
+                "asks": [{ "price": "0.67", "size": "80" }],
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The tape of every market: one print on `m1-yes` at `price`, `age`
+    /// seconds before `now`.
+    async fn tape(server: &MockServer, now: DateTime<Utc>, price: f64, age: i64) {
+        let print = serde_json::json!({
+            "side": "BUY",
+            "token_id": "m1-yes",
+            "condition_id": "m1",
+            "price": price,
+            "size": 50.0,
+            "timestamp": now.timestamp() - age,
+        });
+        Mock::given(method("GET"))
+            .and(path("/v2/trades"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": [print] })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    fn ctx(server: &MockServer, now: DateTime<Utc>) -> TickContext {
+        let uri = server.uri();
+        TickContext {
+            client: Arc::new(crate::client::PolyClient::new_test(&uri, &uri, &uri)),
+            now,
+            stake_usd: 50.0,
+            entered: HashSet::new(),
+            resting: Vec::new(),
+        }
+    }
+
+    fn strategy() -> Box<dyn Strategy> {
+        construct(&toml::Value::Table(Default::default())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_pass_cut_short_by_failed_requests_is_tried_again_soon() {
+        let server = server().await;
+        let now = Utc::now();
+        // The tape cannot be read on the first pass.
+        Mock::given(method("GET"))
+            .and(path("/v2/trades"))
+            .respond_with(ResponseTemplate::new(400))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        tape(&server, now, 0.50, 3600).await;
+        let mut rewards = strategy();
+
+        assert!(rewards
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap()
+            .is_empty());
+        // Not after ten minutes of a six-hour wait, but after the retry delay.
+        let soon = now + chrono::Duration::minutes(RETRY_MINS - 1);
+        assert!(rewards
+            .evaluate(&ctx(&server, soon))
+            .await
+            .unwrap()
+            .is_empty());
+        let later = now + chrono::Duration::minutes(RETRY_MINS + 1);
+        assert_eq!(
+            rewards.evaluate(&ctx(&server, later)).await.unwrap().len(),
+            2
+        );
     }
 }
