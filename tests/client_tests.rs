@@ -1266,6 +1266,16 @@ async fn test_get_fills_maps_v2_trades() {
     assert_eq!(buy.side, Side::Buy);
     assert!((buy.price - 0.42).abs() < 1e-6);
     assert!((buy.size - 517.24138).abs() < 1e-9);
+    // What a strategy needs to trade the same outcome.
+    assert_eq!(
+        buy.token_id,
+        "98451741212126613864550285351613662055779226928166302238227418580630876973049"
+    );
+    assert_eq!(
+        buy.condition_id,
+        "0xae9826277177e60ff95ac6c149da01956a9d341650c1cfede6a9e5efb8704dba"
+    );
+    assert_eq!(buy.event_slug, "lol-blg-gen-2026-11-14");
 
     assert_eq!(fills[2].side, Side::Sell);
     assert_eq!(fills[2].outcome, "FURIA");

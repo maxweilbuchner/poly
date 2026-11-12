@@ -259,6 +259,18 @@ pub fn portfolio_state(
     Ok(state)
 }
 
+/// Tokens `strategy` has a fill in, in `mode`, open or settled.
+pub fn entered_tokens(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT token_id FROM fills WHERE strategy = ?1 AND mode = ?2")?;
+    let rows = stmt.query_map(params![strategy, mode.as_str()], |r| r.get(0))?;
+    rows.collect()
+}
+
 /// Markets that still have unsettled fills.
 pub fn open_conditions(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn

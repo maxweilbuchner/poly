@@ -53,6 +53,7 @@ src/
 │   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext` — strategies emit intents, nothing else
 │   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
+│   ├── follow.rs     `follow` kind: copy chosen wallets' large buys once, at the ask, hold to resolution
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; live orders via `place_order`
 │   ├── ledger.rs     `engine.db`: intents, fills, settlement (cashflow accounting)
 │   └── stats.rs      Track record and verdict (too short / negative / promising / proven)

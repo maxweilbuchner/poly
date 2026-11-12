@@ -271,7 +271,26 @@ The engine runs inside the TUI while it is open, and `poly engine run` runs it w
 
 A live strategy places fill-or-kill or immediate-or-cancel orders under the same limits, and its fills are booked at the order's limit price (the worst it could have paid), apart from the paper record. Its orders come from the same wallet as your manual trades, and its limits count only what the engine itself holds. If the exchange does not say whether an order was placed, the order is not retried and the strategy goes back to paper until you set it live again.
 
-This release ships the engine without a strategy kind; kinds are added in `src/engine/registry.rs`. The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason.
+The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; one ships:
+
+**`follow`** copies the large buys of wallets you choose. When a followed wallet buys one outcome for at least `min_usd` within `window_mins`, at an average price inside the price band, the strategy buys that outcome once at the ask — if the ask is no more than `max_chase` above what the wallet paid and still inside the band — and holds it to resolution. It never sells, and it enters each outcome once, also across restarts.
+
+```toml
+[[strategy]]
+id = "my-book"
+kind = "follow"
+[strategy.params]
+wallets = ["0x…"]               # proxy-wallet addresses (the Viewer tab takes the same)
+min_usd = 200                   # smallest buy, summed over the window, that counts
+window_mins = 30
+min_price = 0.70                # band for the wallet's average price and for the ask
+max_price = 0.97
+max_chase = 0.03                # furthest the ask may be above the wallet's price
+min_days_to_end = 0             # skip markets that end sooner than this
+wallets_per_tick = 20           # wallets polled per tick, in rotation
+```
+
+Only `wallets` is required; the other values shown are the defaults. Each order is sized to the book's `per_order_usd`.
 
 ## Configuration
 

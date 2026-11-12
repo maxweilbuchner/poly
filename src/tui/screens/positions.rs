@@ -1321,6 +1321,9 @@ mod tests {
             side,
             price: 0.42,
             size: 517.24,
+            token_id: String::new(),
+            condition_id: String::new(),
+            event_slug: String::new(),
         }
     }
 

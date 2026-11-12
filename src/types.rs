@@ -205,6 +205,10 @@ pub struct Fill {
     pub side: Side,
     pub price: f64,
     pub size: f64,
+    /// The outcome token traded, its market and the market's event.
+    pub token_id: String,
+    pub condition_id: String,
+    pub event_slug: String,
 }
 
 /// Terminal-ish fill state of a single order, fetched from `/data/order/<id>`.

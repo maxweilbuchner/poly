@@ -8,6 +8,7 @@
 //! front end can switch a strategy without talking to the runner.
 
 pub mod broker;
+pub mod follow;
 pub mod ledger;
 pub mod registry;
 pub mod risk;
@@ -223,8 +224,9 @@ pub async fn run(
             let ctx = TickContext {
                 client: client.clone(),
                 now: Utc::now(),
-                tick,
                 stake_usd: inst.risk.per_order_usd,
+                entered: ledger::entered_tokens(&conn, &inst.id, mode)
+                    .map_err(|e| format!("ledger: {e}"))?,
             };
             let intents = match inst.strategy.evaluate(&ctx).await {
                 Ok(intents) => intents,

@@ -7,6 +7,7 @@
 //! (or paper-records) anything. This keeps all capital controls in one
 //! auditable chokepoint regardless of which strategy is running.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -41,16 +42,15 @@ pub struct Intent {
 }
 
 /// Everything the engine hands a strategy on each tick.
-// Read by strategies, and no strategy kind ships in the binary yet.
-#[allow(dead_code)]
 pub struct TickContext {
     pub client: Arc<PolyClient>,
     pub now: chrono::DateTime<chrono::Utc>,
-    /// Tick counter since engine start (strategies use it to pace slow work
-    /// like discovery without owning their own timers).
-    pub tick: u64,
     /// The strategy's per-order cap in USD — the stake to size intents to.
     pub stake_usd: f64,
+    /// Tokens the strategy has a fill in, in its current mode, open or
+    /// settled — from the ledger, so "one entry per token" survives a
+    /// restart.
+    pub entered: HashSet<String>,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

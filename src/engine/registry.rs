@@ -15,7 +15,7 @@ pub type Constructor = fn(&toml::Value) -> Result<Box<dyn Strategy>, String>;
 
 /// Every strategy kind this build knows. Adding a strategy is one file plus
 /// one row here.
-pub const KINDS: &[(&str, Constructor)] = &[];
+pub const KINDS: &[(&str, Constructor)] = &[("follow", crate::engine::follow::construct)];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]

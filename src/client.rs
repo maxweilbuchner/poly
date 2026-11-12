@@ -1453,6 +1453,12 @@ impl PolyClient {
             title: String,
             #[serde(default)]
             outcome: String,
+            #[serde(default)]
+            token_id: String,
+            #[serde(default)]
+            condition_id: String,
+            #[serde(default)]
+            event_slug: String,
         }
 
         // `taker_only` defaults to true, which hides fills of the wallet's own
@@ -1484,6 +1490,9 @@ impl PolyClient {
                     side,
                     price: parse_value_f64(&t.price).unwrap_or(0.0),
                     size: parse_value_f64(&t.size).unwrap_or(0.0),
+                    token_id: t.token_id,
+                    condition_id: t.condition_id,
+                    event_slug: t.event_slug,
                 })
             })
             .collect())

@@ -1354,6 +1354,9 @@ mod tests {
                 side: Side::Buy,
                 price: 0.5,
                 size: 5.0,
+                token_id: String::new(),
+                condition_id: String::new(),
+                event_slug: String::new(),
             })
             .collect();
         app.fills_list_state.select(Some(1));
