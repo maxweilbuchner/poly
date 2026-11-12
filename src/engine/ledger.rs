@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::engine::risk::PortfolioState;
 use crate::engine::strategy::{Accrual, Intent};
@@ -164,6 +164,38 @@ pub fn record_intent(
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Whether the latest intent of `strategy` for this token, side, price and
+/// size was refused for `reason`: a quote asked for again on every tick is
+/// then the same refusal, not a new one.
+pub fn repeats_rejection(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    intent: &Intent,
+    reason: &str,
+) -> rusqlite::Result<bool> {
+    let last: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT status, reason FROM intents
+             WHERE strategy = ?1 AND mode = ?2 AND token_id = ?3 AND side = ?4
+               AND ABS(limit_price - ?5) < 1e-9 AND ABS(size - ?6) < 1e-9
+             ORDER BY id DESC LIMIT 1",
+            params![
+                strategy,
+                mode.as_str(),
+                intent.token_id,
+                intent.side.to_string(),
+                intent.limit_price,
+                intent.size,
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(last.is_some_and(|(status, last_reason)| {
+        status == IntentStatus::Rejected.as_str() && last_reason.as_deref() == Some(reason)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]

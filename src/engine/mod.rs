@@ -348,7 +348,18 @@ async fn handle_intent(
         risk.kill_trailing_n,
         now,
     )?;
+    // A quote is asked for again on every tick: one refused for the reason
+    // it was refused for last time is not recorded or logged again.
+    let repeat = |conn: &Connection, reason: &str| {
+        Ok::<_, rusqlite::Error>(
+            intent.order_type == OrderType::Gtc
+                && ledger::repeats_rejection(conn, id, mode, intent, reason)?,
+        )
+    };
     if let Err(reason) = risk::approve(risk, cfg.max_total_exposure_usd, intent, &state) {
+        if repeat(conn, &reason)? {
+            return Ok(false);
+        }
         ledger::record_intent(
             conn,
             id,
@@ -371,6 +382,11 @@ async fn handle_intent(
         Execution::Unknown(reason) => (IntentStatus::Unknown, None, Some(reason)),
         Execution::Resting(taken) => (IntentStatus::Resting, taken, None),
     };
+    if let (IntentStatus::Rejected, Some(reason)) = (status, &reason) {
+        if repeat(conn, reason)? {
+            return Ok(false);
+        }
+    }
     let now = Utc::now();
     let tx = conn.transaction()?;
     let intent_id = ledger::record_intent(&tx, id, mode, intent, now, status, reason.as_deref())?;

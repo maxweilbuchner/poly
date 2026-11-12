@@ -326,6 +326,17 @@ async fn a_competitor_arriving_ends_the_quotes() {
     assert!(h.quotes().is_empty());
 }
 
+#[tokio::test]
+async fn a_refused_quote_is_recorded_once_while_the_reason_stands() {
+    let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
+    h.quiet("m1").await;
+    // $9.40 quotes against a $5 per-order cap: refused on every tick.
+    h.run(rewards("", 5), 3, 0).await;
+
+    assert_eq!(h.statuses(), ["rejected", "rejected"]);
+    assert!(h.quotes().is_empty());
+}
+
 // ── estimated rewards ─────────────────────────────────────────────────────────
 
 #[tokio::test]
