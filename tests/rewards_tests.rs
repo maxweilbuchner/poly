@@ -273,7 +273,7 @@ async fn a_fill_ends_the_market_and_the_position_is_held() {
     let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
     h.book("m1", 0.33, 0.67).await;
     // The first engine run sees a print at 0.50 …
-    h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(2))
+    h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(1))
         .await;
     // … the second one a later print at 0.40, through the 0.47 bid.
     h.tape("m1", vec![print("m1", "m1-yes", 0.40, -10)], None)
@@ -298,7 +298,7 @@ async fn a_fill_keeps_the_strategy_out_of_the_rest_of_the_event() {
     h.quiet("m2").await;
     // As above: `m1` is quoted, then a print goes through its Yes bid.
     h.book("m1", 0.33, 0.67).await;
-    h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(2))
+    h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(1))
         .await;
     h.tape("m1", vec![print("m1", "m1-yes", 0.40, -10)], None)
         .await;
@@ -312,8 +312,8 @@ async fn a_fill_keeps_the_strategy_out_of_the_rest_of_the_event() {
 
 #[tokio::test]
 async fn the_quotes_follow_the_last_trade_only_once_it_has_moved_far_enough() {
-    // Requests for the tape: two on the first tick (choosing the market,
-    // then quoting it), so the third and later see the moved price.
+    // The tape is read once on the first tick — the market is quoted from
+    // what it was chosen on — so later ticks see the moved price.
     for (moved_to, expected, orders) in [
         // 1¢ is inside half the quoting distance (1.8¢): the quotes stay.
         (0.51, yes_and_no("m1", 0.47, 0.47), 2),
@@ -322,7 +322,7 @@ async fn the_quotes_follow_the_last_trade_only_once_it_has_moved_far_enough() {
     ] {
         let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
         h.book("m1", 0.33, 0.67).await;
-        h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(2))
+        h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(1))
             .await;
         // Older than the quotes, so it moves the anchor without filling them.
         h.tape("m1", vec![print("m1", "m1-yes", moved_to, 60)], None)
@@ -339,7 +339,8 @@ async fn a_competitor_arriving_ends_the_quotes() {
     let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
     h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], None)
         .await;
-    // The book is read twice on the first tick, wide; then someone quotes.
+    // The book is read three times on the first tick, wide — choosing the
+    // market, then placing each quote; then someone quotes.
     Mock::given(method("GET"))
         .and(path("/book"))
         .and(query_param("token_id", "m1-yes"))
@@ -347,7 +348,7 @@ async fn a_competitor_arriving_ends_the_quotes() {
             "bids": [{ "price": "0.33", "size": "80" }],
             "asks": [{ "price": "0.67", "size": "80" }],
         })))
-        .up_to_n_times(4)
+        .up_to_n_times(3)
         .mount(&h.server)
         .await;
     h.book("m1", 0.49, 0.51).await;

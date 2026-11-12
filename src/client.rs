@@ -801,6 +801,38 @@ impl PolyClient {
             .map(|m| m.taker_rate()))
     }
 
+    /// The liquidity-reward pool of one market, in USD per day: 0 when it has
+    /// none. One small request, where the whole list is dozens of pages.
+    pub async fn get_reward_rate(&self, condition_id: &str) -> Result<f64> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Vec<Row>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default)]
+            rewards_config: Vec<Config>,
+        }
+        #[derive(Deserialize)]
+        struct Config {
+            #[serde(default)]
+            rate_per_day: f64,
+        }
+        let url = format!(
+            "{}/rewards/markets/{}",
+            self.clob_url,
+            urlencoded(condition_id)
+        );
+        let page: Page = self.api_get(&url).await?;
+        Ok(page
+            .data
+            .iter()
+            .flat_map(|m| &m.rewards_config)
+            .map(|c| c.rate_per_day)
+            .sum())
+    }
+
     /// Every market with an active liquidity-reward pool, largest pool first.
     ///
     /// The list is sorted by daily rate and has far more rows without a pool

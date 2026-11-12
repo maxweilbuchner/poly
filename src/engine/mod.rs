@@ -33,7 +33,7 @@ use crate::engine::broker::{Broker, Execution};
 use crate::engine::ledger::{IntentStatus, RestingOrder};
 use crate::engine::registry::{EngineConfig, Instance};
 use crate::engine::strategy::{Intent, TickContext};
-use crate::types::OrderType;
+use crate::types::{OrderType, Trade};
 
 /// How a strategy trades. A strategy the state file doesn't mention runs on
 /// paper: being configured is the request to collect a trail.
@@ -223,9 +223,11 @@ pub async fn run(
     loop {
         let modes = load_modes(&paths.state);
         // Before anything is decided: what the market did to the quotes.
-        fill_resting(&mut conn, &client, log)
-            .await
-            .map_err(|e| format!("ledger: {e}"))?;
+        let tapes = Arc::new(
+            fill_resting(&mut conn, &client, log)
+                .await
+                .map_err(|e| format!("ledger: {e}"))?,
+        );
         for inst in &mut instances {
             let mut mode = modes.get(&inst.id).copied().unwrap_or_default();
             // Only a state file edited by hand says this; the TUI won't.
@@ -257,6 +259,7 @@ pub async fn run(
                     .map_err(|e| format!("ledger: {e}"))?,
                 resting: ledger::open_resting(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
+                tapes: tapes.clone(),
             };
             let intents = match inst.strategy.evaluate(&ctx).await {
                 Ok(intents) => intents,
@@ -504,14 +507,24 @@ fn cancel(
 }
 
 /// Fills resting orders from the trades their markets printed since the
-/// last pass: one tape request per market with an open order.
+/// last pass: one tape request per market with an open order. Returns the
+/// tapes it read, for the strategies to use rather than read again.
 async fn fill_resting(
     conn: &mut Connection,
     client: &PolyClient,
     log: &(dyn Fn(&str) + Sync),
-) -> rusqlite::Result<()> {
-    for condition_id in ledger::resting_conditions(conn)? {
-        let trades = match client.get_trades(&condition_id, TAPE_PAGE).await {
+) -> rusqlite::Result<HashMap<String, Vec<Trade>>> {
+    let conditions = ledger::resting_conditions(conn)?;
+    // Read together; the client caps how many requests are in flight.
+    let reads = futures_util::future::join_all(
+        conditions
+            .iter()
+            .map(|condition_id| client.get_trades(condition_id, TAPE_PAGE)),
+    )
+    .await;
+    let mut tapes = HashMap::new();
+    for (condition_id, read) in conditions.into_iter().zip(reads) {
+        let trades = match read {
             Ok(trades) => trades,
             Err(e) => {
                 tracing::warn!("engine: trade tape for {condition_id} failed: {e}");
@@ -530,8 +543,9 @@ async fn fill_resting(
                 ledger::mark_tape(conn, order.id, mark)?;
             }
         }
+        tapes.insert(condition_id, trades);
     }
-    Ok(())
+    Ok(tapes)
 }
 
 /// Trade prints read per market and tick — the tape endpoint's largest page.

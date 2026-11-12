@@ -195,6 +195,9 @@ struct Quoted {
     tick: f64,
     /// The fair-value estimate the current quotes sit around.
     anchor: f64,
+    /// The book and tape the market was chosen on, for the tick that chose
+    /// it to quote from rather than read again.
+    seen: Option<(OrderBook, Vec<Trade>)>,
 }
 
 impl Quoted {
@@ -240,11 +243,14 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
 /// Candidates looked at per pass, per market wanted: each costs a book, a
 /// tape and a tick-size request.
 const CHECKS_PER_MARKET: usize = 8;
+/// Candidates looked at together. A batch is read in full even when its
+/// first markets already fill the set, so it stays small.
+const PROBE_BATCH: usize = 8;
 /// How soon a pass that failed, or came up short because requests failed,
 /// is tried again.
 const RETRY_MINS: i64 = 10;
-/// How often the pools' sizes are read again between passes: a pool that
-/// ends or shrinks must not keep accruing at its old rate.
+/// How often the quoted markets' pools are read again between passes: a
+/// pool that ends or shrinks must not keep accruing at its old rate.
 const REFRESH_MINS: i64 = 15;
 /// Pool sizes older than this accrue nothing — the list could not be read.
 const MAX_RATE_AGE_MINS: i64 = 30;
@@ -309,21 +315,24 @@ impl Rewards {
             return Ok(None);
         };
         let tick = ctx.client.get_tick_size(first).await.unwrap_or(0.01);
-        let q = Quoted {
+        let mut q = Quoted {
             market,
             tick,
             anchor,
+            seen: None,
         };
-        Ok(self.quotes(&q, &book).map(|_| q))
+        if self.quotes(&q, &book).is_none() {
+            return Ok(None);
+        }
+        q.seen = Some((book, trades));
+        Ok(Some(q))
     }
 
     /// Re-reads the reward list and rebuilds the set of quoted markets:
     /// those already quoted that still have a pool, then the largest pools
-    /// nobody is quoting, one market per event — of which at most `checks`
-    /// are looked at, so with none the pass only brings the quoted markets
-    /// up to date. Returns how many candidates could not be looked at
-    /// because a request failed.
-    async fn select(&mut self, ctx: &TickContext, mut checks: usize) -> Result<usize, String> {
+    /// nobody is quoting, one market per event. Returns how many candidates
+    /// could not be looked at because a request failed.
+    async fn select(&mut self, ctx: &TickContext) -> Result<usize, String> {
         let list = ctx
             .client
             .get_reward_markets()
@@ -336,50 +345,87 @@ impl Rewards {
             .filter(|m| m.tokens.iter().any(|(t, _)| ctx.entered.contains(t)))
             .map(event_key)
             .collect();
+        let mut checks = self.params.max_markets * CHECKS_PER_MARKET;
         let mut failed = 0;
-        for market in list {
-            if chosen.len() >= self.params.max_markets {
+        let candidates: Vec<RewardMarket> =
+            list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
+        let this = &*self;
+        for batch in candidates.chunks(PROBE_BATCH) {
+            if chosen.len() >= this.params.max_markets {
                 break;
             }
-            if !self.eligible(&market, ctx) {
-                continue;
-            }
-            // Markets of one event move together.
-            let event = event_key(&market);
-            if events.contains(&event) {
-                continue;
-            }
-            let current = self
-                .markets
-                .iter()
-                .find(|q| q.market.condition_id == market.condition_id);
-            let quoted = match current {
-                Some(q) => Some(Quoted {
-                    market,
-                    ..q.clone()
-                }),
-                None if checks == 0 => None,
-                None => {
+            // Looked at together, then taken in the list's order.
+            let looks = batch.iter().map(|market| {
+                let current = this
+                    .markets
+                    .iter()
+                    .find(|q| q.market.condition_id == market.condition_id);
+                let probe = current.is_none() && checks > 0 && !events.contains(&event_key(market));
+                if probe {
                     checks -= 1;
-                    match self.probe(ctx, market).await {
-                        Ok(quoted) => quoted,
-                        Err(e) => {
-                            tracing::debug!("rewards: probe failed: {e}");
-                            failed += 1;
-                            None
-                        }
+                }
+                async move {
+                    match current {
+                        Some(q) => Ok(Some(Quoted {
+                            market: market.clone(),
+                            seen: None,
+                            ..q.clone()
+                        })),
+                        None if probe => this.probe(ctx, market.clone()).await,
+                        None => Ok(None),
                     }
                 }
-            };
-            if let Some(q) = quoted {
-                events.insert(event);
-                chosen.push(q);
+            });
+            let looked = futures_util::future::join_all(looks).await;
+            for (market, quoted) in batch.iter().zip(looked) {
+                if chosen.len() >= this.params.max_markets {
+                    break;
+                }
+                // Markets of one event move together.
+                let event = event_key(market);
+                if events.contains(&event) {
+                    continue;
+                }
+                match quoted {
+                    Ok(Some(q)) => {
+                        events.insert(event);
+                        chosen.push(q);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::debug!("rewards: probe failed: {e}");
+                        failed += 1;
+                    }
+                }
             }
         }
         self.markets = chosen;
         self.rates_at = Some(ctx.now);
         self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
         Ok(failed)
+    }
+
+    /// Reads the pool of every quoted market again — one request each, not
+    /// the list — and drops those whose pool has ended or become too small.
+    /// All or nothing: one failed read leaves every size as it was.
+    async fn refresh_rates(&mut self, ctx: &TickContext) -> Result<(), String> {
+        let reads = futures_util::future::join_all(
+            self.markets
+                .iter()
+                .map(|q| ctx.client.get_reward_rate(&q.market.condition_id)),
+        )
+        .await;
+        let rates: Vec<f64> = reads
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("reward pool: {e}"))?;
+        for (q, rate) in self.markets.iter_mut().zip(rates) {
+            q.market.rate_per_day = rate;
+        }
+        let min = self.params.min_rate_per_day;
+        self.markets.retain(|q| q.market.rate_per_day >= min);
+        self.rates_at = Some(ctx.now);
+        Ok(())
     }
 
     /// What the quotes resting in `q` earned over the last `minutes`.
@@ -421,8 +467,7 @@ impl Strategy for Rewards {
         Box::pin(async move {
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
-                let checks = self.params.max_markets * CHECKS_PER_MARKET;
-                match self.select(ctx, checks).await {
+                match self.select(ctx).await {
                     // Short of markets because requests failed: the pass
                     // says little about what can be quoted.
                     Ok(failed) if failed > 0 && self.markets.len() < self.params.max_markets => {
@@ -445,8 +490,8 @@ impl Strategy for Rewards {
                     }
                 }
             } else if self.next_refresh.is_some_and(|at| ctx.now >= at) {
-                if let Err(e) = self.select(ctx, 0).await {
-                    self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
+                self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
+                if let Err(e) = self.refresh_rates(ctx).await {
                     tracing::warn!("rewards: {e}; pool sizes not refreshed");
                 }
             }
@@ -478,9 +523,30 @@ impl Strategy for Rewards {
 
             let mut intents = Vec::new();
             let mut kept = Vec::new();
-            for mut q in std::mem::take(&mut self.markets) {
+            let mut markets = std::mem::take(&mut self.markets);
+            // Every market's book and tape, read together — unless the
+            // pass that chose it, or the engine, has read them this tick.
+            let seen: Vec<_> = markets.iter_mut().map(|q| q.seen.take()).collect();
+            let reads = futures_util::future::join_all(markets.iter().zip(seen).map(
+                |(q, seen)| async move {
+                    if let Some((book, trades)) = seen {
+                        return (Some(book), Some(trades));
+                    }
+                    let condition_id = &q.market.condition_id;
+                    let book = async { ctx.client.get_order_book(&q.first().0).await.ok() };
+                    let tape = async {
+                        match ctx.tapes.get(condition_id) {
+                            Some(trades) => Some(trades.clone()),
+                            None => ctx.client.get_trades(condition_id, 50).await.ok(),
+                        }
+                    };
+                    futures_util::future::join(book, tape).await
+                },
+            ))
+            .await;
+            for (mut q, (book, trades)) in markets.into_iter().zip(reads) {
                 let m = q.market.clone();
-                let Ok(book) = ctx.client.get_order_book(&q.first().0).await else {
+                let Some(book) = book else {
                     // Blind this tick: say nothing, which cancels the quotes.
                     kept.push(q);
                     continue;
@@ -489,7 +555,7 @@ impl Strategy for Rewards {
                 // Follow the last trade, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
                 // A tape that cannot be read leaves the anchor where it is.
-                if let Ok(trades) = ctx.client.get_trades(&m.condition_id, 50).await {
+                if let Some(trades) = trades {
                     let Some(latest) = fair_value(
                         &trades,
                         &q.first().0,
@@ -702,11 +768,6 @@ mod tests {
     /// 20-share orders within 4.5¢) and whose book for it is wide and empty
     /// of scoring orders.
     async fn server() -> MockServer {
-        server_listing(u64::MAX).await
-    }
-
-    /// `server`, whose reward list answers only the first `reads` requests.
-    async fn server_listing(reads: u64) -> MockServer {
         let server = MockServer::start().await;
         let row = serde_json::json!({
             "condition_id": "m1",
@@ -727,7 +788,6 @@ mod tests {
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
             )
-            .up_to_n_times(reads)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -770,6 +830,7 @@ mod tests {
             stake_usd: 50.0,
             entered: HashSet::new(),
             resting: Vec::new(),
+            tapes: Default::default(),
         }
     }
 
@@ -850,8 +911,8 @@ mod tests {
     async fn quotes_end_when_the_last_trade_leaves_the_band() {
         let server = server().await;
         let now = Utc::now();
-        // The first tick reads the tape twice: choosing, then quoting.
-        tape(&server, now, 0.50, 3600, 2).await;
+        // The first tick reads the tape once, when it chooses the market.
+        tape(&server, now, 0.50, 3600, 1).await;
         tape(&server, now, 0.94, 60, u64::MAX).await;
         let mut rewards = strategy();
 
@@ -885,10 +946,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_pool_that_ends_stops_accruing_at_the_next_refresh() {
-        let server = server_listing(1).await;
-        // From the second read on the list has no pool for `m1`.
+        let server = server().await;
+        // Asked about `m1` alone, the exchange has no pool for it any more.
         Mock::given(method("GET"))
-            .and(path("/rewards/markets/multi"))
+            .and(path("/rewards/markets/m1"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "data": [], "next_cursor": "LTE=" })),
@@ -910,8 +971,8 @@ mod tests {
 
     #[tokio::test]
     async fn pool_sizes_that_cannot_be_refreshed_stop_accruing() {
-        // The list answers the first pass and then fails.
-        let server = server_listing(1).await;
+        // The server answers for the list, not for one market's pool.
+        let server = server().await;
         let now = Utc::now();
         tape(&server, now, 0.50, 3600, u64::MAX).await;
         let mut rewards = strategy();

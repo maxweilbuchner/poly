@@ -315,7 +315,7 @@ max_event_exposure_usd = 60
 max_total_exposure_usd = 2000
 ```
 
-Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The pools' sizes are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while the list has not been readable for half an hour. Since resting orders are paper-only, this strategy cannot be set live: on the Strategies tab `m` takes it from paper to off.
+Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The quoted markets' pools are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Since resting orders are paper-only, this strategy cannot be set live: on the Strategies tab `m` takes it from paper to off.
 
 ## Configuration
 

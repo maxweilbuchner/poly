@@ -1535,3 +1535,30 @@ async fn test_get_fee_rate_is_the_schedule_rate_in_bps() {
         assert_eq!(c.get_fee_rate("77").await, expected, "{body}");
     }
 }
+
+// ── get_reward_rate ───────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn test_get_reward_rate_sums_the_pools_of_one_market() {
+    let cases = [
+        (
+            r#"{"data":[{"condition_id":"0xc","rewards_config":[{"rate_per_day":100},{"rate_per_day":2.5}]}]}"#,
+            102.5,
+        ),
+        (
+            r#"{"data":[{"condition_id":"0xc","rewards_config":[]}]}"#,
+            0.0,
+        ),
+        (r#"{"data":[],"next_cursor":"LTE="}"#, 0.0),
+    ];
+    for (body, expected) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/0xc"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let c = client(&server.uri(), &server.uri(), &server.uri());
+        assert_eq!(c.get_reward_rate("0xc").await.unwrap(), expected, "{body}");
+    }
+}
