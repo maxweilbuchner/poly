@@ -271,7 +271,7 @@ The engine runs inside the TUI while it is open, and `poly engine run` runs it w
 
 A live strategy places fill-or-kill or immediate-or-cancel orders under the same limits, and its fills are booked at the order's limit price (the worst it could have paid), apart from the paper record. Its orders come from the same wallet as your manual trades, and its limits count only what the engine itself holds. If the exchange does not say whether an order was placed, the order is not retried and the strategy goes back to paper until you set it live again.
 
-A strategy can also quote: a GTC order rests on a paper book. It takes whatever the real book offers inside its limit when it is placed (at the taker fee) and the rest waits. Each tick the engine reads the market's real trades, and a resting buy fills when a trade prints below its price, a resting sell when one prints above — at the order's own price and without a fee, as a maker's. A trade at exactly the order's price does not fill it, since its place in the queue is unknown. A quote rests for as long as its strategy keeps asking for it; it is cancelled when the strategy stops, changes mode or is switched off, and when its market resolves. Cash promised to resting buys counts against the limits. Resting orders are paper-only: a live strategy that asks for one is refused.
+A strategy can also quote: a GTC order rests on a paper book. It takes whatever the real book offers inside its limit when it is placed (at the taker fee) and the rest waits. Each tick the engine reads the market's real trades, and a resting buy fills when a trade prints below its price, a resting sell when one prints above — at the order's own price and without a fee, as a maker's. A trade at exactly the order's price does not fill it, since its place in the queue is unknown — unless the strategy asks for the pessimistic reading, as `rewards` does. A quote rests for as long as its strategy keeps asking for it; it is cancelled when the strategy stops, changes mode or is switched off, and when its market resolves. Cash promised to resting buys counts against the limits. Resting orders are paper-only: a live strategy that asks for one is refused.
 
 The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; two ship:
 
@@ -308,6 +308,7 @@ min_days_to_end = 3
 spread_frac = 0.8               # where to quote, as a fraction of the maximum spread
 max_anchor_age_days = 7         # skip markets whose last trade is older
 reselect_hours = 6              # how often new markets are looked for
+fill_at_touch = true            # a trade at a quote's own price fills it, not only one through it
 [strategy.risk]                 # each market ties up about its minimum size in USD
 per_order_usd = 50
 max_market_exposure_usd = 60

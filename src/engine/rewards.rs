@@ -44,6 +44,9 @@ struct Params {
     max_anchor_age_days: f64,
     /// Hours between passes over the reward list.
     reselect_hours: f64,
+    /// Count a trade at a quote's own price as a fill, not only one through
+    /// it: fills are this strategy's cost, so the record errs towards more.
+    fill_at_touch: bool,
 }
 
 impl Default for Params {
@@ -56,6 +59,7 @@ impl Default for Params {
             spread_frac: 0.8,
             max_anchor_age_days: 7.0,
             reselect_hours: 6.0,
+            fill_at_touch: true,
         }
     }
 }
@@ -601,6 +605,10 @@ impl Strategy for Rewards {
             self.markets = kept;
             Ok(intents)
         })
+    }
+
+    fn fills_at_touch(&self) -> bool {
+        self.params.fill_at_touch
     }
 
     fn accruals(&mut self) -> Vec<Accrual> {

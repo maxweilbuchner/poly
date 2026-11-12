@@ -54,10 +54,14 @@ pub enum Execution {
 ///
 /// A buy fills on prints strictly below its price and a sell on prints
 /// strictly above: only a trade *through* the level proves the level traded,
-/// whatever our place in its queue. A print on the market's other outcome
-/// counts at one minus its price — a taker buying No at 0.45 sells Yes at
-/// 0.55.
-pub fn tape_fill(order: &RestingOrder, trades: &[Trade]) -> (f64, i64) {
+/// whatever our place in its queue. With `at_touch`, a print at the order's
+/// own price fills it too — the reading in which we were first in the queue,
+/// for a strategy whose fills are its cost. A print on the market's other
+/// outcome counts at one minus its price — a taker buying No at 0.45 sells
+/// Yes at 0.55.
+pub fn tape_fill(order: &RestingOrder, trades: &[Trade], at_touch: bool) -> (f64, i64) {
+    // How far a print may be from the price and still count.
+    let reach = if at_touch { 1e-9 } else { -1e-9 };
     let mut through = 0.0;
     let mut mark = order.tape_ts;
     for t in trades {
@@ -72,8 +76,8 @@ pub fn tape_fill(order: &RestingOrder, trades: &[Trade]) -> (f64, i64) {
             1.0 - t.price
         };
         let is_through = match order.side {
-            Side::Buy => price < order.price - 1e-9,
-            Side::Sell => price > order.price + 1e-9,
+            Side::Buy => price < order.price + reach,
+            Side::Sell => price > order.price - reach,
         };
         if is_through {
             through += t.size;
@@ -362,34 +366,84 @@ mod tests {
     }
 
     #[test]
+    fn at_touch_a_print_at_the_price_fills_too() {
+        let bid = resting(Side::Buy, 0.70, 10.0, 0.0);
+        assert_eq!(
+            tape_fill(&bid, &[print("yes", 101, 0.70, 4.0)], true),
+            (4.0, 101)
+        );
+        assert_eq!(
+            tape_fill(&bid, &[print("yes", 101, 0.71, 4.0)], true),
+            (0.0, 101)
+        );
+        let ask = resting(Side::Sell, 0.80, 10.0, 0.0);
+        assert_eq!(
+            tape_fill(&ask, &[print("yes", 101, 0.80, 4.0)], true),
+            (4.0, 101)
+        );
+        // A buy of No at 0.30 is a sale of Yes at 0.70.
+        assert_eq!(
+            tape_fill(&bid, &[print("no", 101, 0.30, 4.0)], true),
+            (4.0, 101)
+        );
+    }
+
+    #[test]
     fn a_resting_buy_fills_only_on_prints_through_its_price() {
         let bid = resting(Side::Buy, 0.70, 10.0, 0.0);
         // Below the bid: the level traded.
-        assert_eq!(tape_fill(&bid, &[print("yes", 101, 0.69, 4.0)]), (4.0, 101));
+        assert_eq!(
+            tape_fill(&bid, &[print("yes", 101, 0.69, 4.0)], false),
+            (4.0, 101)
+        );
         // At the bid: maybe ahead of us in the queue, maybe not — no fill.
-        assert_eq!(tape_fill(&bid, &[print("yes", 101, 0.70, 4.0)]), (0.0, 101));
+        assert_eq!(
+            tape_fill(&bid, &[print("yes", 101, 0.70, 4.0)], false),
+            (0.0, 101)
+        );
         // Above it: nothing to do with us.
-        assert_eq!(tape_fill(&bid, &[print("yes", 101, 0.75, 4.0)]), (0.0, 101));
+        assert_eq!(
+            tape_fill(&bid, &[print("yes", 101, 0.75, 4.0)], false),
+            (0.0, 101)
+        );
     }
 
     #[test]
     fn a_resting_sell_mirrors_the_buy() {
         let ask = resting(Side::Sell, 0.80, 10.0, 0.0);
-        assert_eq!(tape_fill(&ask, &[print("yes", 101, 0.81, 4.0)]), (4.0, 101));
-        assert_eq!(tape_fill(&ask, &[print("yes", 101, 0.80, 4.0)]), (0.0, 101));
-        assert_eq!(tape_fill(&ask, &[print("yes", 101, 0.70, 4.0)]), (0.0, 101));
+        assert_eq!(
+            tape_fill(&ask, &[print("yes", 101, 0.81, 4.0)], false),
+            (4.0, 101)
+        );
+        assert_eq!(
+            tape_fill(&ask, &[print("yes", 101, 0.80, 4.0)], false),
+            (0.0, 101)
+        );
+        assert_eq!(
+            tape_fill(&ask, &[print("yes", 101, 0.70, 4.0)], false),
+            (0.0, 101)
+        );
     }
 
     #[test]
     fn a_print_on_the_other_outcome_counts_at_one_minus_its_price() {
         let bid = resting(Side::Buy, 0.70, 10.0, 0.0);
         // No at 0.31 is Yes at 0.69: through the bid.
-        assert_eq!(tape_fill(&bid, &[print("no", 101, 0.31, 4.0)]), (4.0, 101));
+        assert_eq!(
+            tape_fill(&bid, &[print("no", 101, 0.31, 4.0)], false),
+            (4.0, 101)
+        );
         // No at 0.30 is Yes at 0.70: at the bid.
-        assert_eq!(tape_fill(&bid, &[print("no", 101, 0.30, 4.0)]), (0.0, 101));
+        assert_eq!(
+            tape_fill(&bid, &[print("no", 101, 0.30, 4.0)], false),
+            (0.0, 101)
+        );
         let ask = resting(Side::Sell, 0.80, 10.0, 0.0);
         // No at 0.19 is Yes at 0.81: through the ask.
-        assert_eq!(tape_fill(&ask, &[print("no", 101, 0.19, 4.0)]), (4.0, 101));
+        assert_eq!(
+            tape_fill(&ask, &[print("no", 101, 0.19, 4.0)], false),
+            (4.0, 101)
+        );
     }
 
     #[test]
@@ -403,8 +457,8 @@ mod tests {
             print("yes", 90, 0.60, 50.0),
         ];
         // 7 shares printed through, 3 remain; the mark moves to the newest.
-        assert_eq!(tape_fill(&bid, &tape), (3.0, 130));
-        assert_eq!(tape_fill(&bid, &[]), (0.0, 100));
+        assert_eq!(tape_fill(&bid, &tape, false), (3.0, 130));
+        assert_eq!(tape_fill(&bid, &[], false), (0.0, 100));
     }
 
     #[test]

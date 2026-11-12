@@ -88,6 +88,14 @@ pub trait Strategy: Send {
         ctx: &'a TickContext,
     ) -> BoxFuture<'a, Result<Vec<Intent>, String>>;
 
+    /// Whether a trade at exactly the price of one of its resting orders
+    /// fills it on paper. By default only a trade through the price does:
+    /// the order's place in the queue is unknown. A strategy whose fills are
+    /// its cost can ask for the pessimistic reading.
+    fn fills_at_touch(&self) -> bool {
+        false
+    }
+
     /// What the strategy estimates it earned outside its trades since the
     /// last call. Asked after every successful `evaluate`.
     fn accruals(&mut self) -> Vec<Accrual> {

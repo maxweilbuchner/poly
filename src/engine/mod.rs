@@ -20,7 +20,7 @@ pub mod risk;
 pub mod stats;
 pub mod strategy;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -223,8 +223,13 @@ pub async fn run(
     loop {
         let modes = load_modes(&paths.state);
         // Before anything is decided: what the market did to the quotes.
+        let at_touch: HashSet<&str> = instances
+            .iter()
+            .filter(|i| i.strategy.fills_at_touch())
+            .map(|i| i.id.as_str())
+            .collect();
         let tapes = Arc::new(
-            fill_resting(&mut conn, &client, log)
+            fill_resting(&mut conn, &client, &at_touch, log)
                 .await
                 .map_err(|e| format!("ledger: {e}"))?,
         );
@@ -512,6 +517,7 @@ fn cancel(
 async fn fill_resting(
     conn: &mut Connection,
     client: &PolyClient,
+    at_touch: &HashSet<&str>,
     log: &(dyn Fn(&str) + Sync),
 ) -> rusqlite::Result<HashMap<String, Vec<Trade>>> {
     let conditions = ledger::resting_conditions(conn)?;
@@ -532,7 +538,8 @@ async fn fill_resting(
             }
         };
         for order in ledger::open_resting_in(conn, &condition_id)? {
-            let (size, mark) = broker::tape_fill(&order, &trades);
+            let touch = at_touch.contains(order.strategy.as_str());
+            let (size, mark) = broker::tape_fill(&order, &trades, touch);
             if size > 0.0 {
                 ledger::fill_resting(conn, order.id, size, mark, Utc::now())?;
                 log(&format!(

@@ -293,6 +293,28 @@ async fn a_fill_ends_the_market_and_the_position_is_held() {
 }
 
 #[tokio::test]
+async fn a_print_at_a_quote_s_own_price_fills_it_unless_told_otherwise() {
+    for (params, fills) in [
+        // The pessimistic reading is the default for this strategy.
+        ("", true),
+        ("fill_at_touch = false", false),
+    ] {
+        let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
+        h.book("m1", 0.33, 0.67).await;
+        h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(1))
+            .await;
+        // A later print at 0.47, the Yes bid itself.
+        h.tape("m1", vec![print("m1", "m1-yes", 0.47, -10)], None)
+            .await;
+        h.run(rewards(params, 50), 1, 0).await;
+        h.run(rewards(params, 50), 1, 0).await;
+
+        let filled = h.statuses().iter().any(|s| s == "filled");
+        assert_eq!(filled, fills, "{params:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_fill_keeps_the_strategy_out_of_the_rest_of_the_event() {
     let h = Harness::start(vec![market("m1", "e1", 100.0), market("m2", "e1", 90.0)]).await;
     h.quiet("m2").await;
