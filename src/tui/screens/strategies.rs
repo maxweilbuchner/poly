@@ -380,6 +380,19 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             }
         }));
     }
+    if !r.markouts.is_empty() {
+        let mut parts: Vec<String> = r.markouts.iter().map(|m| m.label()).collect();
+        let readings = parts.len();
+        parts.push("price after each fill against the price paid".to_string());
+        parts.push("not in the record above".to_string());
+        lines.extend(labelled("Markout", &parts, width, |i| {
+            if i < readings {
+                text
+            } else {
+                Style::default().fg(theme::DIM)
+            }
+        }));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),
@@ -545,6 +558,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         resting: 0,
         committed: 0.0,
         accrued: 0.0,
+        markouts: Vec::new(),
     }
 }
 
@@ -716,6 +730,38 @@ mod tests {
         // The record itself is untouched by it.
         let row = text.lines().find(|l| l.contains("▸ quotes")).unwrap();
         assert!(row.contains("too short") && row.contains("+0.00"), "{row}");
+    }
+
+    #[test]
+    fn markouts_are_shown_apart_from_the_record_at_every_width() {
+        let mut r = test_report("quotes", Mode::Paper);
+        let mut app = app_with(vec![r.clone()]);
+        assert!(!terminal_text(&mut app, 140, 30).contains("Markout"));
+
+        r.markouts = vec![
+            crate::engine::ledger::Markout {
+                horizon_secs: 3600,
+                fills: 3,
+                per_share: -0.012,
+                usd: -0.48,
+            },
+            crate::engine::ledger::Markout {
+                horizon_secs: 86_400,
+                fills: 1,
+                per_share: 0.03,
+                usd: 0.6,
+            },
+        ];
+        for width in [80, 140] {
+            let mut app = app_with(vec![r.clone()]);
+            let text = terminal_text(&mut app, width, 30);
+            assert!(
+                text.contains("Markout 1h -1.2¢/share (-$0.48, 3 fills)"),
+                "{text}"
+            );
+            assert!(text.contains("1d +3.0¢/share (+$0.60, 1 fill)"), "{text}");
+            assert!(text.contains("not in the record above"), "{text}");
+        }
     }
 
     fn confirm_text(stats: Stats, w: u16, h: u16) -> String {

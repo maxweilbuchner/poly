@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS accruals (
     note         TEXT NOT NULL,
     PRIMARY KEY (strategy, mode, condition_id, day)
 );
+CREATE TABLE IF NOT EXISTS markouts (
+    fill_id      INTEGER NOT NULL REFERENCES fills (id),
+    horizon      INTEGER NOT NULL,
+    price        REAL,
+    PRIMARY KEY (fill_id, horizon)
+);
 ";
 
 /// What became of an intent.
@@ -638,6 +644,121 @@ pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resul
         params![strategy, mode.as_str()],
         |r| r.get(0),
     )
+}
+
+// ── Markouts ──────────────────────────────────────────────────────────────────
+
+/// A fill whose price `horizon` seconds on has not been looked up yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DueMarkout {
+    pub fill_id: i64,
+    pub token_id: String,
+    /// The moment to price, in epoch seconds.
+    pub at: i64,
+}
+
+/// Up to `limit` fills, oldest first, that are `horizon` seconds old and
+/// have no markout for it.
+pub fn due_markouts(
+    conn: &Connection,
+    horizon: i64,
+    now: DateTime<Utc>,
+    limit: usize,
+) -> rusqlite::Result<Vec<DueMarkout>> {
+    let cutoff = (now - chrono::Duration::seconds(horizon)).to_rfc3339();
+    let mut stmt = conn.prepare(
+        "SELECT id, token_id, ts FROM fills f
+         WHERE ts <= ?1
+           AND NOT EXISTS (SELECT 1 FROM markouts m WHERE m.fill_id = f.id AND m.horizon = ?2)
+         ORDER BY id LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![cutoff, horizon, limit as i64], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut due = Vec::new();
+    for row in rows {
+        let (fill_id, token_id, ts) = row?;
+        if let Ok(ts) = DateTime::parse_from_rfc3339(&ts) {
+            due.push(DueMarkout {
+                fill_id,
+                token_id,
+                at: ts.timestamp() + horizon,
+            });
+        }
+    }
+    Ok(due)
+}
+
+/// Records the price `horizon` seconds after a fill — `None` when none was
+/// on record, so it is not asked for again.
+pub fn record_markout(
+    conn: &Connection,
+    fill_id: i64,
+    horizon: i64,
+    price: Option<f64>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO markouts (fill_id, horizon, price) VALUES (?1, ?2, ?3)",
+        params![fill_id, horizon, price],
+    )?;
+    Ok(())
+}
+
+/// How a strategy's fills stood `horizon_secs` after they were made: the
+/// price then against the price paid, in the fill's favour when positive.
+/// A reading of positions, most of them still open — not a result.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Markout {
+    pub horizon_secs: i64,
+    pub fills: u64,
+    /// Mean per share, weighted by size.
+    pub per_share: f64,
+    pub usd: f64,
+}
+
+impl Markout {
+    /// "1h -1.2¢/share (-$0.48, 3 fills)".
+    pub fn label(&self) -> String {
+        let horizon = match self.horizon_secs {
+            s if s % 86_400 == 0 => format!("{}d", s / 86_400),
+            s => format!("{}h", s / 3600),
+        };
+        format!(
+            "{horizon} {:+.1}¢/share ({}${:.2}, {} fill{})",
+            100.0 * self.per_share,
+            if self.usd < 0.0 { "-" } else { "+" },
+            self.usd.abs(),
+            self.fills,
+            if self.fills == 1 { "" } else { "s" }
+        )
+    }
+}
+
+/// The markouts of `strategy`'s fills in `mode`, one per horizon that has
+/// any, shortest first.
+pub fn markouts(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Result<Vec<Markout>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.horizon, COUNT(*), SUM(f.size),
+                SUM(CASE WHEN f.side = 'BUY' THEN m.price - f.price ELSE f.price - m.price END
+                    * f.size)
+         FROM markouts m JOIN fills f ON f.id = m.fill_id
+         WHERE f.strategy = ?1 AND f.mode = ?2 AND m.price IS NOT NULL
+         GROUP BY m.horizon ORDER BY m.horizon",
+    )?;
+    let rows = stmt.query_map(params![strategy, mode.as_str()], |r| {
+        let (shares, usd): (f64, f64) = (r.get(2)?, r.get(3)?);
+        Ok(Markout {
+            horizon_secs: r.get(0)?,
+            fills: r.get(1)?,
+            per_share: if shares > 0.0 { usd / shares } else { 0.0 },
+            usd,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Markets that still have unsettled fills.

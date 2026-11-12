@@ -559,6 +559,20 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
                 .dimmed()
         );
     }
+    let marked: Vec<_> = reports.iter().filter(|r| !r.markouts.is_empty()).collect();
+    if !marked.is_empty() {
+        println!();
+        println!("{}", "FILLS, A WHILE ON".bold());
+        for r in &marked {
+            let parts: Vec<String> = r.markouts.iter().map(|m| m.label()).collect();
+            println!("{:<20}  {}", truncate(&r.id, 20), parts.join("  ·  "));
+        }
+        println!(
+            "{}",
+            "The price an hour and a day after each fill against the price paid: a reading of positions still open, not in NET PNL or the verdict."
+                .dimmed()
+        );
+    }
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────

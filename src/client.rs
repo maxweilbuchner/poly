@@ -2554,6 +2554,14 @@ impl PolyClient {
         end_date_unix: i64,
         hours_before: u64,
     ) -> Result<Option<f64>> {
+        self.get_price_at(token_id, end_date_unix - (hours_before * 3600) as i64)
+            .await
+    }
+
+    /// The last recorded price of `token_id` at or before `unix` (seconds),
+    /// from Data API v2 `prices-history`. `Ok(None)` when there is none; a
+    /// rate limit or server error is an `Err`.
+    pub async fn get_price_at(&self, token_id: &str, unix: i64) -> Result<Option<f64>> {
         #[derive(Deserialize)]
         struct Page {
             #[serde(default)]
@@ -2564,10 +2572,9 @@ impl PolyClient {
             price: f64,
         }
 
-        let target_ts = end_date_unix - (hours_before * 3600) as i64;
         let url = format!(
             "{}/v2/prices-history?token_id={}&as_of={}",
-            self.data_url, token_id, target_ts,
+            self.data_url, token_id, unix,
         );
         let resp = self
             .throttled_send(|| self.http.get(&url))

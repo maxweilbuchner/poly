@@ -327,6 +327,9 @@ pub async fn run(
             settle_open(&mut conn, &client, log)
                 .await
                 .map_err(|e| format!("ledger: {e}"))?;
+            mark_fills(&mut conn, &client, now)
+                .await
+                .map_err(|e| format!("ledger: {e}"))?;
             last_settle = Some(now);
         }
 
@@ -558,6 +561,30 @@ async fn fill_resting(
 /// Trade prints read per market and tick — the tape endpoint's largest page.
 const TAPE_PAGE: u32 = 1000;
 
+/// How long after a fill its price is recorded: an hour and a day.
+const MARKOUT_HORIZONS: [i64; 2] = [3600, 86_400];
+/// Price lookups per horizon and pass.
+const MARKOUTS_PER_PASS: usize = 20;
+
+/// Records where the price stood a while after each fill, for the fills
+/// that have come of age: what a fill cost shows long before its market
+/// resolves. A lookup that fails is tried again on a later pass.
+async fn mark_fills(
+    conn: &mut Connection,
+    client: &PolyClient,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    for horizon in MARKOUT_HORIZONS {
+        for due in ledger::due_markouts(conn, horizon, now, MARKOUTS_PER_PASS)? {
+            match client.get_price_at(&due.token_id, due.at).await {
+                Ok(price) => ledger::record_markout(conn, due.fill_id, horizon, price)?,
+                Err(e) => tracing::warn!("engine: markout for fill {} failed: {e}", due.fill_id),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Settles the fills of every market that has resolved since the last pass,
 /// and takes the orders still resting in it off the book.
 async fn settle_open(
@@ -620,6 +647,8 @@ pub struct StrategyReport {
     /// Non-trade income it estimates it earned on paper (liquidity rewards).
     /// Unverified, and not part of `stats`.
     pub accrued: f64,
+    /// How its paper fills stood an hour and a day on. Not part of `stats`.
+    pub markouts: Vec<ledger::Markout>,
 }
 
 /// How many intents a report carries per strategy.
@@ -660,6 +689,7 @@ pub fn report(
                 resting,
                 committed,
                 accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
+                markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
                 id,
                 intents,
                 last_intent,
@@ -695,6 +725,86 @@ mod tests {
         assert!(load_modes(&state).is_empty());
         std::fs::write(&state, "not json").unwrap();
         assert!(load_modes(&state).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fill_is_marked_once_its_horizon_has_passed() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+        let now = Utc::now();
+        // Two hours ago: 10 shares bought at 0.47, and 10 sold at 0.60.
+        let then = now - chrono::Duration::hours(2);
+        for (token, side, price) in [
+            ("bought", crate::types::Side::Buy, 0.47),
+            ("sold", crate::types::Side::Sell, 0.60),
+        ] {
+            let intent = Intent {
+                token_id: token.into(),
+                condition_id: "c".into(),
+                event_slug: "e".into(),
+                outcome: "Yes".into(),
+                side,
+                limit_price: price,
+                size: 10.0,
+                order_type: OrderType::Gtc,
+                label: "Question? — Yes".into(),
+                context: serde_json::Value::Null,
+            };
+            let id = ledger::record_intent(
+                &conn,
+                "book",
+                Mode::Paper,
+                &intent,
+                then,
+                IntentStatus::Filled,
+                None,
+            )
+            .unwrap();
+            ledger::record_fill(
+                &conn,
+                id,
+                "book",
+                Mode::Paper,
+                &intent,
+                then,
+                price,
+                10.0,
+                0.0,
+            )
+            .unwrap();
+        }
+        // An hour after the fills both tokens stood at 0.40.
+        let server = MockServer::start().await;
+        let an_hour_on = (then.timestamp() + 3600).to_string();
+        Mock::given(method("GET"))
+            .and(path("/v2/prices-history"))
+            .and(query_param("as_of", an_hour_on.as_str()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "data": [{ "timestamp": 1, "price": 0.40 }] }),
+                ),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let client = PolyClient::new_test(&uri, &uri, &uri);
+
+        mark_fills(&mut conn, &client, now).await.unwrap();
+        // Marked once; the day's horizon has not come.
+        mark_fills(&mut conn, &client, now).await.unwrap();
+
+        let marks = ledger::markouts(&conn, "book", Mode::Paper).unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].horizon_secs, marks[0].fills), (3600, 2));
+        // The buy is 7¢ a share under water, the sale 20¢ ahead: +$1.30 on
+        // 20 shares.
+        assert!((marks[0].usd - 1.30).abs() < 1e-9, "{}", marks[0].usd);
+        assert!((marks[0].per_share - 0.065).abs() < 1e-9);
+        assert_eq!(marks[0].label(), "1h +6.5¢/share (+$1.30, 2 fills)");
     }
 
     #[test]

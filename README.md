@@ -244,6 +244,8 @@ rabbit                promising         41     93     62      +9.40    +4.6%   +
 
 The verdict is `too short` below 30 resolved positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between.
 
+A record waits for markets to resolve, so the engine also notes the price an hour and a day after each fill. The report lists the result below the table, and the Strategies tab as "Markout": the mean move per share since the fill, in the fill's favour when positive, and its sum in dollars. It is a reading of positions that are mostly still open, and is never part of the P&L or the verdict.
+
 Strategies are configured in `strategies.toml` in the config folder (`~/.config/poly/`). Each entry is one book: a strategy kind with its own parameters and limits, so the same kind can run several times side by side.
 
 ```toml
