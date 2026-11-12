@@ -430,6 +430,16 @@ impl Strategy for Rewards {
                     .all(|(t, _)| !ctx.entered.contains(t))
             });
 
+            // One side resting without the other: its pair was refused. A
+            // lone quote earns nothing and can still be filled.
+            let rests = |token: &str| {
+                ctx.resting
+                    .iter()
+                    .any(|o| o.token_id == token && o.side == Side::Buy)
+            };
+            self.markets
+                .retain(|q| rests(&q.first().0) == rests(&q.second().0));
+
             let mut intents = Vec::new();
             let mut kept = Vec::new();
             for mut q in std::mem::take(&mut self.markets) {
