@@ -414,14 +414,14 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     if r.recent.is_empty() {
         lines.push(Line::from(dim("  None yet.")));
     }
-    for row in latest_rows(&r.recent) {
+    // As many as the pane has lines left for.
+    let room = (inner.height as usize).saturating_sub(lines.len());
+    for row in latest_rows(&r.recent, room) {
         lines.push(latest_line(&row, width));
     }
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Rows the latest-orders list shows.
-const LATEST_ROWS: usize = 8;
 /// Longest outcome name a merged quote spells out.
 const OUTCOME_W: usize = 10;
 
@@ -450,12 +450,12 @@ fn same_quote(a: &IntentRow, b: &IntentRow) -> bool {
         && (a.size - b.size).abs() < 1e-9
 }
 
-/// `recent` (newest first) as the rows to show: a quote's two sides are one
-/// position and take one row.
-fn latest_rows(recent: &[IntentRow]) -> Vec<LatestRow<'_>> {
+/// `recent` (newest first) as the rows to show, `max` at most: a quote's two
+/// sides are one position and take one row.
+fn latest_rows(recent: &[IntentRow], max: usize) -> Vec<LatestRow<'_>> {
     let mut rows = Vec::new();
     let mut i = 0;
-    while i < recent.len() && rows.len() < LATEST_ROWS {
+    while i < recent.len() && rows.len() < max {
         match recent.get(i + 1) {
             // The older of the two was asked for first.
             Some(older) if same_quote(&recent[i], older) => {
@@ -842,12 +842,22 @@ mod tests {
         }
     }
 
+    fn app_with_recent(recent: Vec<IntentRow>) -> App {
+        let mut r = test_report("quotes", Mode::Paper);
+        r.recent = recent;
+        app_with(vec![r])
+    }
+
     /// The lines of the latest-orders list, as drawn.
     fn latest_text(recent: Vec<IntentRow>, w: u16) -> Vec<String> {
+        latest_text_at(recent, w, 30)
+    }
+
+    fn latest_text_at(recent: Vec<IntentRow>, w: u16, h: u16) -> Vec<String> {
         let mut r = test_report("quotes", Mode::Paper);
         r.recent = recent;
         let mut app = app_with(vec![r]);
-        let text = terminal_text(&mut app, w, 30);
+        let text = terminal_text(&mut app, w, h);
         text.lines()
             .skip_while(|l| !l.contains("Latest orders it asked for"))
             .skip(1)
@@ -953,8 +963,8 @@ mod tests {
     }
 
     #[test]
-    fn the_list_shows_eight_positions_and_none_runs_past_the_pane() {
-        let recent: Vec<IntentRow> = (0..10)
+    fn the_list_fills_the_pane_and_none_runs_past_it() {
+        let recent: Vec<IntentRow> = (0..40)
             .flat_map(|n| {
                 let id = format!("Candidate{n}");
                 [
@@ -964,8 +974,15 @@ mod tests {
             })
             .collect();
         for w in [80u16, 100, 140] {
-            let rows = latest_text(recent.clone(), w);
-            assert_eq!(rows.len(), 8, "{w}");
+            // A taller terminal shows more of them, down to the border.
+            let short = latest_text_at(recent.clone(), w, 30).len();
+            let tall = latest_text_at(recent.clone(), w, 50);
+            assert!(short >= 8, "{w}: {short}");
+            assert_eq!(tall.len(), short + 20, "{w}");
+            let text = terminal_text(&mut app_with_recent(recent.clone()), w, 50);
+            let last = text.lines().rev().find(|l| l.contains('│')).unwrap();
+            assert!(last.contains("BUY"), "{w}: {last}");
+            let rows = tall;
             for row in &rows {
                 assert!(row.contains("cancelled"), "{w}: {row}");
                 // Inside the pane's border, with nothing cut off by it.
