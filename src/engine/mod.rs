@@ -276,6 +276,19 @@ pub async fn run(
             };
             ledger::record_accruals(&conn, &inst.id, mode, &inst.strategy.accruals(), ctx.now)
                 .map_err(|e| format!("ledger: {e}"))?;
+            for (intent, reason) in inst.strategy.rejections() {
+                ledger::record_intent(
+                    &conn,
+                    &inst.id,
+                    mode,
+                    &intent,
+                    ctx.now,
+                    IntentStatus::Rejected,
+                    Some(&reason),
+                )
+                .map_err(|e| format!("ledger: {e}"))?;
+                log(&format!("{}: skipped {} — {reason}", inst.id, intent.label));
+            }
             // On paper a GTC intent is a quote to keep resting; live, the
             // broker refuses it like any other order it can't place.
             let (quotes, orders): (Vec<&Intent>, Vec<&Intent>) = intents

@@ -162,6 +162,11 @@ struct Follow {
     attempted: HashSet<String>,
     /// Per condition id: the market's end date, for markets found open.
     ends: HashMap<String, Option<String>>,
+    /// Tokens whose signal was recorded as skipped in this run: once each,
+    /// though the signal is looked at again while it stays in the window.
+    skipped: HashSet<String>,
+    /// Skipped since the engine last asked.
+    pending: Vec<(Intent, String)>,
 }
 
 pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
@@ -175,6 +180,8 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         cursor: 0,
         attempted: HashSet::new(),
         ends: HashMap::new(),
+        skipped: HashSet::new(),
+        pending: Vec::new(),
     }))
 }
 
@@ -205,19 +212,38 @@ impl Follow {
             .is_some_and(|days| days >= self.params.min_days_to_end))
     }
 
-    /// The order for `s`, if the ask is still close to what the wallet paid.
-    async fn intent(&self, ctx: &TickContext, wallet: &str, s: &Signal) -> Option<Intent> {
+    /// The order for `s` at the ask: `Ok` if the ask is still close to what
+    /// the wallet paid, `Err` with why when it has run past `max_chase`.
+    /// `None` when there is no ask or it has left the price band.
+    async fn intent(
+        &self,
+        ctx: &TickContext,
+        wallet: &str,
+        s: &Signal,
+    ) -> Option<Result<Intent, (Intent, String)>> {
         let book = ctx.client.get_order_book(&s.token_id).await.ok()?;
         let ask = book.asks.first()?.price;
+        let intent = self.order(ctx, wallet, s, ask);
         if ask > s.vwap() + self.params.max_chase + 1e-9 {
-            return None;
+            let reason = format!(
+                "ask {ask:.3} is {:.1}¢ above the wallet's {:.3}, past the {:.1}¢ chase limit",
+                (ask - s.vwap()) * 100.0,
+                s.vwap(),
+                self.params.max_chase * 100.0
+            );
+            return Some(Err((intent, reason)));
         }
         // The band holds for our own entry too: an ask that has left it
         // since the wallet bought is a different bet from the one copied.
         if ask < self.params.min_price - 1e-9 || ask > self.params.max_price + 1e-9 {
             return None;
         }
-        Some(Intent {
+        Some(Ok(intent))
+    }
+
+    /// The order copying `s` at `ask`.
+    fn order(&self, ctx: &TickContext, wallet: &str, s: &Signal, ask: f64) -> Intent {
+        Intent {
             token_id: s.token_id.clone(),
             condition_id: s.condition_id.clone(),
             event_slug: s.event_slug.clone(),
@@ -236,7 +262,7 @@ impl Follow {
                 "wallet_fills": s.fills,
                 "ask": ask,
             }),
-        })
+        }
     }
 }
 
@@ -275,9 +301,18 @@ impl Strategy for Follow {
                             continue;
                         }
                     }
-                    if let Some(intent) = self.intent(ctx, &wallet, &s).await {
-                        self.attempted.insert(s.token_id.clone());
-                        intents.push(intent);
+                    match self.intent(ctx, &wallet, &s).await {
+                        Some(Ok(intent)) => {
+                            self.attempted.insert(s.token_id.clone());
+                            intents.push(intent);
+                        }
+                        // Still in the window: tried again next time round.
+                        Some(Err(skip)) => {
+                            if self.skipped.insert(s.token_id.clone()) {
+                                self.pending.push(skip);
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -290,6 +325,10 @@ impl Strategy for Follow {
             }
             Ok(intents)
         })
+    }
+
+    fn rejections(&mut self) -> Vec<(Intent, String)> {
+        std::mem::take(&mut self.pending)
     }
 }
 

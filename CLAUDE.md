@@ -51,7 +51,7 @@ src/
 ├── collect.rs    Market snapshot pass shared by the TUI's hourly task and `poly collect`
 ├── engine/       Strategy engine (`poly engine`, Strategies tab): paper by default, live per strategy
 │   ├── mod.rs        Run loop, modes (`strategies_state.json`), single-runner lock, quote reconciliation, reports
-│   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext`, `Accrual` — strategies emit intents and estimated non-trade income, nothing else
+│   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext`, `Accrual` — strategies emit intents, the intents they skipped (recorded as rejected), and estimated non-trade income, nothing else
 │   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
 │   ├── follow.rs     `follow` kind: copy chosen wallets' large buys once, at the ask, hold to resolution

@@ -101,4 +101,12 @@ pub trait Strategy: Send {
     fn accruals(&mut self) -> Vec<Accrual> {
         Vec::new()
     }
+
+    /// Orders the strategy passed over since the last call, each with why:
+    /// recorded as rejected intents, never sent, so a quiet strategy can be
+    /// told from one whose signals were all skipped. Asked after every
+    /// successful `evaluate`.
+    fn rejections(&mut self) -> Vec<(Intent, String)> {
+        Vec::new()
+    }
 }

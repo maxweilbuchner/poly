@@ -209,12 +209,20 @@ async fn buys_below_the_size_or_outside_the_price_band_are_not_signals() {
 }
 
 #[tokio::test]
-async fn an_ask_too_far_above_the_wallets_price_is_not_chased() {
+async fn an_ask_too_far_above_the_wallets_price_is_skipped_on_the_record() {
     let h = Harness::start(30).await;
     // The wallet paid 0.70; the ask is 0.75, 5¢ above against a 3¢ limit.
+    // Seen on both ticks, the skip is recorded once, with both prices.
     h.wallet_trades(W1, vec![buy(2, 0.70, 1000.0)]).await;
     h.run(follow(&[W1], ""), 2).await;
-    assert!(h.intents().is_empty());
+    let intents = h.intents();
+    assert_eq!(intents.len(), 1);
+    let (status, context) = &intents[0];
+    assert_eq!(status, "rejected");
+    assert_eq!(context["ask"], 0.75);
+    assert_eq!(context["wallet_vwap"], 0.7);
+    assert!(h.positions().is_empty());
+    assert!(h.logged("ask 0.750 is 5.0¢ above the wallet's 0.700, past the 3.0¢ chase limit"));
 
     // With room to chase 5¢ the same signal is taken.
     let h = Harness::start(30).await;
