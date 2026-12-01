@@ -12,6 +12,7 @@
 //! front end can switch a strategy without talking to the runner.
 
 pub mod broker;
+pub mod favourites;
 pub mod follow;
 pub mod ledger;
 pub mod registry;

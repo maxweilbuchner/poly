@@ -286,6 +286,19 @@ pub struct Trade {
     pub side: Option<Side>,
 }
 
+/// A match-result market of a scheduled game (a team to win, or the draw),
+/// from Gamma's event list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchMarket {
+    pub condition_id: String,
+    pub question: String,
+    pub event_slug: String,
+    /// The Yes token.
+    pub token_id: String,
+    /// Scheduled start of the game, epoch seconds.
+    pub kickoff: i64,
+}
+
 /// A market with a liquidity-reward pool, from the CLOB's reward list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RewardMarket {

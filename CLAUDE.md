@@ -54,6 +54,7 @@ src/
 │   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext`, `Accrual` — strategies emit intents, the intents they skipped (recorded as rejected), and estimated non-trade income, nothing else
 │   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
+│   ├── favourites.rs `favourites` kind: buy named teams' "win" markets at the ask shortly before kick-off, hold to resolution; no fair-value model
 │   ├── follow.rs     `follow` kind: copy chosen wallets' large buys once, at the ask or (`rest_mins`, paper-only) with a bid resting at the wallet's price, hold to resolution or (`copy_exits`) sell when the wallet sells
 │   ├── rewards.rs    `rewards` kind: two-sided quotes in unquoted liquidity-reward markets; reward income is an unverified estimate (`accruals`)
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; resting (GTC, paper-only) orders fill from the trade tape (`tape_fill`); live orders via `place_order`
@@ -87,6 +88,7 @@ src/
 - `GET /markets?search=<q>&active=true&limit=N` — keyword search
 - `GET /markets?condition_ids=<cid>&closed=<bool>` — market by condition ID (`/markets/<id>` only takes Gamma's numeric id; `closed` defaults to `false`, so closed markets need `closed=true`)
 - `GET /events?slug=<slug>` — event by slug (contains nested markets)
+- `GET /events/keyset?closed=false&tag_id=<id>&limit=N&after_cursor=<c>` — events under a tag (a league: Bundesliga 1494), each with its markets; a game's result markets have `sportsMarketType: "moneyline"` and `gameStartTime` (`2026-11-28 14:30:00+00`). Pages above 50 events are served only with `Accept-Encoding: gzip`
 - `GET /markets?market_slug=<slug>` — market by slug directly
 
 **CLOB API** (`https://clob.polymarket.com`, V2 since 2026-04-28; override with `POLY_CLOB_URL`) — public reads, auth for writes:

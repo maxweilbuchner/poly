@@ -302,6 +302,23 @@ copy_exits = false              # sell a held outcome when a wallet sells min_us
 
 Only `wallets` is required; the other values shown are the defaults. Each order is sized to the book's `per_order_usd`.
 
+**`favourites`** buys teams you name to win, shortly before their games. It reads the open games of the leagues in `tags` and, inside `lead_mins` of a game's start, buys the Yes of "Will <team> win on <date>?" once at the ask, if the ask is inside the price band, and holds it to resolution. A game between two of the named teams is left alone, and an ask outside the band is recorded as a skipped order. It has no fair-value model: it does not judge whether the price is a good one.
+
+```toml
+[[strategy]]
+id = "my-favourites"
+kind = "favourites"
+[strategy.params]
+tags = ["1494", "780"]          # Gamma tag ids of the leagues (Bundesliga 1494, La Liga 780)
+teams = ["Bayern München", "Real Madrid", "FC Barcelona"]   # as Polymarket's questions name them; matched anywhere in the name, ignoring case
+min_price = 0.50                # band for the ask
+max_price = 0.95
+lead_mins = 60                  # how long before the start a game is bought
+scan_mins = 30                  # how often the leagues' games are read
+```
+
+`tags` and `teams` are required; the other values shown are the defaults. A league's tag id is in the `tags` of any of its events at `gamma-api.polymarket.com/events?slug=<event-slug>`. Name a team precisely: "Barcelona" also matches "RCD Espanyol de Barcelona".
+
 **`rewards`** rests two-sided quotes in [liquidity-reward](https://docs.polymarket.com/programs/liquidity-rewards) markets that nobody else is quoting. A reward market pays a daily pool to resting orders near its midpoint, and where no other order scores, a quote anywhere inside the market's maximum spread has the whole score — so the strategy quotes as far out as still counts, to be filled as rarely as possible. It uses cash only: a buy of the first outcome below the market's last traded price, and a buy of the second below one minus it, each of the market's minimum scoring size. Quotes follow the last trade once it has moved half the quoting distance. When a quote fills, the market is dropped and the position held to resolution; it is also dropped when someone else starts quoting, when its last trade becomes older than `max_anchor_age_days`, and when the price leaves 0.10–0.90.
 
 ```toml

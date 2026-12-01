@@ -11,8 +11,9 @@ use tokio::sync::Semaphore;
 use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
-    Fill, Market, MarketStatus, Order, OrderBook, OrderFillStatus, OrderStatus, OrderType, Outcome,
-    PlaceOrderParams, Position, PriceLevel, PricePoint, RewardEarning, RewardMarket, Side, Trade,
+    Fill, Market, MarketStatus, MatchMarket, Order, OrderBook, OrderFillStatus, OrderStatus,
+    OrderType, Outcome, PlaceOrderParams, Position, PriceLevel, PricePoint, RewardEarning,
+    RewardMarket, Side, Trade,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -914,6 +915,87 @@ impl PolyClient {
             .flat_map(|m| &m.rewards_config)
             .map(|c| c.rate_per_day)
             .sum())
+    }
+
+    /// The match-result markets of every open game under a Gamma tag (a
+    /// league's, say): each team to win and the draw, with the game's start.
+    pub async fn get_match_markets(&self, tag_id: &str) -> Result<Vec<MatchMarket>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            events: Vec<Event>,
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Event {
+            #[serde(default)]
+            slug: String,
+            #[serde(default)]
+            markets: Vec<Raw>,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(rename = "conditionId", default)]
+            condition_id: String,
+            #[serde(default)]
+            question: String,
+            #[serde(rename = "clobTokenIds", default)]
+            clob_token_ids: Option<String>,
+            #[serde(rename = "gameStartTime", default)]
+            game_start_time: Option<String>,
+            #[serde(rename = "sportsMarketType", default)]
+            sports_market_type: Option<String>,
+        }
+
+        let mut markets = Vec::new();
+        let mut cursor: Option<String> = None;
+        // A league has a few pages of open events; a cursor that never ends
+        // must not loop forever.
+        for _ in 0..40 {
+            // Pages above 50 events are served compressed only.
+            let mut params = vec![
+                ("closed", "false".to_string()),
+                ("tag_id", tag_id.to_string()),
+                ("limit", "50".to_string()),
+            ];
+            if let Some(c) = &cursor {
+                params.push(("after_cursor", c.clone()));
+            }
+            let url = reqwest::Url::parse_with_params(
+                &format!("{}/events/keyset", self.gamma_url),
+                &params,
+            )
+            .map_err(AppError::other)?;
+            let page: Page = self.api_get(url.as_str()).await?;
+            let empty = page.events.is_empty();
+            for event in page.events {
+                for m in event.markets {
+                    if m.sports_market_type.as_deref() != Some("moneyline") {
+                        continue;
+                    }
+                    // "2026-11-28 14:30:00+00"
+                    let kickoff = m.game_start_time.as_deref().and_then(|t| {
+                        chrono::DateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S%#z").ok()
+                    });
+                    let token = parse_yes_token_id(m.clob_token_ids.as_deref());
+                    if let (Some(kickoff), Some(token_id)) = (kickoff, token) {
+                        markets.push(MatchMarket {
+                            condition_id: m.condition_id,
+                            question: m.question,
+                            event_slug: event.slug.clone(),
+                            token_id,
+                            kickoff: kickoff.timestamp(),
+                        });
+                    }
+                }
+            }
+            cursor = page.next_cursor.filter(|c| !c.is_empty());
+            if cursor.is_none() || empty {
+                break;
+            }
+        }
+        Ok(markets)
     }
 
     /// Every market with an active liquidity-reward pool, largest pool first.
