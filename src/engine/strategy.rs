@@ -52,6 +52,8 @@ pub struct TickContext {
     /// settled — from the ledger, so "one entry per token" survives a
     /// restart.
     pub entered: HashSet<String>,
+    /// Shares of each token the strategy holds in its current mode.
+    pub held: HashMap<String, f64>,
     /// The strategy's orders resting on the book as the tick starts.
     pub resting: Vec<RestingOrder>,
     /// Trade tapes the engine has read this tick, by condition id: those of

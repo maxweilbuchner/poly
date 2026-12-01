@@ -837,6 +837,7 @@ mod tests {
             now,
             stake_usd: 50.0,
             entered: HashSet::new(),
+            held: Default::default(),
             resting: Vec::new(),
             tapes: Default::default(),
         }

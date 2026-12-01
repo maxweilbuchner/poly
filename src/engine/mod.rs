@@ -262,6 +262,8 @@ pub async fn run(
                 stake_usd: inst.risk.per_order_usd,
                 entered: ledger::entered_tokens(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
+                held: ledger::held_tokens(&conn, &inst.id, mode)
+                    .map_err(|e| format!("ledger: {e}"))?,
                 resting: ledger::open_resting(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
                 tapes: tapes.clone(),

@@ -38,6 +38,13 @@ fn buy(mins_ago: i64, price: f64, size: f64) -> serde_json::Value {
     })
 }
 
+/// One sale of token `tok` by a wallet, `mins_ago` minutes ago.
+fn sell(mins_ago: i64, price: f64, size: f64) -> serde_json::Value {
+    let mut trade = buy(mins_ago, price, size);
+    trade["side"] = "SELL".into();
+    trade
+}
+
 struct Harness {
     server: MockServer,
     _dir: tempfile::TempDir,
@@ -92,6 +99,26 @@ impl Harness {
             paths,
             log: Mutex::new(Vec::new()),
         }
+    }
+
+    /// What `/v2/trades` answers for `wallet` the first time it is asked;
+    /// later polls get what `wallet_trades` mounts after it.
+    async fn wallet_trades_once(&self, wallet: &str, trades: Vec<serde_json::Value>) {
+        Mock::given(method("GET"))
+            .and(path("/v2/trades"))
+            .and(query_param("user", wallet))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": trades })),
+            )
+            .up_to_n_times(1)
+            .mount(&self.server)
+            .await;
+    }
+
+    /// Shares of `tok` the book holds.
+    fn held(&self) -> f64 {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        ledger::position(&conn, "book", Mode::Paper, "tok").unwrap()
     }
 
     /// What `/v2/trades` answers for `wallet`.
@@ -307,16 +334,7 @@ async fn a_resting_bid_takes_an_ask_at_or_below_the_wallets_price() {
 async fn a_resting_bid_is_withdrawn_after_rest_mins() {
     let h = Harness::start(30).await;
     // The buy is seen on the first poll only.
-    Mock::given(method("GET"))
-        .and(path("/v2/trades"))
-        .and(query_param("user", W1))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({ "data": [buy(2, 0.70, 1000.0)] })),
-        )
-        .up_to_n_times(1)
-        .mount(&h.server)
-        .await;
+    h.wallet_trades_once(W1, vec![buy(2, 0.70, 1000.0)]).await;
     h.wallet_trades(W1, vec![]).await;
     h.run(follow(&[W1], "rest_mins = 60"), 2).await;
     assert_eq!(h.resting().len(), 1);
@@ -331,6 +349,78 @@ async fn a_resting_bid_is_withdrawn_after_rest_mins() {
     assert!(h.resting().is_empty());
     assert!(h.positions().is_empty());
     assert!(h.logged("no longer quoted"));
+}
+
+#[tokio::test]
+async fn with_copy_exits_the_position_is_sold_at_the_bid_when_the_wallet_sells() {
+    let h = Harness::start(30).await;
+    h.wallet_trades_once(W1, vec![buy(5, 0.75, 400.0)]).await;
+    // Then the wallet sells $296 of it.
+    h.wallet_trades(W1, vec![sell(1, 0.74, 400.0), buy(5, 0.75, 400.0)])
+        .await;
+    h.run(follow(&[W1], "copy_exits = true"), 3).await;
+
+    // One buy, one sale of the whole 6.66 shares at the 0.74 bid: later
+    // ticks see the same sale and have nothing left to sell.
+    let intents = h.intents();
+    assert_eq!(intents.len(), 2, "{intents:?}");
+    assert_eq!(
+        (intents[0].0.as_str(), intents[1].0.as_str()),
+        ("filled", "filled")
+    );
+    let ctx = &intents[1].1;
+    assert_eq!((&ctx["wallet"], &ctx["bid"]), (&W1.into(), &0.74.into()));
+    assert_eq!(ctx["wallet_sold_usd"], 296.0);
+    assert_eq!(h.held(), 0.0);
+    assert!(h.logged("SELL 6.66 @ 0.740"));
+
+    // Sold out, the outcome is not entered again after a restart.
+    h.run(follow(&[W1], "copy_exits = true"), 1).await;
+    assert_eq!(h.intents().len(), 2);
+}
+
+#[tokio::test]
+async fn a_small_sale_or_a_book_without_copy_exits_holds_on() {
+    // $148 sold is under the $200 that counts.
+    let h = Harness::start(30).await;
+    h.wallet_trades(W1, vec![sell(1, 0.74, 200.0), buy(5, 0.75, 400.0)])
+        .await;
+    h.run(follow(&[W1], "copy_exits = true"), 2).await;
+    assert_eq!(h.intents().len(), 1);
+    assert_eq!(h.held(), 6.66);
+
+    // A large sale, but the book holds to resolution.
+    let h = Harness::start(30).await;
+    h.wallet_trades(W1, vec![sell(1, 0.74, 400.0), buy(5, 0.75, 400.0)])
+        .await;
+    h.run(follow(&[W1], ""), 2).await;
+    assert_eq!(h.intents().len(), 1);
+    assert_eq!(h.held(), 6.66);
+}
+
+#[tokio::test]
+async fn an_outcome_the_wallet_is_already_selling_is_not_entered() {
+    let h = Harness::start(30).await;
+    // Bought and sold again before the book first saw either.
+    h.wallet_trades(W1, vec![sell(1, 0.74, 400.0), buy(5, 0.75, 400.0)])
+        .await;
+    h.run(follow(&[W1], "copy_exits = true"), 2).await;
+    assert!(h.intents().is_empty());
+}
+
+#[tokio::test]
+async fn a_resting_bid_is_withdrawn_when_the_wallet_sells() {
+    let h = Harness::start(30).await;
+    h.wallet_trades_once(W1, vec![buy(5, 0.70, 1000.0)]).await;
+    h.wallet_trades(W1, vec![sell(1, 0.74, 400.0), buy(5, 0.70, 1000.0)])
+        .await;
+    h.run(follow(&[W1], "rest_mins = 60\ncopy_exits = true"), 1)
+        .await;
+    assert_eq!(h.resting().len(), 1);
+    h.run(follow(&[W1], "rest_mins = 60\ncopy_exits = true"), 1)
+        .await;
+    assert!(h.resting().is_empty());
+    assert!(h.positions().is_empty());
 }
 
 #[tokio::test]

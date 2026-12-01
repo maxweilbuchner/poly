@@ -374,6 +374,25 @@ pub fn entered_tokens(
     rows.collect()
 }
 
+/// Shares of each token `strategy` holds in `mode`: its unsettled buys less
+/// its unsettled sells, where anything is left.
+pub fn held_tokens(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<HashMap<String, f64>> {
+    let mut stmt = conn.prepare(
+        "SELECT token_id, SUM(CASE side WHEN 'BUY' THEN size ELSE -size END) AS held
+         FROM fills
+         WHERE strategy = ?1 AND mode = ?2 AND settled_at IS NULL
+         GROUP BY token_id HAVING held > 1e-9",
+    )?;
+    let rows = stmt.query_map(params![strategy, mode.as_str()], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    rows.collect()
+}
+
 // ── Resting orders ────────────────────────────────────────────────────────────
 
 /// An order waiting on the (paper) book.

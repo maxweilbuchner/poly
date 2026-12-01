@@ -7,6 +7,10 @@
 //! band, and holds to resolution. With `rest_mins` set it bids instead: an
 //! order at the wallet's own price that takes whatever is offered at or
 //! below it and rests the remainder for that long, with no chase limit.
+//! With `copy_exits` it also sells: when a wallet sells an outcome the book
+//! holds for at least `min_usd` within the window, the book sells its whole
+//! position at the bid, withdraws a bid still resting there, and does not
+//! enter an outcome the wallet is already selling.
 //! Which wallets, and every threshold, come from the instance's `params`.
 
 use std::collections::{HashMap, HashSet};
@@ -37,6 +41,9 @@ struct Params {
     /// Minutes a bid at the wallet's price rests before it is withdrawn.
     /// Zero takes the ask instead, within `max_chase`.
     rest_mins: i64,
+    /// Sell a held outcome when a wallet sells at least `min_usd` of it
+    /// within the window. Off, every position is held to resolution.
+    copy_exits: bool,
 }
 
 impl Default for Params {
@@ -51,6 +58,7 @@ impl Default for Params {
             min_days_to_end: 0.0,
             wallets_per_tick: 20,
             rest_mins: 0,
+            copy_exits: false,
         }
     }
 }
@@ -93,7 +101,7 @@ impl Params {
     }
 }
 
-/// One wallet's buys of one outcome inside the window, summed.
+/// One wallet's buys, or its sells, of one outcome inside the window, summed.
 #[derive(Debug, Clone, PartialEq)]
 struct Signal {
     token_id: String,
@@ -112,14 +120,15 @@ impl Signal {
     }
 }
 
-/// The signals in one wallet's `fills` at `now` (epoch seconds), in the
-/// order their outcomes first appear.
-fn signals(fills: &[Fill], now: i64, p: &Params) -> Vec<Signal> {
+/// One wallet's `fills` on `side` inside the window at `now` (epoch
+/// seconds), summed by outcome where they come to `min_usd`, in the order
+/// the outcomes first appear.
+fn sums(fills: &[Fill], side: Side, now: i64, p: &Params) -> Vec<Signal> {
     let since = now - p.window_mins * 60;
     let mut found: Vec<Signal> = Vec::new();
     for f in fills {
         let fresh = f.timestamp >= since && f.timestamp <= now;
-        if f.side != Side::Buy || !fresh || f.token_id.is_empty() || f.size <= 0.0 {
+        if f.side != side || !fresh || f.token_id.is_empty() || f.size <= 0.0 {
             continue;
         }
         match found.iter_mut().find(|s| s.token_id == f.token_id) {
@@ -141,11 +150,15 @@ fn signals(fills: &[Fill], now: i64, p: &Params) -> Vec<Signal> {
         }
     }
     // Sums of cent amounts land a hair off the threshold they equal.
-    found.retain(|s| {
-        s.usd >= p.min_usd - 1e-9
-            && s.vwap() >= p.min_price - 1e-9
-            && s.vwap() <= p.max_price + 1e-9
-    });
+    found.retain(|s| s.usd >= p.min_usd - 1e-9);
+    found
+}
+
+/// The buy signals in one wallet's `fills`: its large buys at an average
+/// price inside the band.
+fn signals(fills: &[Fill], now: i64, p: &Params) -> Vec<Signal> {
+    let mut found = sums(fills, Side::Buy, now, p);
+    found.retain(|s| s.vwap() >= p.min_price - 1e-9 && s.vwap() <= p.max_price + 1e-9);
     found
 }
 
@@ -177,6 +190,9 @@ struct Follow {
     skipped: HashSet<String>,
     /// Skipped since the engine last asked.
     pending: Vec<(Intent, String)>,
+    /// Tokens a wallet was seen selling in this run (`copy_exits`): sold
+    /// once if held, not bid for and not entered.
+    exited: HashSet<String>,
 }
 
 pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
@@ -192,6 +208,7 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         ends: HashMap::new(),
         skipped: HashSet::new(),
         pending: Vec::new(),
+        exited: HashSet::new(),
     }))
 }
 
@@ -274,7 +291,7 @@ impl Follow {
         let since = ctx.now.timestamp() - self.params.rest_mins * 60;
         ctx.resting
             .iter()
-            .filter(|o| o.placed > since)
+            .filter(|o| o.placed > since && !self.exited.contains(&o.token_id))
             .map(|o| Intent {
                 token_id: o.token_id.clone(),
                 condition_id: o.condition_id.clone(),
@@ -290,6 +307,31 @@ impl Follow {
                 context: serde_json::Value::Null,
             })
             .collect()
+    }
+
+    /// The sale of the `held` shares of an outcome the wallet is selling, at
+    /// the bid. `None` when nobody bids.
+    async fn exit(&self, ctx: &TickContext, wallet: &str, s: &Signal, held: f64) -> Option<Intent> {
+        let book = ctx.client.get_order_book(&s.token_id).await.ok()?;
+        let bid = book.bids.first()?.price;
+        Some(Intent {
+            token_id: s.token_id.clone(),
+            condition_id: s.condition_id.clone(),
+            event_slug: s.event_slug.clone(),
+            outcome: s.outcome.clone(),
+            side: Side::Sell,
+            limit_price: bid,
+            size: (held * 100.0).round() / 100.0,
+            order_type: OrderType::Ioc,
+            label: format!("{} — {}", s.market, s.outcome),
+            context: serde_json::json!({
+                "wallet": wallet,
+                "wallet_sold_usd": (s.usd * 100.0).round() / 100.0,
+                "wallet_vwap": (s.vwap() * 10_000.0).round() / 10_000.0,
+                "wallet_fills": s.fills,
+                "bid": bid,
+            }),
+        })
     }
 
     /// The order copying `s` at `price`, to be filled at once or not at all.
@@ -323,7 +365,7 @@ impl Strategy for Follow {
         Box::pin(async move {
             let n = self.params.wallets.len();
             let polled = self.params.wallets_per_tick.min(n);
-            let mut intents = self.standing(ctx);
+            let mut intents = Vec::new();
             let mut failures: Vec<String> = Vec::new();
             for i in 0..polled {
                 let wallet = self.params.wallets[(self.cursor + i) % n].clone();
@@ -334,7 +376,24 @@ impl Strategy for Follow {
                         continue;
                     }
                 };
+                if self.params.copy_exits {
+                    for s in sums(&fills, Side::Sell, ctx.now.timestamp(), &self.params) {
+                        let held = ctx.held.get(&s.token_id).copied().unwrap_or(0.0);
+                        if held <= 0.0 {
+                            self.exited.insert(s.token_id);
+                        } else if !self.exited.contains(&s.token_id) {
+                            // Without a bid the sale waits for the next look.
+                            if let Some(intent) = self.exit(ctx, &wallet, &s, held).await {
+                                self.exited.insert(s.token_id);
+                                intents.push(intent);
+                            }
+                        }
+                    }
+                }
                 for s in signals(&fills, ctx.now.timestamp(), &self.params) {
+                    if self.exited.contains(&s.token_id) {
+                        continue;
+                    }
                     if ctx.entered.contains(&s.token_id)
                         || self.attempted.contains(&s.token_id)
                         || ctx.resting.iter().any(|o| o.token_id == s.token_id)
@@ -375,6 +434,9 @@ impl Strategy for Follow {
                     failures[0]
                 ));
             }
+            // After the wallets were read: a bid on an outcome one of them
+            // has just sold is not asked for again.
+            intents.extend(self.standing(ctx));
             Ok(intents)
         })
     }
