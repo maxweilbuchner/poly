@@ -391,6 +391,8 @@ pub struct RestingOrder {
     pub label: String,
     /// Time (epoch seconds) of the latest trade print already applied.
     pub tape_ts: i64,
+    /// When the order was placed (epoch seconds).
+    pub placed: i64,
 }
 
 impl RestingOrder {
@@ -400,7 +402,7 @@ impl RestingOrder {
 }
 
 const RESTING_COLUMNS: &str =
-    "id, strategy, token_id, condition_id, side, price, size, filled, label, tape_ts";
+    "id, strategy, token_id, condition_id, side, price, size, filled, label, tape_ts, ts";
 
 fn resting_row(r: &rusqlite::Row) -> rusqlite::Result<RestingOrder> {
     Ok(RestingOrder {
@@ -418,6 +420,8 @@ fn resting_row(r: &rusqlite::Row) -> rusqlite::Result<RestingOrder> {
         filled: r.get(7)?,
         label: r.get(8)?,
         tape_ts: r.get(9)?,
+        placed: DateTime::parse_from_rfc3339(&r.get::<_, String>(10)?)
+            .map_or(0, |ts| ts.timestamp()),
     })
 }
 

@@ -352,6 +352,7 @@ mod tests {
             filled,
             label: String::new(),
             tape_ts: 100,
+            placed: 0,
         }
     }
 

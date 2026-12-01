@@ -4,7 +4,9 @@
 //! `window_mins`, at an average price inside `[min_price, max_price]`. The
 //! strategy then buys that outcome once, at the ask, if the ask is no more
 //! than `max_chase` above what the wallet paid and still inside the price
-//! band, and holds to resolution.
+//! band, and holds to resolution. With `rest_mins` set it bids instead: an
+//! order at the wallet's own price that takes whatever is offered at or
+//! below it and rests the remainder for that long, with no chase limit.
 //! Which wallets, and every threshold, come from the instance's `params`.
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +34,9 @@ struct Params {
     min_days_to_end: f64,
     /// Wallets polled per tick, in rotation, to bound the request rate.
     wallets_per_tick: usize,
+    /// Minutes a bid at the wallet's price rests before it is withdrawn.
+    /// Zero takes the ask instead, within `max_chase`.
+    rest_mins: i64,
 }
 
 impl Default for Params {
@@ -45,6 +50,7 @@ impl Default for Params {
             max_chase: 0.03,
             min_days_to_end: 0.0,
             wallets_per_tick: 20,
+            rest_mins: 0,
         }
     }
 }
@@ -78,6 +84,10 @@ impl Params {
         }
         if self.wallets_per_tick == 0 {
             return Err("params.wallets_per_tick must be at least 1".into());
+        }
+        // A bid that outlived its signal's window is never placed twice.
+        if self.rest_mins != 0 && self.rest_mins < self.window_mins {
+            return Err("params.rest_mins must be zero, or at least window_mins".into());
         }
         Ok(())
     }
@@ -222,6 +232,21 @@ impl Follow {
         s: &Signal,
     ) -> Option<Result<Intent, (Intent, String)>> {
         let book = ctx.client.get_order_book(&s.token_id).await.ok()?;
+        if self.params.rest_mins > 0 {
+            let tick = ctx.client.get_tick_size(&s.token_id).await.unwrap_or(0.01);
+            // The wallet's price, down to the market's tick.
+            let bid = ((s.vwap() / tick + 1e-9).floor() * tick * 1e6).round() / 1e6;
+            if bid < tick - 1e-9 {
+                return None;
+            }
+            let mut intent = self.order(ctx, wallet, s, bid);
+            intent.order_type = OrderType::Gtc;
+            intent.context["ask"] = serde_json::json!(book.asks.first().map(|l| l.price));
+            intent.context["bid"] = serde_json::json!(bid);
+            return Some(Ok(intent));
+        }
+        // The ask itself: a price on the market's tick, and no worse than
+        // the chase limit.
         let ask = book.asks.first()?.price;
         let intent = self.order(ctx, wallet, s, ask);
         if ask > s.vwap() + self.params.max_chase + 1e-9 {
@@ -241,18 +266,42 @@ impl Follow {
         Some(Ok(intent))
     }
 
-    /// The order copying `s` at `ask`.
-    fn order(&self, ctx: &TickContext, wallet: &str, s: &Signal, ask: f64) -> Intent {
+    /// The bids placed on earlier ticks that are still inside `rest_mins`,
+    /// asked for again so they stay on the book; an older one is left out,
+    /// which withdraws it. Read from the ledger's orders, so a restart
+    /// neither drops a bid nor restarts its clock.
+    fn standing(&self, ctx: &TickContext) -> Vec<Intent> {
+        let since = ctx.now.timestamp() - self.params.rest_mins * 60;
+        ctx.resting
+            .iter()
+            .filter(|o| o.placed > since)
+            .map(|o| Intent {
+                token_id: o.token_id.clone(),
+                condition_id: o.condition_id.clone(),
+                // The engine matches this to the order it stands for by
+                // token, side, price and size, and records nothing new.
+                event_slug: String::new(),
+                outcome: String::new(),
+                side: o.side,
+                limit_price: o.price,
+                size: o.size,
+                order_type: OrderType::Gtc,
+                label: o.label.clone(),
+                context: serde_json::Value::Null,
+            })
+            .collect()
+    }
+
+    /// The order copying `s` at `price`, to be filled at once or not at all.
+    fn order(&self, ctx: &TickContext, wallet: &str, s: &Signal, price: f64) -> Intent {
         Intent {
             token_id: s.token_id.clone(),
             condition_id: s.condition_id.clone(),
             event_slug: s.event_slug.clone(),
             outcome: s.outcome.clone(),
             side: Side::Buy,
-            // The ask itself: a price on the market's tick, and no worse
-            // than the chase limit.
-            limit_price: ask,
-            size: (ctx.stake_usd / ask * 100.0).floor() / 100.0,
+            limit_price: price,
+            size: (ctx.stake_usd / price * 100.0).floor() / 100.0,
             order_type: OrderType::Ioc,
             label: format!("{} — {}", s.market, s.outcome),
             context: serde_json::json!({
@@ -260,7 +309,7 @@ impl Follow {
                 "wallet_usd": (s.usd * 100.0).round() / 100.0,
                 "wallet_vwap": (s.vwap() * 10_000.0).round() / 10_000.0,
                 "wallet_fills": s.fills,
-                "ask": ask,
+                "ask": price,
             }),
         }
     }
@@ -274,7 +323,7 @@ impl Strategy for Follow {
         Box::pin(async move {
             let n = self.params.wallets.len();
             let polled = self.params.wallets_per_tick.min(n);
-            let mut intents = Vec::new();
+            let mut intents = self.standing(ctx);
             let mut failures: Vec<String> = Vec::new();
             for i in 0..polled {
                 let wallet = self.params.wallets[(self.cursor + i) % n].clone();
@@ -286,7 +335,10 @@ impl Strategy for Follow {
                     }
                 };
                 for s in signals(&fills, ctx.now.timestamp(), &self.params) {
-                    if ctx.entered.contains(&s.token_id) || self.attempted.contains(&s.token_id) {
+                    if ctx.entered.contains(&s.token_id)
+                        || self.attempted.contains(&s.token_id)
+                        || ctx.resting.iter().any(|o| o.token_id == s.token_id)
+                    {
                         continue;
                     }
                     match self.market_ok(ctx, &s).await {
@@ -424,6 +476,11 @@ mod tests {
         assert!(params(&format!("{wallet}\nmin_usd = 0"))
             .unwrap_err()
             .contains("min_usd"));
+        // A bid may not lapse while its signal is still in the window.
+        assert_eq!(params(&format!("{wallet}\nrest_mins = 60")), Ok(()));
+        assert!(params(&format!("{wallet}\nrest_mins = 10"))
+            .unwrap_err()
+            .contains("rest_mins"));
         // A typo is an error, not a silently ignored setting.
         assert!(params(&format!("{wallet}\nmin_usdd = 100"))
             .unwrap_err()

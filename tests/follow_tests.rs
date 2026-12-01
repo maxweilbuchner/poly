@@ -136,6 +136,25 @@ impl Harness {
         .collect()
     }
 
+    /// What `/v2/trades` answers for market `0xc`'s tape.
+    async fn tape(&self, prints: Vec<serde_json::Value>) {
+        Mock::given(method("GET"))
+            .and(path("/v2/trades"))
+            .and(query_param("condition", "0xc"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": prints })),
+            )
+            .mount(&self.server)
+            .await;
+    }
+
+    /// The book's open resting orders: (price, size).
+    fn resting(&self) -> Vec<(f64, f64)> {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        let open = ledger::open_resting(&conn, "book", Mode::Paper).unwrap();
+        open.iter().map(|o| (o.price, o.size)).collect()
+    }
+
     fn positions(&self) -> Vec<ledger::Position> {
         let conn = ledger::open(&self.paths.db).unwrap();
         ledger::positions(&conn, "book", Mode::Paper).unwrap()
@@ -229,6 +248,89 @@ async fn an_ask_too_far_above_the_wallets_price_is_skipped_on_the_record() {
     h.wallet_trades(W1, vec![buy(2, 0.70, 1000.0)]).await;
     h.run(follow(&[W1], "max_chase = 0.05"), 1).await;
     assert_eq!(h.intents().len(), 1);
+}
+
+#[tokio::test]
+async fn with_rest_mins_a_bid_rests_at_the_wallets_price_until_the_market_trades_through_it() {
+    let h = Harness::start(30).await;
+    // The wallet paid 0.70 and the ask is 0.75: too far to chase, so the
+    // book bids 0.70 instead. Three ticks ask for it; it is placed once.
+    h.wallet_trades(W1, vec![buy(2, 0.70, 1000.0)]).await;
+    h.run(follow(&[W1], "rest_mins = 60"), 3).await;
+    let intents = h.intents();
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    let (status, context) = &intents[0];
+    assert_eq!(status, "resting");
+    assert_eq!(
+        (&context["bid"], &context["ask"]),
+        (&0.7.into(), &0.75.into())
+    );
+    assert_eq!(h.resting(), [(0.70, 7.14)]);
+    assert!(h.positions().is_empty());
+
+    // After a restart the bid still stands, and a print below it fills it
+    // at its own price, with no fee.
+    h.tape(vec![serde_json::json!({
+        "side": "SELL", "token_id": "tok", "condition_id": "0xc",
+        "price": 0.69, "size": 50.0,
+        "timestamp": chrono::Utc::now().timestamp() + 60,
+    })])
+    .await;
+    h.run(follow(&[W1], "rest_mins = 60"), 2).await;
+    assert_eq!(h.intents().len(), 1);
+    assert!(h.resting().is_empty());
+    let positions = h.positions();
+    assert_eq!(positions.len(), 1);
+    assert!(
+        (positions[0].cost - 7.14 * 0.70).abs() < 1e-9,
+        "{positions:?}"
+    );
+    assert_eq!(positions[0].event_slug, "the-event");
+}
+
+#[tokio::test]
+async fn a_resting_bid_takes_an_ask_at_or_below_the_wallets_price() {
+    let h = Harness::start(30).await;
+    // The wallet paid 0.76; 0.75 is offered, so the bid fills there at once.
+    h.wallet_trades(W1, vec![buy(2, 0.76, 1000.0)]).await;
+    h.run(follow(&[W1], "rest_mins = 60"), 2).await;
+    let intents = h.intents();
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    assert_eq!(intents[0].0, "filled");
+    assert!(h.resting().is_empty());
+    // $5 at the 0.76 bid → 6.57 shares, bought at 0.75 plus the taker fee.
+    let cost = 6.57 * 0.75 * (1.0 + 0.05 * 0.25);
+    assert!((h.positions()[0].cost - cost).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_resting_bid_is_withdrawn_after_rest_mins() {
+    let h = Harness::start(30).await;
+    // The buy is seen on the first poll only.
+    Mock::given(method("GET"))
+        .and(path("/v2/trades"))
+        .and(query_param("user", W1))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "data": [buy(2, 0.70, 1000.0)] })),
+        )
+        .up_to_n_times(1)
+        .mount(&h.server)
+        .await;
+    h.wallet_trades(W1, vec![]).await;
+    h.run(follow(&[W1], "rest_mins = 60"), 2).await;
+    assert_eq!(h.resting().len(), 1);
+
+    // An hour on, the bid is no longer asked for.
+    let placed = (chrono::Utc::now() - chrono::Duration::minutes(61)).to_rfc3339();
+    ledger::open(&h.paths.db)
+        .unwrap()
+        .execute("UPDATE resting SET ts = ?1", [placed])
+        .unwrap();
+    h.run(follow(&[W1], "rest_mins = 60"), 1).await;
+    assert!(h.resting().is_empty());
+    assert!(h.positions().is_empty());
+    assert!(h.logged("no longer quoted"));
 }
 
 #[tokio::test]

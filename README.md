@@ -281,7 +281,7 @@ A strategy can also quote: a GTC order rests on a paper book. It takes whatever 
 
 The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; two ship:
 
-**`follow`** copies the large buys of wallets you choose. When a followed wallet buys one outcome for at least `min_usd` within `window_mins`, at an average price inside the price band, the strategy buys that outcome once at the ask — if the ask is no more than `max_chase` above what the wallet paid and still inside the band — and holds it to resolution. It never sells, and it enters each outcome once, also across restarts.
+**`follow`** copies the large buys of wallets you choose. When a followed wallet buys one outcome for at least `min_usd` within `window_mins`, at an average price inside the price band, the strategy buys that outcome once at the ask — if the ask is no more than `max_chase` above what the wallet paid and still inside the band — and holds it to resolution. It never sells, and it enters each outcome once, also across restarts. With `rest_mins` set it bids instead of taking the ask: an order at the wallet's own price that buys whatever is offered at or below it and rests the remainder for that many minutes, then withdraws it. `max_chase` does not apply to such a book, and it runs on paper only.
 
 ```toml
 [[strategy]]
@@ -296,6 +296,7 @@ max_price = 0.97
 max_chase = 0.03                # furthest the ask may be above the wallet's price
 min_days_to_end = 0             # skip markets that end sooner than this
 wallets_per_tick = 20           # wallets polled per tick, in rotation
+rest_mins = 0                   # above 0: bid the wallet's price and rest that long (at least window_mins)
 ```
 
 Only `wallets` is required; the other values shown are the defaults. Each order is sized to the book's `per_order_usd`.

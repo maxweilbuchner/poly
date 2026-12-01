@@ -857,6 +857,7 @@ mod tests {
                 filled: 0.0,
                 label: q.label.clone(),
                 tape_ts: 0,
+                placed: 0,
             })
             .collect()
     }
