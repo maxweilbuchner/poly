@@ -1951,12 +1951,13 @@ impl PolyClient {
         let builder = [0u8; 32];
 
         // Round to CLOB-acceptable precision.
-        // Market buy (FOK+Buy): maker=USDC cost (max 2dp), taker=shares (max 5dp).
-        // Limit orders (GTC/IOC) and sells: cost carries size (2dp) × price
+        // Market buy (FOK/IOC + Buy): maker=USDC cost (max 2dp), taker=shares (max 5dp).
+        // GTC orders and sells: cost carries size (2dp) × price
         // decimals exactly — 4dp on the cent grid, 5 on 0.001, 6 on 0.0025 —
         // so the implied price stays on the tick.
         let rounded_size = (size * 100.0).round() / 100.0;
-        let cost_dp = if order_type == OrderType::Fok && side == Side::Buy {
+        let market = matches!(order_type, OrderType::Fok | OrderType::Ioc);
+        let cost_dp = if market && side == Side::Buy {
             100.0
         } else {
             let price_dp = crate::types::price_decimals(price).unwrap_or(4);
@@ -2022,7 +2023,12 @@ impl PolyClient {
                 "signature": sig_str
             },
             "owner": auth.key,
-            "orderType": order_type.to_string(),
+            // The CLOB calls immediate-or-cancel FAK (fill-and-kill) and
+            // rejects "IOC" as an unknown order type.
+            "orderType": match order_type {
+                OrderType::Ioc => "FAK".to_string(),
+                other => other.to_string(),
+            },
             "deferExec": false
         });
 

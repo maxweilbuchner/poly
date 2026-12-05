@@ -921,6 +921,31 @@ async fn test_place_order_fok_buy_rounds_cost_to_2dp() {
 }
 
 #[tokio::test]
+async fn test_place_order_ioc_is_sent_as_fak() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "orderID": "0xfak"
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    // 6.02 shares @ 0.83 = 4.9966 pUSD; a market buy's cost rounds to 2dp → 5.00.
+    c.place_order(&order_params(0.83, 6.02, Side::Buy, OrderType::Ioc))
+        .await
+        .unwrap();
+
+    let body = sent_order_body(&server).await;
+    assert_eq!(body["orderType"], "FAK");
+    assert_eq!(body["order"]["makerAmount"], "5000000");
+    assert_eq!(body["order"]["takerAmount"], "6020000");
+}
+
+#[tokio::test]
 async fn test_place_order_gtc_buy_keeps_cost_at_4dp() {
     let server = MockServer::start().await;
 
