@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
 ### Added
 - **`favourites` strategy: buy named teams to win shortly before their games.** A book of kind `favourites` lists league tags and team names; inside `lead_mins` of a game's start (60 by default) it buys the team's "win" market once at the ask if the ask is inside the price band (0.50–0.95), and holds to resolution. Games between two named teams are skipped. It has no fair-value model.
 - **`follow` books can copy a wallet's exits.** With `copy_exits = true`, when a followed wallet sells at least `min_usd` of an outcome the book holds within `window_mins`, the book sells its whole position at the bid. A bid still resting on that outcome is withdrawn, and an outcome the wallet is already selling is not entered. Without it a book holds every position to resolution, as before.
@@ -416,7 +418,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...HEAD
+[0.10.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...v0.10.0
 [0.9.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...v0.9.0
 [0.8.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...v0.8.0
 [0.7.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...v0.7.0
