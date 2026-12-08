@@ -10,6 +10,7 @@ use alloy::primitives::{Address, B256, U256};
 use alloy::signers::local::PrivateKeySigner;
 use alloy::signers::SignerSync;
 use poly::client::{eip712_sig_hex, order_eip712_digest, OrderSigningInputs};
+use poly::types::Exchange;
 use std::str::FromStr;
 
 // A deterministic test key — not associated with any real funds.
@@ -47,7 +48,7 @@ fn base_inputs() -> OrderSigningInputs {
         timestamp_ms: 1_700_000_000_000,
         metadata: [0u8; 32],
         builder: [0u8; 32],
-        neg_risk: false,
+        exchange: Exchange::Ctf,
     }
 }
 
@@ -77,13 +78,28 @@ fn eoa_buy_digest_matches_v2_reference() {
 #[test]
 fn neg_risk_digest_matches_v2_reference() {
     let inputs = OrderSigningInputs {
-        neg_risk: true,
+        exchange: Exchange::NegRiskCtf,
         ..base_inputs()
     };
     let digest = order_eip712_digest(&inputs);
     assert_eq!(
         hex(&digest),
         "0xa488a58dd57894699b56875bd5ef308fdd2761ac2dcb05bf67f7eb26d7274e1c",
+    );
+}
+
+#[test]
+fn exchange_v3_digest_matches_reference() {
+    // Protocol V2: same Order struct, domain version "3" on ExchangeV3.
+    // Cross-validated against viem.hashTypedData.
+    let inputs = OrderSigningInputs {
+        exchange: Exchange::V3,
+        ..base_inputs()
+    };
+    let digest = order_eip712_digest(&inputs);
+    assert_eq!(
+        hex(&digest),
+        "0x7850c53b69215936acde07c6e0f4201c63271033be0c68036811172dbd9338ce",
     );
 }
 

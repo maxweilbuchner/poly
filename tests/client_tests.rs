@@ -360,15 +360,18 @@ async fn test_get_event_markets_returns_open_markets_tagged_with_the_event() {
 }
 
 #[tokio::test]
-async fn test_get_markets_page_skips_protocol_v2_markets() {
+async fn test_get_markets_page_takes_protocol_v2_ids_from_position_ids() {
     let server = MockServer::start().await;
 
-    // A v2 market trades on ExchangeV3, which orders here aren't signed for.
+    // A v2 market's trading ids are its `positionIds`, even when Gamma also
+    // sends `clobTokenIds`.
     let body = r#"{"markets":[
         {"conditionId":"0xv1","question":"Old protocol?","version":"v1","active":true,
-         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"1\",\"2\"]"},
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"1\",\"2\"]",
+         "positionIds":["9","9"]},
         {"conditionId":"0xv2","question":"New protocol?","version":"v2","active":true,
-         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"3\",\"4\"]"}
+         "outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]","clobTokenIds":"[\"8\",\"8\"]",
+         "positionIds":["3","4"]}
     ]}"#;
     Mock::given(method("GET"))
         .and(path("/markets/keyset"))
@@ -379,16 +382,19 @@ async fn test_get_markets_page_skips_protocol_v2_markets() {
     let c = client(&server.uri(), &server.uri(), &server.uri());
     let (markets, _) = c.get_markets_page(None, 100).await.unwrap();
 
-    let ids: Vec<&str> = markets.iter().map(|m| m.condition_id.as_str()).collect();
-    assert_eq!(ids, vec!["0xv1"]);
+    let tokens: Vec<Vec<&str>> = markets
+        .iter()
+        .map(|m| m.outcomes.iter().map(|o| o.token_id.as_str()).collect())
+        .collect();
+    assert_eq!(tokens, vec![vec!["1", "2"], vec!["3", "4"]]);
 }
 
 const V2_MARKET: &str = r#"[{"conditionId":"0xv2","question":"New protocol?","version":"v2",
     "active":true,"outcomes":"[\"Yes\",\"No\"]","outcomePrices":"[\"0.5\",\"0.5\"]",
-    "clobTokenIds":"[\"3\",\"4\"]"}]"#;
+    "positionIds":["3","4"]}]"#;
 
 #[tokio::test]
-async fn test_single_market_lookups_name_protocol_v2() {
+async fn test_single_market_lookups_find_protocol_v2_markets() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/markets"))
@@ -397,10 +403,10 @@ async fn test_single_market_lookups_name_protocol_v2() {
         .await;
 
     let c = client(&server.uri(), &server.uri(), &server.uri());
-    let by_id = c.get_market_by_id("0xv2").await.unwrap_err();
-    assert!(poly::client::is_protocol_v2_error(&by_id), "{by_id}");
-    let by_token = c.get_market_by_token_id("3").await.unwrap_err();
-    assert!(poly::client::is_protocol_v2_error(&by_token), "{by_token}");
+    let by_id = c.get_market_by_id("0xv2").await.unwrap().unwrap();
+    assert_eq!(by_id.outcomes[0].token_id, "3");
+    let by_token = c.get_market_by_token_id("3").await.unwrap().unwrap();
+    assert_eq!(by_token.condition_id, "0xv2");
 }
 
 #[tokio::test]
@@ -799,7 +805,7 @@ use base64::engine::general_purpose::URL_SAFE;
 use base64::Engine;
 use poly::auth::ClobAuth;
 use poly::error::AppError;
-use poly::types::{OrderType, PlaceOrderParams, Side};
+use poly::types::{Exchange, OrderType, PlaceOrderParams, Side};
 
 // Deterministic test key — not associated with any real funds.
 const TEST_PRIVKEY: &str = "0x4c0883a69102937d6231471b5dbb6204fe512961708279e36e9a7e9b1b5a2d4e";
@@ -829,7 +835,7 @@ fn order_params(price: f64, size: f64, side: Side, order_type: OrderType) -> Pla
         side,
         order_type,
         expiry: None,
-        neg_risk: false,
+        exchange: Exchange::Ctf,
     }
 }
 
@@ -867,6 +873,52 @@ async fn test_place_order_happy_path_returns_order_id() {
     assert_eq!(order["side"], "BUY");
     assert_eq!(body["owner"], "test-key-uuid");
     assert_eq!(body["orderType"], "GTC");
+}
+
+#[tokio::test]
+async fn test_place_order_signs_protocol_v2_orders_for_exchange_v3() {
+    use alloy::primitives::{Address, Signature, B256, U256};
+    use poly::client::{order_eip712_digest, OrderSigningInputs};
+    use std::str::FromStr;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(placed_ok())
+        .mount(&server)
+        .await;
+
+    let params = PlaceOrderParams {
+        exchange: Exchange::V3,
+        ..order_params(0.65, 10.0, Side::Buy, OrderType::Gtc)
+    };
+    authed_client(&server).place_order(&params).await.unwrap();
+
+    // The sent signature recovers the signer only over the ExchangeV3 digest.
+    let order = &sent_order_body(&server).await["order"];
+    let addr = |k: &str| Address::from_str(order[k].as_str().unwrap()).unwrap();
+    let num = |k: &str| order[k].as_str().unwrap().parse::<u64>().unwrap();
+    let inputs = |exchange| OrderSigningInputs {
+        salt: U256::from(order["salt"].as_u64().unwrap()),
+        maker: addr("maker"),
+        signer: addr("signer"),
+        token_id: U256::from_str_radix(TEST_TOKEN_ID, 10).unwrap(),
+        maker_amount: num("makerAmount"),
+        taker_amount: num("takerAmount"),
+        side_u8: 0,
+        signature_type: order["signatureType"].as_u64().unwrap() as u8,
+        timestamp_ms: num("timestamp"),
+        metadata: [0u8; 32],
+        builder: [0u8; 32],
+        exchange,
+    };
+    let sig = Signature::from_str(order["signature"].as_str().unwrap()).unwrap();
+    let recovered = |exchange| {
+        sig.recover_address_from_prehash(&B256::from(order_eip712_digest(&inputs(exchange))))
+            .unwrap()
+    };
+    assert_eq!(recovered(Exchange::V3), addr("signer"));
+    assert_ne!(recovered(Exchange::Ctf), addr("signer"));
 }
 
 #[tokio::test]

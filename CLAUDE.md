@@ -127,6 +127,7 @@ Two independent auth mechanisms:
 - `signatureType` = 0 (EOA) or 1 (proxy wallet); fees applied by protocol at match time, not embedded in the order.
 - `owner` in POST body = CLOB API key UUID (not wallet address).
 - Amounts are in pUSD micro-units (6 decimals): `size_scaled = size * 1_000_000`.
+- **Protocol V2 markets** (Gamma `version: "v2"`, outcome ids in `positionIds`) sign the same struct with domain version `"3"` against ExchangeV3 `0xe333...c00Aa`, neg-risk or not. `Exchange` (`types.rs`) picks the domain; every order path resolves it with `PolyClient::get_exchange(token_id)` right before signing. V2 redemption (Router) is not implemented.
 
 ## Key Constraints
 

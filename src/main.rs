@@ -15,7 +15,7 @@ mod weather;
 use clap::{CommandFactory, Parser, Subcommand};
 use client::PolyClient;
 use error::AppError;
-use types::{OrderType, PlaceOrderParams, Side};
+use types::{Exchange, OrderType, PlaceOrderParams, Side};
 
 struct TradeArgs {
     token_id: String,
@@ -797,7 +797,10 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
         return Ok(());
     }
 
-    let neg_risk = client.get_neg_risk(&token_id).await?;
+    let exchange = client
+        .get_exchange(&token_id)
+        .await
+        .unwrap_or(Exchange::Ctf);
     let params = PlaceOrderParams {
         token_id,
         price,
@@ -805,7 +808,7 @@ async fn cmd_trade(client: &PolyClient, args: TradeArgs) -> client::Result<()> {
         side,
         order_type,
         expiry,
-        neg_risk,
+        exchange,
     };
     let order_id = client.place_order(&params).await?;
     if json {

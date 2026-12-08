@@ -697,7 +697,7 @@ fn build_position_items(
                         .add_modifier(Modifier::BOLD),
                 ));
             } else if r.protocol_v2 {
-                // Protocol V2 holdings can't be traded or redeemed from here.
+                // Protocol V2 holdings redeem through Router, on polymarket.com.
                 spans.push(Span::styled("  [V2]", Style::default().fg(theme::DIM)));
             }
 

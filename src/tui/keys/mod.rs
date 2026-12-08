@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
 use crate::client::PolyClient;
-use crate::types::{OrderType, PlaceOrderParams, Side};
+use crate::types::{Exchange, OrderType, PlaceOrderParams, Side};
 
 use super::commands;
 use super::screens;
@@ -455,7 +455,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn protocol_v2_position_refuses_trade_keys() {
+    async fn protocol_v2_position_opens_trade_forms() {
         let mut app = test_app();
         app.active_tab = Tab::Positions;
         app.positions = vec![crate::types::Position {
@@ -477,12 +477,14 @@ mod tests {
         }];
         app.positions_list_state.select(Some(0));
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        for c in ['x', 's', 'b'] {
-            app.flash = None;
+        for (c, screen) in [
+            ('x', Screen::CloseConfirm),
+            ('s', Screen::OrderEntry),
+            ('b', Screen::OrderEntry),
+        ] {
             handle_key(&mut app, key(KeyCode::Char(c)), test_client(), &tx);
-            assert_eq!(app.current_screen(), Some(&Screen::MarketList), "'{c}'");
-            let (msg, _, is_err) = app.flash.as_ref().expect("flash");
-            assert!(*is_err && msg.contains("Protocol V2"), "'{c}': {msg}");
+            assert_eq!(app.current_screen(), Some(&screen), "'{c}'");
+            app.screen_stack.truncate(1);
         }
     }
 

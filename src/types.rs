@@ -182,8 +182,8 @@ pub struct Position {
     /// True when the market is resolved and this position holds the winning outcome.
     /// Eligible for on-chain redemption via ConditionalTokens.redeemPositions().
     pub redeemable: bool,
-    /// Held on Polymarket Protocol V2 (ExchangeV3), which poly can't sign
-    /// orders for — trading it from the Positions tab is refused.
+    /// Held on Polymarket Protocol V2: orders go to ExchangeV3, and redemption
+    /// (Router, not CTF) is left to polymarket.com.
     pub protocol_v2: bool,
 }
 
@@ -337,7 +337,28 @@ pub struct PlaceOrderParams {
     pub side: Side,
     pub order_type: OrderType,
     pub expiry: Option<u64>,
-    pub neg_risk: bool,
+    pub exchange: Exchange,
+}
+
+/// The exchange contract an order is signed for. A market's Gamma `version`
+/// picks it: Protocol V2 markets (`"v2"`) settle on ExchangeV3 whether or not
+/// they are neg-risk; CTF markets (`"v1"`) on the CTF or Neg Risk CTF Exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Exchange {
+    #[default]
+    Ctf,
+    NegRiskCtf,
+    V3,
+}
+
+impl Exchange {
+    pub fn of(neg_risk: bool, protocol_v2: bool) -> Self {
+        match (protocol_v2, neg_risk) {
+            (true, _) => Exchange::V3,
+            (false, true) => Exchange::NegRiskCtf,
+            (false, false) => Exchange::Ctf,
+        }
+    }
 }
 
 #[cfg(test)]

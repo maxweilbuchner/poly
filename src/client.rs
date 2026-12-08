@@ -11,9 +11,9 @@ use tokio::sync::Semaphore;
 use crate::auth::ClobAuth;
 use crate::error::AppError;
 use crate::types::{
-    Fill, Market, MarketStatus, MatchMarket, Order, OrderBook, OrderFillStatus, OrderStatus,
-    OrderType, Outcome, PlaceOrderParams, Position, PriceLevel, PricePoint, RewardEarning,
-    RewardMarket, Side, Trade,
+    Exchange, Fill, Market, MarketStatus, MatchMarket, Order, OrderBook, OrderFillStatus,
+    OrderStatus, OrderType, Outcome, PlaceOrderParams, Position, PriceLevel, PricePoint,
+    RewardEarning, RewardMarket, Side, Trade,
 };
 
 pub type Result<T> = std::result::Result<T, AppError>;
@@ -95,8 +95,11 @@ const DATA_API: &str = "https://data-api.polymarket.com";
 // V2 (post-2026-04-28) exchange addresses.
 const CTF_EXCHANGE: &str = "0xE111180000d2663C0091e4f400237545B87B996B";
 const NEG_RISK_CTF_EXCHANGE: &str = "0xe2222d279d744050d28e00520010520000310F59";
+/// Polymarket Protocol V2 exchange: every `version: "v2"` market, neg-risk or not.
+const EXCHANGE_V3: &str = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa";
 
-/// EIP-712 inputs for a Polymarket CTF Exchange V2 order. Amount fields are in
+/// EIP-712 inputs for a Polymarket order (CTF Exchange V2 or ExchangeV3 — same
+/// struct, different domain). Amount fields are in
 /// pUSD micro-units (6 decimals). `expiration` and `taker` are server-side body
 /// fields and are intentionally NOT in this struct — V2 omits them from the
 /// signed payload. Exposed for regression testing.
@@ -113,7 +116,7 @@ pub struct OrderSigningInputs {
     pub timestamp_ms: u64,
     pub metadata: [u8; 32],
     pub builder: [u8; 32],
-    pub neg_risk: bool,
+    pub exchange: Exchange,
 }
 
 /// Compute the EIP-712 digest for a Polymarket CTF Exchange order.
@@ -132,14 +135,16 @@ pub fn order_eip712_digest(i: &OrderSigningInputs) -> [u8; 32] {
         b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
     );
     let domain_name_hash = keccak256(b"Polymarket CTF Exchange");
-    let domain_version_hash = keccak256(b"2");
-    let chain_id = U256::from(137u64);
-    let exchange_addr = if i.neg_risk {
-        NEG_RISK_CTF_EXCHANGE
-    } else {
-        CTF_EXCHANGE
+    // ExchangeV3 keeps the CTF Exchange V2 order struct and name; only the
+    // domain version and verifying contract differ.
+    let (version, exchange_addr) = match i.exchange {
+        Exchange::Ctf => (&b"2"[..], CTF_EXCHANGE),
+        Exchange::NegRiskCtf => (&b"2"[..], NEG_RISK_CTF_EXCHANGE),
+        Exchange::V3 => (&b"3"[..], EXCHANGE_V3),
     };
-    let verifying_contract: Address = exchange_addr.parse().expect("valid CTF exchange address");
+    let domain_version_hash = keccak256(version);
+    let chain_id = U256::from(137u64);
+    let verifying_contract: Address = exchange_addr.parse().expect("valid exchange address");
 
     let domain_separator = {
         let mut enc = Vec::with_capacity(5 * 32);
@@ -248,6 +253,10 @@ struct GammaMarket {
     outcome_prices: Option<String>,
     #[serde(rename = "clobTokenIds", default)]
     clob_token_ids: Option<String>,
+    /// Protocol V2 outcome ids, a plain array (not JSON text). The trading id
+    /// for a `version: "v2"` market even when `clobTokenIds` is also sent.
+    #[serde(rename = "positionIds", default)]
+    position_ids: Option<Vec<String>>,
     #[serde(rename = "groupItemTitle", default)]
     group_item_title: Option<String>,
     #[serde(rename = "groupSlug", default)]
@@ -272,35 +281,15 @@ struct GammaMarket {
     one_day_price_change: Option<serde_json::Value>,
     #[serde(rename = "volume24hr", default)]
     volume_24hr: Option<serde_json::Value>,
-    /// Polymarket protocol: `"v1"` (CTF Exchange V2, what we sign for) or
-    /// `"v2"` (ExchangeV3 — different EIP-712 domain, approvals, redemption).
+    /// Polymarket protocol: `"v1"` (CTF markets, CTF Exchange V2) or `"v2"`
+    /// (Protocol V2: `positionIds`, ExchangeV3, Router redemption).
     #[serde(default)]
     version: Option<String>,
 }
 
-/// Whether a Gamma market `version` is one we can trade. Absent means v1.
-/// Protocol V2 markets settle on ExchangeV3, which orders here are not signed
-/// for, so they are kept out of every market list and refused at order time.
-fn is_supported_protocol(version: Option<&str>) -> bool {
-    version.is_none_or(|v| v == "v1")
-}
-
-pub const PROTOCOL_V2_UNSUPPORTED: &str =
-    "this market runs on Polymarket Protocol V2 (ExchangeV3), which poly can't trade yet";
-
-/// Errs for a Protocol V2 market, so a lookup of one specific market names why
-/// it can't be shown instead of reporting it as not found.
-fn require_supported_protocol(gm: &GammaMarket) -> Result<()> {
-    if is_supported_protocol(gm.version.as_deref()) {
-        Ok(())
-    } else {
-        Err(AppError::Other(PROTOCOL_V2_UNSUPPORTED.into()))
-    }
-}
-
-/// Whether `e` is the Protocol V2 refusal from a single-market lookup.
-pub fn is_protocol_v2_error(e: &AppError) -> bool {
-    matches!(e, AppError::Other(inner) if inner.to_string() == PROTOCOL_V2_UNSUPPORTED)
+/// Whether a Gamma market `version` is Protocol V2. Absent means v1.
+fn is_protocol_v2(version: Option<&str>) -> bool {
+    version == Some("v2")
 }
 
 #[derive(Deserialize)]
@@ -1107,7 +1096,6 @@ impl PolyClient {
                 None => return Ok(None),
             },
         };
-        require_supported_protocol(&gm)?;
         Ok(self.gamma_to_market(gm, true).await)
     }
 
@@ -1140,10 +1128,7 @@ impl PolyClient {
         );
         let markets: Vec<GammaMarket> = self.api_get(&url).await?;
         match markets.into_iter().next() {
-            Some(gm) => {
-                require_supported_protocol(&gm)?;
-                Ok(self.gamma_to_market(gm, true).await)
-            }
+            Some(gm) => Ok(self.gamma_to_market(gm, true).await),
             None => Ok(None),
         }
     }
@@ -1183,8 +1168,18 @@ impl PolyClient {
     /// Fetch a market (or markets within an event) by slug.
     /// Tries the /events endpoint first (event slug), then /markets directly.
     pub async fn get_market_by_slug(&self, slug: &str) -> Result<Vec<Market>> {
+        let markets = self.markets_by_slug(slug, "").await?;
+        if !markets.is_empty() {
+            return Ok(markets);
+        }
+        // Gamma has left Protocol V2 markets out of slug lookups that do not
+        // ask for the version.
+        self.markets_by_slug(slug, "&version=v2").await
+    }
+
+    async fn markets_by_slug(&self, slug: &str, extra: &str) -> Result<Vec<Market>> {
         // Try as an event slug first
-        let url = format!("{}/events?slug={}", self.gamma_url, urlencoded(slug));
+        let url = format!("{}/events?slug={}{extra}", self.gamma_url, urlencoded(slug));
         let resp = self
             .throttled_send(|| self.http.get(&url))
             .await
@@ -1205,46 +1200,25 @@ impl PolyClient {
         }
 
         // Try as a direct market slug (correct param name is `slug`, not `market_slug`)
-        let url2 = format!("{}/markets?slug={}", self.gamma_url, urlencoded(slug));
+        let url2 = format!(
+            "{}/markets?slug={}{extra}",
+            self.gamma_url,
+            urlencoded(slug)
+        );
         let resp2 = self
             .throttled_send(|| self.http.get(&url2))
             .await
             .map_err(net_err)?;
+        let mut markets = Vec::new();
         if resp2.status().is_success() {
             let raw: Vec<GammaMarket> = resp2.json().await?;
-            let mut markets = Vec::new();
             for gm in raw {
                 if let Some(m) = self.gamma_to_market(gm, true).await {
                     markets.push(m);
                 }
             }
-            if !markets.is_empty() {
-                return Ok(markets);
-            }
         }
-
-        // Not found — or a Protocol V2 market, which is worth saying.
-        if self.is_v2_slug(slug).await {
-            return Err(AppError::Other(PROTOCOL_V2_UNSUPPORTED.into()));
-        }
-        Ok(vec![])
-    }
-
-    /// Whether Gamma knows `slug` as a Protocol V2 market or event. It
-    /// leaves those out of a slug lookup that does not ask for the version.
-    async fn is_v2_slug(&self, slug: &str) -> bool {
-        for kind in ["markets", "events"] {
-            let url = format!(
-                "{}/{kind}?slug={}&version=v2&limit=1",
-                self.gamma_url,
-                urlencoded(slug)
-            );
-            let found: Result<Vec<serde_json::Value>> = self.api_get(&url).await;
-            if found.is_ok_and(|rows| !rows.is_empty()) {
-                return true;
-            }
-        }
-        false
+        Ok(markets)
     }
 
     /// Every open market of the event with this slug, each carrying the
@@ -1913,7 +1887,7 @@ impl PolyClient {
         let side = params.side;
         let order_type = params.order_type;
         let expiry = params.expiry;
-        let neg_risk = params.neg_risk;
+        let exchange = params.exchange;
 
         // Defensive backstop: this is the single chokepoint every order source
         // (CLI, TUI) funnels through, so validate here
@@ -1994,7 +1968,7 @@ impl PolyClient {
             timestamp_ms,
             metadata,
             builder,
-            neg_risk,
+            exchange,
         });
 
         let signature = wallet
@@ -2275,30 +2249,25 @@ impl PolyClient {
             .filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0)
     }
 
-    /// Look up whether a token belongs to a neg-risk (binary) market.
-    /// A failed lookup yields `Ok(false)` (safe default — will just produce an invalid sig for neg-risk markets
-    /// if the lookup fails, but at least non-neg-risk markets work correctly).
-    /// Errors when the token's market is on Protocol V2, which we can't sign for.
-    pub async fn get_neg_risk(&self, token_id: &str) -> Result<bool> {
+    /// The exchange a token's orders are signed for, from its Gamma market's
+    /// `version` and `negRisk`. `None` when the lookup fails: the caller falls
+    /// back to what it knows, and a wrong guess is only an invalid signature
+    /// the CLOB rejects.
+    pub async fn get_exchange(&self, token_id: &str) -> Option<Exchange> {
         let url = format!(
             "{}/markets?clob_token_ids={}&limit=1",
             self.gamma_url, token_id
         );
-        let resp = match self.throttled_send(|| self.http.get(&url)).await {
-            Ok(r) if r.status().is_success() => r,
-            _ => return Ok(false),
-        };
-        let markets: Vec<serde_json::Value> = match resp.json().await {
-            Ok(v) => v,
-            _ => return Ok(false),
-        };
-        let Some(m) = markets.first() else {
-            return Ok(false);
-        };
-        if !is_supported_protocol(m.get("version").and_then(|v| v.as_str())) {
-            return Err(AppError::Other(PROTOCOL_V2_UNSUPPORTED.into()));
+        let resp = self.throttled_send(|| self.http.get(&url)).await.ok()?;
+        if !resp.status().is_success() {
+            return None;
         }
-        Ok(m.get("negRisk").and_then(|v| v.as_bool()).unwrap_or(false))
+        let markets: Vec<serde_json::Value> = resp.json().await.ok()?;
+        let m = markets.first()?;
+        Some(Exchange::of(
+            m.get("negRisk").and_then(|v| v.as_bool()).unwrap_or(false),
+            is_protocol_v2(m.get("version").and_then(|v| v.as_str())),
+        ))
     }
 
     /// Fetch price history for one outcome token from Data API v2.
@@ -2420,14 +2389,12 @@ impl PolyClient {
         if gm.condition_id.is_empty() && gm.question.is_empty() {
             return None;
         }
-        if !is_supported_protocol(gm.version.as_deref()) {
-            tracing::debug!(condition_id = %gm.condition_id, version = ?gm.version, "skipping unsupported protocol market");
-            return None;
-        }
-
         let outcomes_raw = parse_json_str_array(gm.outcomes.as_deref().unwrap_or("[]"));
         let prices_raw = parse_json_str_array(gm.outcome_prices.as_deref().unwrap_or("[]"));
-        let token_ids = parse_json_str_array(gm.clob_token_ids.as_deref().unwrap_or("[]"));
+        let token_ids = match gm.position_ids {
+            Some(ids) if is_protocol_v2(gm.version.as_deref()) => ids,
+            _ => parse_json_str_array(gm.clob_token_ids.as_deref().unwrap_or("[]")),
+        };
 
         let status = if gm.closed {
             MarketStatus::Closed

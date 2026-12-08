@@ -15,7 +15,9 @@ use crate::engine::ledger::RestingOrder;
 use crate::engine::strategy::Intent;
 use crate::engine::Mode;
 use crate::error::AppError;
-use crate::types::{OrderBook, OrderStatus, OrderType, PlaceOrderParams, PriceLevel, Side, Trade};
+use crate::types::{
+    Exchange, OrderBook, OrderStatus, OrderType, PlaceOrderParams, PriceLevel, Side, Trade,
+};
 
 /// Exchange minimums (CLAUDE.md "Key Constraints").
 const MIN_SHARES: f64 = 5.0;
@@ -253,10 +255,10 @@ impl Broker {
 /// limit — the worst price the order could have had — and the fee is the
 /// schedule's fee at that price.
 async fn place_live(client: &PolyClient, intent: &Intent, fee_rate: f64) -> Execution {
-    let neg_risk = match client.get_neg_risk(&intent.token_id).await {
-        Ok(neg_risk) => neg_risk,
-        Err(e) => return Execution::Rejected(e.to_string()),
-    };
+    let exchange = client
+        .get_exchange(&intent.token_id)
+        .await
+        .unwrap_or(Exchange::Ctf);
     let params = PlaceOrderParams {
         token_id: intent.token_id.clone(),
         price: intent.limit_price,
@@ -265,7 +267,7 @@ async fn place_live(client: &PolyClient, intent: &Intent, fee_rate: f64) -> Exec
         side: intent.side,
         order_type: intent.order_type,
         expiry: None,
-        neg_risk,
+        exchange,
     };
     let order_id = match client.place_order(&params).await {
         Ok(id) => id,

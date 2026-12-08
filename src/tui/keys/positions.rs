@@ -108,10 +108,6 @@ pub(super) fn handle_positions_key(
         KeyCode::Char('x') if !app.positions_focus_orders => {
             if let Some(idx) = app.selected_position() {
                 if let Some(pos) = app.positions.get(idx) {
-                    if pos.protocol_v2 {
-                        app.set_error_flash(V2_POSITION_REFUSED);
-                        return;
-                    }
                     let token_id = pos.token_id.clone();
                     app.close_confirm_pos_idx = Some(idx);
                     // A book left from an earlier visit to the market is not
@@ -285,7 +281,7 @@ pub(super) fn handle_close_confirm_key(
                     side: Side::Sell,
                     order_type: OrderType::Fok,
                     expiry: None,
-                    neg_risk,
+                    exchange: Exchange::of(neg_risk, false),
                 },
             );
             false
@@ -297,10 +293,6 @@ pub(super) fn handle_close_confirm_key(
         _ => false,
     }
 }
-
-/// Flash shown when b/s/x is pressed on a Protocol V2 holding.
-const V2_POSITION_REFUSED: &str =
-    "Protocol V2 position — poly can't trade it yet; use polymarket.com";
 
 fn open_order_from_position(
     app: &mut App,
@@ -314,10 +306,6 @@ fn open_order_from_position(
         Some(p) => p,
         None => return,
     };
-    if pos.protocol_v2 {
-        app.set_error_flash(V2_POSITION_REFUSED);
-        return;
-    }
     let token_id = pos.token_id.clone();
     let outcome_name = pos.outcome.clone();
     let size = pos.size;
@@ -368,10 +356,6 @@ pub(super) fn open_amend(
     order: crate::types::Order,
 ) {
     let position = app.positions.iter().find(|p| p.token_id == order.asset_id);
-    if position.is_some_and(|p| p.protocol_v2) {
-        app.set_error_flash(V2_POSITION_REFUSED);
-        return;
-    }
     // Which exchange signs the replacement, from the position or the loaded
     // market as the other forms take it. Never a guess: signed for the wrong
     // one, the old order would be cancelled and the new one rejected.

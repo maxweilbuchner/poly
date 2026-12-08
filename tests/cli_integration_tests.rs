@@ -1,5 +1,6 @@
 use poly::client::PolyClient;
 use poly::error::AppError;
+use poly::types::Exchange;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -193,7 +194,7 @@ async fn get_market_by_token_id_filters_with_clob_token_ids() {
 }
 
 #[tokio::test]
-async fn get_neg_risk_filters_with_clob_token_ids() {
+async fn get_exchange_filters_with_clob_token_ids() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -205,11 +206,11 @@ async fn get_neg_risk_filters_with_clob_token_ids() {
         .await;
 
     let c = client(&server);
-    assert!(c.get_neg_risk("700001").await.unwrap());
+    assert_eq!(c.get_exchange("700001").await, Some(Exchange::NegRiskCtf));
 }
 
 #[tokio::test]
-async fn get_neg_risk_refuses_protocol_v2_tokens() {
+async fn get_exchange_sends_protocol_v2_tokens_to_exchange_v3() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -222,8 +223,7 @@ async fn get_neg_risk_refuses_protocol_v2_tokens() {
         .await;
 
     let c = client(&server);
-    let err = c.get_neg_risk("700002").await.unwrap_err();
-    assert!(err.to_string().contains("Protocol V2"), "{err}");
+    assert_eq!(c.get_exchange("700002").await, Some(Exchange::V3));
 }
 
 // ── get_market_by_slug ──────────────────────────────────────────────────────
@@ -282,17 +282,16 @@ async fn get_market_by_slug_falls_back_to_markets_endpoint() {
 }
 
 #[tokio::test]
-async fn get_market_by_slug_names_protocol_v2_instead_of_not_found() {
+async fn get_market_by_slug_asks_for_protocol_v2_when_not_found() {
     let server = MockServer::start().await;
 
     // Gamma answers for a V2 slug only when asked for the version.
     Mock::given(method("GET"))
         .and(path("/markets"))
         .and(query_param("version", "v2"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string(r#"[{"slug":"polyv2-some-market","version":"v2"}]"#),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"[{"conditionId":"0xv2","slug":"polyv2-some-market","version":"v2"}]"#,
+        ))
         .mount(&server)
         .await;
     for endpoint in ["/events", "/markets"] {
@@ -304,12 +303,10 @@ async fn get_market_by_slug_names_protocol_v2_instead_of_not_found() {
     }
 
     let c = client(&server);
-    let err = c
-        .get_market_by_slug("polyv2-some-market")
-        .await
-        .unwrap_err();
+    let markets = c.get_market_by_slug("polyv2-some-market").await.unwrap();
 
-    assert!(poly::client::is_protocol_v2_error(&err), "{err}");
+    let ids: Vec<&str> = markets.iter().map(|m| m.condition_id.as_str()).collect();
+    assert_eq!(ids, vec!["0xv2"]);
 }
 
 #[tokio::test]

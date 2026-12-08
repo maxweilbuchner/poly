@@ -348,7 +348,8 @@ fn validated_order(app: &mut App) -> Option<PlaceOrderParams> {
         side,
         order_type,
         expiry: None,
-        neg_risk: app.order_form.neg_risk,
+        // Protocol V2 is settled from the token's market before signing.
+        exchange: Exchange::of(app.order_form.neg_risk, false),
     })
 }
 
@@ -1351,12 +1352,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_amend_whose_market_cannot_be_looked_up_leaves_the_order() {
+        // Which exchange signs the replacement is unknown: nothing is cancelled.
+        let mut app = amending(resting("o", Side::Buy, 0.64, 100.0, 40.0));
+        app.order_form.price_input = "0.63".into();
+        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        match rx.recv().await {
+            Some(AppEvent::Error(e)) => {
+                assert!(e.to_string().contains("order left as it is"), "{e}")
+            }
+            _ => panic!("expected the refusal"),
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_cancel_places_nothing_and_leaves_a_plain_error() {
-        // Without credentials the cancel is refused before any request.
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        // The token's market answers; without credentials the cancel is then
+        // refused before any exchange request.
+        let gamma = MockServer::start().await;
+        Mock::given(path("/markets"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"[{"negRisk":false}]"#))
+            .mount(&gamma)
+            .await;
+        let client = Arc::new(PolyClient::new_test(
+            &gamma.uri(),
+            "http://127.0.0.1:9",
+            "http://127.0.0.1:9",
+        ));
         let mut app = amending(resting("0xfeedbeef00112233", Side::Buy, 0.64, 100.0, 40.0));
         app.prev_live_order_ids.insert("0xfeedbeef00112233".into());
         app.order_form.price_input = "0.63".into();
-        let mut rx = press(&mut app, &[KeyCode::Enter]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        handle_key(&mut app, key(KeyCode::Enter), client, &tx);
         assert_eq!(app.current_screen(), Some(&Screen::MarketList));
         assert!(app.loading);
         let event = rx.recv().await.expect("the amend task reports back");
