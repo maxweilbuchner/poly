@@ -142,6 +142,10 @@ pub(super) fn handle_positions_key(
                     if pos.redeemable {
                         app.redeem_confirm_pos_idx = Some(idx);
                         app.screen_stack.push(Screen::RedeemConfirm);
+                    } else if pos.auto_redeems() {
+                        app.set_flash(
+                            "Protocol V2 winnings are redeemed automatically by Polymarket",
+                        );
                     } else {
                         app.set_error_flash("Position is not redeemable (market not resolved or outcome did not win)");
                     }

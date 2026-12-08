@@ -488,6 +488,35 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn redeem_on_a_won_protocol_v2_position_says_it_redeems_itself() {
+        let mut app = test_app();
+        app.active_tab = Tab::Positions;
+        app.positions = vec![crate::types::Position {
+            market_id: "0xv2".into(),
+            market_question: "q".into(),
+            outcome: "Yes".into(),
+            token_id: "3".into(),
+            size: 10.0,
+            avg_price: 0.5,
+            current_price: 1.0,
+            realized_pnl: 0.0,
+            unrealized_pnl: 5.0,
+            end_date: None,
+            neg_risk: false,
+            market_closed: true,
+            won: Some(true),
+            redeemable: false,
+            protocol_v2: true,
+        }];
+        app.positions_list_state.select(Some(0));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        handle_key(&mut app, key(KeyCode::Char('R')), test_client(), &tx);
+        assert_eq!(app.current_screen(), Some(&Screen::MarketList));
+        let (msg, _, is_err) = app.flash.as_ref().expect("flash");
+        assert!(!is_err && msg.contains("automatically"), "{msg}");
+    }
+
     /// Four positions, the first and third settled losses: with those hidden
     /// the list shows `open` (row 0) and `won` (row 1).
     fn app_with_hidden_losses() -> App {

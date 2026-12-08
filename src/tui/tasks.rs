@@ -452,7 +452,18 @@ pub fn spawn_load_history(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>
 pub fn spawn_load_balance(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
     tokio::spawn(async move {
         let balance = client.get_balance().await.unwrap_or(0.0);
-        let allowance = client.get_allowance().await.unwrap_or(0.0);
+        // The lower of the two exchanges' allowances: either one too low
+        // blocks buys on its markets.
+        let allowance = client
+            .get_allowance(crate::types::Exchange::Ctf)
+            .await
+            .unwrap_or(0.0)
+            .min(
+                client
+                    .get_allowance(crate::types::Exchange::V3)
+                    .await
+                    .unwrap_or(0.0),
+            );
         let _ = tx.send(AppEvent::BalanceLoaded(balance, allowance));
     });
 }

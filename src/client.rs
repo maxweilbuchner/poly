@@ -207,12 +207,24 @@ pub fn eip712_sig_hex(sig: &alloy::primitives::Signature) -> String {
 const COLLATERAL_ADDRESS: &str = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB";
 /// Gnosis ConditionalTokens contract — holds ERC-1155 outcome tokens and handles redemption.
 const CTF_ADDRESS: &str = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045";
+/// Protocol V2 ERC-1155 ledger: V2 positions, and the operator approval
+/// ExchangeV3 needs to sell them.
+const POSITION_MANAGER: &str = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF";
+/// Redeems approved holders' resolved Protocol V2 positions for them.
+const AUTO_REDEEMER: &str = "0xa1200000d0002264C9a1698e001292D00E1b00af";
 
 sol! {
     #[sol(rpc)]
     contract ERC20 {
         function balanceOf(address account) external view returns (uint256);
         function allowance(address owner, address spender) external view returns (uint256);
+    }
+}
+
+sol! {
+    #[sol(rpc)]
+    contract ERC1155 {
+        function isApprovedForAll(address account, address operator) external view returns (bool);
     }
 }
 
@@ -1299,18 +1311,19 @@ impl PolyClient {
         Ok(raw.to_string().parse::<f64>().unwrap_or(0.0) / 1_000_000.0)
     }
 
-    /// USDC allowance granted to the CTF Exchange.
-    pub async fn get_allowance(&self) -> Result<f64> {
+    /// pUSD allowance the trading wallet granted `exchange` — what its buys
+    /// can spend.
+    pub async fn get_allowance(&self, exchange: Exchange) -> Result<f64> {
         let provider = self.read_provider()?;
-        let address = self
-            .funder_address
-            .or_else(|| self.wallet.as_ref().map(|w| w.address()))
-            .ok_or_else(|| {
-                AppError::Auth("No wallet or funder address configured (POLY_PRIVATE_KEY)".into())
-            })?;
+        let address = self.holder_address()?;
 
         let usdc: Address = COLLATERAL_ADDRESS.parse().map_err(AppError::other)?;
-        let spender: Address = CTF_EXCHANGE.parse().map_err(AppError::other)?;
+        let spender = match exchange {
+            Exchange::Ctf => CTF_EXCHANGE,
+            Exchange::NegRiskCtf => NEG_RISK_CTF_EXCHANGE,
+            Exchange::V3 => EXCHANGE_V3,
+        };
+        let spender: Address = spender.parse().map_err(AppError::other)?;
         let contract = ERC20::new(usdc, &provider);
         let raw = contract
             .allowance(address, spender)
@@ -1318,6 +1331,40 @@ impl PolyClient {
             .await
             .map_err(AppError::other)?;
         Ok(raw.to_string().parse::<f64>().unwrap_or(0.0) / 1_000_000.0)
+    }
+
+    /// Whether ExchangeV3 may move the wallet's Protocol V2 positions, which
+    /// selling them needs (`setApprovalForAll` on PositionManager).
+    pub async fn v2_positions_approved(&self) -> Result<bool> {
+        self.position_manager_operator(EXCHANGE_V3).await
+    }
+
+    /// Whether Polymarket's AutoRedeemer may redeem the wallet's resolved
+    /// Protocol V2 positions — how V2 winnings are paid out without a
+    /// transaction of the holder's own.
+    pub async fn v2_auto_redeem_approved(&self) -> Result<bool> {
+        self.position_manager_operator(AUTO_REDEEMER).await
+    }
+
+    async fn position_manager_operator(&self, operator: &str) -> Result<bool> {
+        let provider = self.read_provider()?;
+        let address = self.holder_address()?;
+        let manager: Address = POSITION_MANAGER.parse().map_err(AppError::other)?;
+        let operator: Address = operator.parse().map_err(AppError::other)?;
+        ERC1155::new(manager, &provider)
+            .isApprovedForAll(address, operator)
+            .call()
+            .await
+            .map_err(AppError::other)
+    }
+
+    /// The address holding funds and positions: the funder, else the signer.
+    fn holder_address(&self) -> Result<Address> {
+        self.funder_address
+            .or_else(|| self.wallet.as_ref().map(|w| w.address()))
+            .ok_or_else(|| {
+                AppError::Auth("No wallet or funder address configured (POLY_PRIVATE_KEY)".into())
+            })
     }
 
     // ── Orders ────────────────────────────────────────────────────────────────

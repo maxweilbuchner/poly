@@ -988,14 +988,19 @@ async fn cmd_cancel_all(client: &PolyClient, json: bool) -> client::Result<()> {
 
 async fn cmd_balance(client: &PolyClient, json: bool) -> client::Result<()> {
     let balance = client.get_balance().await?;
-    let allowance = client.get_allowance().await.unwrap_or(0.0);
+    let allowance = client.get_allowance(Exchange::Ctf).await.unwrap_or(0.0);
+    let allowance_v2 = client.get_allowance(Exchange::V3).await.unwrap_or(0.0);
     if json {
         println!(
             "{}",
-            serde_json::json!({ "balance": balance, "allowance": allowance })
+            serde_json::json!({
+                "balance": balance,
+                "allowance": allowance,
+                "allowance_v2": allowance_v2,
+            })
         );
     } else {
-        display::print_balance(balance, allowance);
+        display::print_balance(balance, allowance, allowance_v2);
     }
     Ok(())
 }
@@ -1578,25 +1583,48 @@ async fn cmd_doctor(client: &PolyClient, json: bool) -> client::Result<()> {
         Err(e) => fail!("pUSD balance", format!("{}", e)),
     }
 
-    // ── CTF allowance ────────────────────────────────────────────────────────
-    match client.get_allowance().await {
-        Ok(allowance) => {
-            if allowance < 1.0 {
-                warn!(
-                    "CTF allowance",
-                    format!(
-                        "${:.4} — too low to trade (approve pUSD on CTF Exchange)",
-                        allowance
-                    )
-                );
-            } else if allowance >= 1e15 {
-                pass!("CTF allowance", "unlimited");
-            } else {
-                pass!("CTF allowance", format!("${:.4}", allowance));
+    // ── Exchange allowances: CTF markets, then Protocol V2 ──────────────────
+    for (label, exchange, name) in [
+        ("CTF allowance", Exchange::Ctf, "CTF Exchange"),
+        ("V2 allowance", Exchange::V3, "ExchangeV3"),
+    ] {
+        match client.get_allowance(exchange).await {
+            Ok(allowance) => {
+                if allowance < 1.0 {
+                    warn!(
+                        label,
+                        format!(
+                            "${:.4} — too low to trade (approve pUSD on {})",
+                            allowance, name
+                        )
+                    );
+                } else if allowance >= 1e15 {
+                    pass!(label, "unlimited");
+                } else {
+                    pass!(label, format!("${:.4}", allowance));
+                }
             }
+            Err(AppError::Auth(_)) => skip!(label, "skipped (no RPC)"),
+            Err(e) => fail!(label, format!("{}", e)),
         }
-        Err(AppError::Auth(_)) => skip!("CTF allowance", "skipped (no RPC)"),
-        Err(e) => fail!("CTF allowance", format!("{}", e)),
+    }
+    match client.v2_positions_approved().await {
+        Ok(true) => pass!("V2 sell approval", "ExchangeV3 approved on PositionManager"),
+        Ok(false) => warn!(
+            "V2 sell approval",
+            "missing — V2 positions can't be sold (accept the approval prompt on polymarket.com)"
+        ),
+        Err(AppError::Auth(_)) => skip!("V2 sell approval", "skipped (no RPC)"),
+        Err(e) => fail!("V2 sell approval", format!("{}", e)),
+    }
+    match client.v2_auto_redeem_approved().await {
+        Ok(true) => pass!("V2 auto-redeem", "AutoRedeemer pays out V2 winnings"),
+        Ok(false) => warn!(
+            "V2 auto-redeem",
+            "not approved — V2 winnings stay unredeemed (accept the approval prompt on polymarket.com)"
+        ),
+        Err(AppError::Auth(_)) => skip!("V2 auto-redeem", "skipped (no RPC)"),
+        Err(e) => fail!("V2 auto-redeem", format!("{}", e)),
     }
 
     // ── Data directory ───────────────────────────────────────────────────────

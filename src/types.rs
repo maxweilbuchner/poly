@@ -182,8 +182,8 @@ pub struct Position {
     /// True when the market is resolved and this position holds the winning outcome.
     /// Eligible for on-chain redemption via ConditionalTokens.redeemPositions().
     pub redeemable: bool,
-    /// Held on Polymarket Protocol V2: orders go to ExchangeV3, and redemption
-    /// (Router, not CTF) is left to polymarket.com.
+    /// Held on Polymarket Protocol V2: orders go to ExchangeV3, and winnings
+    /// are redeemed by Polymarket's AutoRedeemer, not by poly.
     pub protocol_v2: bool,
 }
 
@@ -192,6 +192,12 @@ impl Position {
     /// tokens stay in the wallet, so the API keeps listing the position.
     pub fn is_settled_loss(&self) -> bool {
         self.market_closed && self.won == Some(false)
+    }
+
+    /// A won Protocol V2 holding. Polymarket's AutoRedeemer pays these out;
+    /// poly sends no redemption for them.
+    pub fn auto_redeems(&self) -> bool {
+        self.protocol_v2 && self.won == Some(true)
     }
 }
 

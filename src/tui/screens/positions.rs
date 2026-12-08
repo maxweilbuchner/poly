@@ -396,7 +396,8 @@ fn build_position_items(
         pnl_color: Color,
         cur_color: Color,
         redeemable: bool,
-        protocol_v2: bool,
+        /// A won Protocol V2 holding: Polymarket's AutoRedeemer pays it out.
+        auto_redeem: bool,
         /// Single unified status: "won"/"lost"/"pending"/"Xd Yh left"/"Xh Ym left"/...
         status: String,
         status_color: Color,
@@ -409,9 +410,9 @@ fn build_position_items(
         .max()
         .unwrap_or(7);
 
-    // Reserve space for the [R] / [V2] badge if any row carries one.
-    let badge_width = if positions.iter().any(|p| p.protocol_v2) {
-        6
+    // Reserve space for the [R] / [auto] badge if any row carries one.
+    let badge_width = if positions.iter().any(|p| p.auto_redeems()) {
+        8
     } else if positions.iter().any(|p| p.redeemable) {
         5
     } else {
@@ -453,7 +454,7 @@ fn build_position_items(
                     theme::TEXT
                 },
                 redeemable: p.redeemable,
-                protocol_v2: p.protocol_v2,
+                auto_redeem: p.auto_redeems(),
                 status,
                 status_color,
             }
@@ -696,9 +697,8 @@ fn build_position_items(
                         .fg(theme::GREEN)
                         .add_modifier(Modifier::BOLD),
                 ));
-            } else if r.protocol_v2 {
-                // Protocol V2 holdings redeem through Router, on polymarket.com.
-                spans.push(Span::styled("  [V2]", Style::default().fg(theme::DIM)));
+            } else if r.auto_redeem {
+                spans.push(Span::styled("  [auto]", Style::default().fg(theme::DIM)));
             }
 
             ListItem::new(Line::from(spans))
@@ -1281,6 +1281,22 @@ mod tests {
             ),
         ];
         app
+    }
+
+    #[test]
+    fn won_protocol_v2_holding_is_marked_auto_redeemed() {
+        let mut app = app_with_positions();
+        app.positions[0] = Position {
+            market_closed: true,
+            won: Some(true),
+            protocol_v2: true,
+            ..app.positions[0].clone()
+        };
+        app.positions[1].protocol_v2 = true;
+        let rows = screen_rows(&mut app, 140, 42);
+        let marked: Vec<&String> = rows.iter().filter(|r| r.contains("[auto]")).collect();
+        assert_eq!(marked.len(), 1, "{}", rows.join("\n"));
+        assert!(marked[0].contains("Tristan Schoolkate"), "{}", marked[0]);
     }
 
     #[test]

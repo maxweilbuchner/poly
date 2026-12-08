@@ -363,14 +363,8 @@ pub fn print_positions(positions: &[Position]) {
 
 // ── Balance ───────────────────────────────────────────────────────────────────
 
-pub fn print_balance(balance: f64, allowance: f64) {
-    println!();
-    println!(
-        "  pUSD Balance  : {}",
-        format!("${:.2}", balance).green().bold()
-    );
-    println!(
-        "  CTF Allowance : {}",
+pub fn print_balance(balance: f64, allowance: f64, allowance_v2: f64) {
+    let shown = |allowance: f64| {
         if allowance > 1e18 {
             "Unlimited".green().to_string()
         } else if allowance >= 10.0 {
@@ -378,7 +372,14 @@ pub fn print_balance(balance: f64, allowance: f64) {
         } else {
             format!("${:.2} ⚠ low", allowance).yellow().to_string()
         }
+    };
+    println!();
+    println!(
+        "  pUSD Balance  : {}",
+        format!("${:.2}", balance).green().bold()
     );
+    println!("  CTF Allowance : {}", shown(allowance));
+    println!("  V2 Allowance  : {}", shown(allowance_v2));
     println!();
 }
 
