@@ -16,8 +16,15 @@
 # The `lru` unsoundness (RUSTSEC-2026-0002) came in via ratatui's internal
 # cache; the ratatui/crossterm bump cleared it. No longer present.
 
+# ── crypto-bigint 0.5 timing variability: DEFERRED (2026-12-08) ──────────────
+# RUSTSEC-2026-0387 reaches us only through alloy-signer -> k256 ->
+# elliptic-curve 0.13; the fix (crypto-bigint 0.7) needs elliptic-curve 0.14,
+# which alloy 2.1 does not use, and newer alloy needs a newer rustc than CI's.
+# poly signs orders locally, where nobody can time the signing operations.
+# Drop this entry when alloy moves to elliptic-curve 0.14.
+
 [advisories]
-ignore = []
+ignore = ["RUSTSEC-2026-0387"]
 
 # Unmaintained/unsound advisories are warnings (non-failing) by default and are
 # left visible in the audit output as a standing reminder of remaining upgrade
