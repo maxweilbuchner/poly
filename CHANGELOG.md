@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-08
+
+### Security
+- **Dependencies updated for published advisories.** The bundled SQLite is newer (rusqlite 0.43), and tokio, quinn-proto, rustix and others are at patched releases. One advisory in the signing library's big-integer code (RUSTSEC-2026-0387) waits for an alloy update; it concerns timing of local signing only.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added
@@ -418,7 +423,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...HEAD
+[0.10.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...v0.10.1
 [0.10.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...v0.10.0
 [0.9.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...v0.9.0
 [0.8.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...v0.8.0
