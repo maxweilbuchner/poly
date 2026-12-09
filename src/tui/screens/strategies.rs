@@ -413,6 +413,9 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             }
         }));
     }
+    if let Some(same) = &r.same_quotes {
+        lines.extend(labelled("Fills", &same.parts(), width, |_| text));
+    }
     if let Some(net) = &r.quoting {
         let mut parts = net.parts();
         parts.push("an estimate, not in the record above".to_string());
@@ -720,6 +723,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         committed: 0.0,
         accrued: 0.0,
         live_accrued: 0.0,
+        same_quotes: None,
         markouts: Vec::new(),
         quoted: Vec::new(),
         quoting: None,
@@ -1076,6 +1080,23 @@ mod tests {
         // The record itself is untouched by it.
         let row = text.lines().find(|l| l.contains("▸ quotes")).unwrap();
         assert!(row.contains("too short") && row.contains("+0.00"), "{row}");
+    }
+
+    #[test]
+    fn live_fills_are_set_against_the_tapes_for_the_same_quotes() {
+        let mut r = test_report("quotes", Mode::Live);
+        r.same_quotes = Some(crate::engine::ledger::SameQuotes {
+            since: "2026-12-09T10:00:00+00:00".into(),
+            quotes: 3,
+            live_shares: 2.0,
+            tape_shares: 18.0,
+        });
+        let mut app = app_with(vec![r]);
+        let text = terminal_text(&mut app, 140, 30);
+        assert!(
+            text.contains("Fills   exchange 2.00 sh · tape 18.00 sh · 3 quotes since 2026-12-09"),
+            "{text}"
+        );
     }
 
     #[test]

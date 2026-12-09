@@ -1193,3 +1193,69 @@ async fn a_ledger_from_before_live_quotes_gains_the_order_id_column() {
     drop(conn);
     ledger::open(&db).unwrap();
 }
+
+#[tokio::test]
+async fn the_tape_under_a_live_quote_is_counted_not_booked() {
+    let h = Harness::quoting_live().await;
+    h.tape(vec![print(TOKEN, 0.60, 4.0), print(TOKEN, 0.65, 100.0)])
+        .await;
+    let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    let order = &h.live_resting("a")[0];
+    // Up to the order's size, once: the second tick reads the same prints.
+    assert!(close(order.tape_filled, 6.0), "{order:?}");
+    assert!(close(order.filled, 0.0));
+    assert!(
+        h.live_positions("a").is_empty(),
+        "the exchange matched nothing"
+    );
+    assert!(h.positions("a").is_empty(), "nothing booked on paper");
+    assert!(h.resting("a").is_empty());
+    assert_eq!(h.requests_to("POST", "/order").await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_report_sets_live_fills_against_the_tapes_on_the_same_quotes() {
+    let h = Harness::quoting_live().await;
+    h.tape(vec![print(TOKEN, 0.60, 100.0)]).await;
+    h.order_reads("LIVE", 2.0, 5, None).await;
+    let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let report = engine::report(&h.paths, &[], chrono::Utc::now())
+        .unwrap()
+        .remove(0);
+    let same = report.same_quotes.expect("a live book");
+    assert_eq!(same.quotes, 1);
+    assert!(close(same.live_shares, 2.0) && close(same.tape_shares, 6.0));
+}
+
+#[tokio::test]
+async fn the_days_live_estimates_name_their_market() {
+    let h = Harness::quoting_live().await;
+    let conn = ledger::open(&h.paths.db).unwrap();
+    conn.execute("UPDATE intents SET label = 'Will it rain? — Yes'", [])
+        .unwrap();
+    let now = chrono::Utc::now();
+    let accrual = |usd| poly::engine::strategy::Accrual {
+        condition_id: "0xc".into(),
+        usd,
+        note: "estimate".into(),
+    };
+    ledger::record_accruals(&conn, "a", Mode::Live, &[accrual(1.25)], now).unwrap();
+    ledger::record_accruals(&conn, "a", Mode::Paper, &[accrual(9.0)], now).unwrap();
+
+    let day = now.format("%Y-%m-%d").to_string();
+    let estimated = ledger::live_estimates_on(&conn, &day).unwrap();
+    assert_eq!(estimated.len(), 1, "paper estimates are not payouts' match");
+    assert_eq!(estimated[0].question, "Will it rain?");
+    assert!(close(estimated[0].usd, 1.25));
+    assert!(ledger::live_estimates_on(&conn, "2020-01-01")
+        .unwrap()
+        .is_empty());
+}

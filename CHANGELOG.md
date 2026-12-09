@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Live resting orders: `rewards` (and `follow` with `rest_mins`) can trade live.** A live strategy's quotes rest on the exchange as orders that expire after an hour, so quotes left behind when the engine stops come off the book on their own; the engine renews them while it runs. Each tick it books what matched at the order's price, closes orders the exchange closed and cancels quotes no longer asked for on the exchange. `poly engine report` and the Strategies tab show the reward estimate for live quotes next to the paper one, to check against `poly rewards`.
+- **Live quotes are compared with paper on the same quotes.** For each live quote the engine counts what the trade tape would have filled by the paper rule. `poly engine report` (LIVE QUOTES) and the Strategies tab ("Fills") show that next to what the exchange actually filled. `poly rewards --date` adds an ESTIMATED column for each market and lists markets that were estimated but not paid.
 
 ### Changed
 - **The Strategies tab hides strategies that are off.** The panel title counts them, and `o` shows or hides them. A strategy you switch off with `m` drops out of the list.

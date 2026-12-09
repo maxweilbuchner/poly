@@ -280,7 +280,7 @@ A live strategy places fill-or-kill or immediate-or-cancel orders under the same
 
 A strategy can also quote: a GTC order rests on a paper book. It takes whatever the real book offers inside its limit when it is placed (at the taker fee) and the rest waits. Each tick the engine reads the market's real trades, and a resting buy fills when a trade prints below its price, a resting sell when one prints above — at the order's own price and without a fee, as a maker's. A trade at exactly the order's price does not fill it, since its place in the queue is unknown — unless the strategy asks for the pessimistic reading, as `rewards` does. A quote rests for as long as its strategy keeps asking for it; it is cancelled when the strategy stops, changes mode or is switched off, and when its market resolves. Cash promised to resting buys counts against the limits.
 
-A live strategy's quotes rest on the exchange instead. Each one is placed to expire an hour later, so quotes left behind when the engine stops leave the book within the hour. While it runs, the engine renews a quote once it expires. Each tick it reads every live order's status, books what matched at the order's price without a fee, and closes the orders the exchange has closed. A cancel goes to the exchange first. If the exchange refuses it, the order stays on the books and the next tick tries again. Leaving live trading (`m`, or `K` for all) cancels the strategy's quotes on the exchange.
+A live strategy's quotes rest on the exchange instead. Each one is placed to expire an hour later, so quotes left behind when the engine stops leave the book within the hour. While it runs, the engine renews a quote once it expires. Each tick it reads every live order's status, books what matched at the order's price without a fee, and closes the orders the exchange has closed. A cancel goes to the exchange first. If the exchange refuses it, the order stays on the books and the next tick tries again. Leaving live trading (`m`, or `K` for all) cancels the strategy's quotes on the exchange. For each live quote the engine also counts how much the trade tape would have filled it, by the paper rule. That count is never booked: it is there to compare with the exchange's real fills on the same quote over the same time. Both count only while the quote rests: once the exchange closes it (filled, cancelled or expired), the tape count stops too. The tape includes the quote's own fills.
 
 The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; two ship:
 
@@ -344,7 +344,29 @@ max_event_exposure_usd = 60
 max_total_exposure_usd = 2000
 ```
 
-Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The quoted markets' pools are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Set live, it quotes on the exchange. `poly engine report` then lists LIVE REWARDS, and the Strategies tab shows a "Payout" line: the same estimate for the live quotes, to set against what `poly rewards --date <day>` reports as actually paid.
+Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The quoted markets' pools are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Set live, it quotes on the exchange. `poly engine report` then lists LIVE QUOTES, and the Strategies tab shows "Payout" and "Fills" lines:
+- the reward estimate for the live quotes;
+- the shares the exchange filled, next to the shares the tape would have filled on paper.
+
+`poly rewards --date <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
+
+A pilot is an ordinary book with tight limits. For example, one or two markets at minimum size:
+
+```toml
+[[strategy]]
+id = "rewards-pilot"
+kind = "rewards"
+
+[strategy.params]
+max_markets = 2
+max_min_size = 20
+
+[strategy.risk]
+per_order_usd = 20
+max_total_exposure_usd = 60
+max_market_exposure_usd = 40
+max_event_exposure_usd = 40
+```
 
 ## Configuration
 

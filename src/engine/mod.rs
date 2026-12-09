@@ -675,12 +675,21 @@ async fn fill_resting(
                 continue;
             }
         };
-        // Live orders fill as the exchange says, not as the tape suggests.
-        for order in ledger::open_resting_in(conn, &condition_id)?
-            .into_iter()
-            .filter(|o| o.mode == Mode::Paper)
-        {
+        for order in ledger::open_resting_in(conn, &condition_id)? {
             let touch = at_touch.contains(order.strategy.as_str());
+            // A live order fills as the exchange says. What the tape would
+            // have filled of it is only counted, to set the two side by side.
+            if order.mode == Mode::Live {
+                let counted = RestingOrder {
+                    filled: order.tape_filled,
+                    ..order.clone()
+                };
+                let (size, mark) = broker::tape_fill(&counted, &trades, touch);
+                if size > 0.0 || mark > order.tape_ts {
+                    ledger::count_tape(conn, order.id, size, mark)?;
+                }
+                continue;
+            }
             let (size, mark) = broker::tape_fill(&order, &trades, touch);
             if size > 0.0 {
                 ledger::fill_resting(conn, order.id, size, mark, Utc::now())?;
@@ -789,6 +798,9 @@ pub struct StrategyReport {
     /// The same estimate for its live quotes: what the exchange's real
     /// payouts (`poly rewards`) check it against.
     pub live_accrued: f64,
+    /// What the exchange filled of its live quotes against what the tape
+    /// says paper would have; `None` until it quotes live.
+    pub same_quotes: Option<ledger::SameQuotes>,
     /// How its paper fills stood an hour and a day on. Not part of `stats`.
     pub markouts: Vec<ledger::Markout>,
     /// The markets it quoted on paper, and what they add up to. `None` for
@@ -926,6 +938,7 @@ pub fn report(
                 committed,
                 accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
                 live_accrued: ledger::accrued(&conn, &id, Mode::Live)?,
+                same_quotes: ledger::same_quotes(&conn, &id)?,
                 markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
                 quoting: QuotingNet::of(&quoted),
                 quoted,

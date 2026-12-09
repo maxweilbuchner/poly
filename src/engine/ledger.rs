@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS resting (
     tape_ts      INTEGER NOT NULL,
     status       TEXT NOT NULL,
     closed_at    TEXT,
-    order_id     TEXT
+    order_id     TEXT,
+    tape_filled  REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS resting_open ON resting (strategy, mode) WHERE status = 'open';
 CREATE TABLE IF NOT EXISTS accruals (
@@ -137,12 +138,17 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch(SCHEMA)?;
-    // Ledgers from before live resting orders lack the exchange's order id.
-    let has_order_id = conn
-        .prepare("SELECT 1 FROM pragma_table_info('resting') WHERE name = 'order_id'")?
-        .exists([])?;
-    if !has_order_id {
-        conn.execute_batch("ALTER TABLE resting ADD COLUMN order_id TEXT")?;
+    // Ledgers from before live resting orders lack their columns.
+    for (column, decl) in [
+        ("order_id", "TEXT"),
+        ("tape_filled", "REAL NOT NULL DEFAULT 0"),
+    ] {
+        let has = conn
+            .prepare("SELECT 1 FROM pragma_table_info('resting') WHERE name = ?1")?
+            .exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE resting ADD COLUMN {column} {decl}"))?;
+        }
     }
     Ok(conn)
 }
@@ -411,6 +417,9 @@ pub struct RestingOrder {
     pub mode: Mode,
     /// The exchange's id for a live order.
     pub order_id: Option<String>,
+    /// Of a live order: the shares the trade tape would have filled, as
+    /// paper counts them. Counted only, never booked.
+    pub tape_filled: f64,
     pub token_id: String,
     pub condition_id: String,
     pub side: Side,
@@ -432,7 +441,7 @@ impl RestingOrder {
 }
 
 const RESTING_COLUMNS: &str = "id, strategy, token_id, condition_id, side, price, size, filled, \
-                               label, tape_ts, ts, mode, order_id";
+                               label, tape_ts, ts, mode, order_id, tape_filled";
 
 fn resting_row(r: &rusqlite::Row) -> rusqlite::Result<RestingOrder> {
     Ok(RestingOrder {
@@ -444,6 +453,7 @@ fn resting_row(r: &rusqlite::Row) -> rusqlite::Result<RestingOrder> {
             Mode::Paper
         },
         order_id: r.get(12)?,
+        tape_filled: r.get(13)?,
         token_id: r.get(2)?,
         condition_id: r.get(3)?,
         side: if r.get::<_, String>(4)? == "SELL" {
@@ -613,6 +623,16 @@ pub fn fill_resting(
     tx.commit()
 }
 
+/// Counts `size` more shares the tape would have filled of live order `id`
+/// and moves its tape mark to `tape_ts`.
+pub fn count_tape(conn: &Connection, id: i64, size: f64, tape_ts: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE resting SET tape_filled = tape_filled + ?1, tape_ts = ?2 WHERE id = ?3",
+        params![size, tape_ts, id],
+    )?;
+    Ok(())
+}
+
 /// Moves a resting order's tape mark without a fill.
 pub fn mark_tape(conn: &Connection, id: i64, tape_ts: i64) -> rusqlite::Result<()> {
     conn.execute(
@@ -700,6 +720,89 @@ pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resul
 }
 
 // ── Quoting: estimated income against fills ───────────────────────────────────
+
+/// What every live strategy together estimates one market earned on one
+/// day: the figure an actual payout is checked against.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct EstimatedReward {
+    pub condition_id: String,
+    /// The market's question, from its latest intent.
+    pub question: String,
+    pub usd: f64,
+}
+
+/// The live reward estimates of UTC day `day` (YYYY-MM-DD), largest first.
+pub fn live_estimates_on(conn: &Connection, day: &str) -> rusqlite::Result<Vec<EstimatedReward>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.condition_id, SUM(a.usd),
+                (SELECT label FROM intents i WHERE i.condition_id = a.condition_id
+                 ORDER BY i.id DESC LIMIT 1)
+         FROM accruals a WHERE a.mode = ?1 AND a.day = ?2
+         GROUP BY a.condition_id ORDER BY 2 DESC",
+    )?;
+    let rows = stmt.query_map(params![Mode::Live.as_str(), day], |r| {
+        let condition_id: String = r.get(0)?;
+        // A quote's label is "question — outcome".
+        let label: Option<String> = r.get(2)?;
+        let question = label
+            .and_then(|l| l.rsplit_once(" — ").map(|(q, _)| q.to_string()))
+            .unwrap_or_else(|| condition_id.clone());
+        Ok(EstimatedReward {
+            condition_id,
+            question,
+            usd: r.get(1)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// A live strategy's quotes on the exchange: what the exchange filled of
+/// them against what the trade tape says paper would have, order by order
+/// over the same time on the book.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SameQuotes {
+    /// When its first live quote was placed.
+    pub since: String,
+    pub quotes: u64,
+    pub live_shares: f64,
+    pub tape_shares: f64,
+}
+
+impl SameQuotes {
+    /// The comparison in short clauses, for the report and the TUI.
+    pub fn parts(&self) -> Vec<String> {
+        vec![
+            format!("exchange {:.2} sh", self.live_shares),
+            format!("tape {:.2} sh", self.tape_shares),
+            format!(
+                "{} quote{} since {}",
+                self.quotes,
+                if self.quotes == 1 { "" } else { "s" },
+                self.since.get(..10).unwrap_or(&self.since)
+            ),
+        ]
+    }
+}
+
+/// [`SameQuotes`] for `strategy`; `None` before it ever quoted live.
+pub fn same_quotes(conn: &Connection, strategy: &str) -> rusqlite::Result<Option<SameQuotes>> {
+    conn.query_row(
+        "SELECT MIN(ts), COUNT(*), COALESCE(SUM(filled), 0), COALESCE(SUM(tape_filled), 0)
+         FROM resting WHERE strategy = ?1 AND mode = ?2",
+        params![strategy, Mode::Live.as_str()],
+        |r| {
+            let Some(since) = r.get::<_, Option<String>>(0)? else {
+                return Ok(None);
+            };
+            Ok(Some(SameQuotes {
+                since,
+                quotes: r.get::<_, i64>(1)? as u64,
+                live_shares: r.get(2)?,
+                tape_shares: r.get(3)?,
+            }))
+        },
+    )
+}
 
 /// One market a strategy quoted: what it estimates it earned there and
 /// what its fills there came to.

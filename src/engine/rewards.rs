@@ -884,6 +884,7 @@ mod tests {
                 strategy: "book".into(),
                 mode: crate::engine::Mode::Paper,
                 order_id: None,
+                tape_filled: 0.0,
                 token_id: q.token_id.clone(),
                 condition_id: q.condition_id.clone(),
                 side: q.side,

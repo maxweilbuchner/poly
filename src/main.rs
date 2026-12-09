@@ -852,14 +852,31 @@ async fn cmd_rewards(client: &PolyClient, date: Option<String>, json: bool) -> c
         display::print_info(&format!("Fetching liquidity rewards for {date}…"));
     }
     let earned = client.get_reward_earnings(&date).await?;
+    // What the engine's live quotes estimated for the day, if it ever ran.
+    let db = engine::EnginePaths::default().db;
+    // Unreadable, the payouts still show, without an estimate.
+    let estimated = if db.exists() {
+        engine::ledger::open(&db)
+            .and_then(|conn| engine::ledger::live_estimates_on(&conn, &date))
+            .unwrap_or_else(|e| {
+                tracing::warn!("rewards: engine estimates unavailable: {e}");
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "date": date, "markets": earned }))
-                .map_err(AppError::other)?
+            serde_json::to_string_pretty(&serde_json::json!({
+                "date": date,
+                "markets": earned,
+                "estimated": estimated,
+            }))
+            .map_err(AppError::other)?
         );
     } else {
-        display::print_reward_earnings(&date, &earned);
+        display::print_reward_earnings(&date, &earned, &estimated);
     }
     Ok(())
 }

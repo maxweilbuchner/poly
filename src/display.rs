@@ -168,41 +168,113 @@ pub fn print_order_book(book: &OrderBook, outcome_name: &str) {
 
 // ── Orders list ───────────────────────────────────────────────────────────────
 
-pub fn print_reward_earnings(date: &str, earned: &[crate::types::RewardEarning]) {
-    if earned.is_empty() {
+/// One market of `poly rewards`: what it paid, and what the engine's live
+/// quotes estimated it would.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RewardRow {
+    pub question: String,
+    /// `None` for a market that paid nothing.
+    pub share_pct: Option<f64>,
+    pub usd: f64,
+    /// `None` without a live estimate for the market.
+    pub estimated: Option<f64>,
+}
+
+/// The paid markets in payout order, each with its estimate, then the
+/// markets estimated but not paid.
+pub fn reward_rows(
+    earned: &[crate::types::RewardEarning],
+    estimated: &[crate::engine::ledger::EstimatedReward],
+) -> Vec<RewardRow> {
+    let estimate = |cid: &str| {
+        estimated
+            .iter()
+            .find(|e| e.condition_id == cid)
+            .map(|e| e.usd)
+    };
+    let mut rows: Vec<RewardRow> = earned
+        .iter()
+        .map(|e| RewardRow {
+            question: e.question.clone(),
+            share_pct: Some(e.share_pct),
+            usd: e.usd,
+            estimated: estimate(&e.condition_id),
+        })
+        .collect();
+    rows.extend(
+        estimated
+            .iter()
+            .filter(|e| !earned.iter().any(|p| p.condition_id == e.condition_id))
+            .map(|e| RewardRow {
+                question: e.question.clone(),
+                share_pct: None,
+                usd: 0.0,
+                estimated: Some(e.usd),
+            }),
+    );
+    rows
+}
+
+pub fn print_reward_earnings(
+    date: &str,
+    earned: &[crate::types::RewardEarning],
+    estimated: &[crate::engine::ledger::EstimatedReward],
+) {
+    let rows = reward_rows(earned, estimated);
+    if rows.is_empty() {
         println!(
             "{}",
             format!("No liquidity rewards earned on {date}.").yellow()
         );
         return;
     }
+    let est = !estimated.is_empty();
+    let est_col = |v: String| {
+        if est {
+            format!("  {v:>9}")
+        } else {
+            String::new()
+        }
+    };
+    let width = if est { 91 } else { 80 };
     println!(
-        "{:<60}  {:>7}  {:>9}",
+        "{:<60}  {:>7}  {:>9}{}",
         "MARKET".bold(),
         "SHARE".bold(),
-        "EARNED".bold()
+        "EARNED".bold(),
+        est_col("ESTIMATED".bold().to_string())
     );
-    println!("{}", "─".repeat(80).dimmed());
-    for e in earned {
+    println!("{}", "─".repeat(width).dimmed());
+    for r in &rows {
         println!(
-            "{:<60}  {:>6.1}%  {:>9}",
-            truncate(&e.question, 60),
-            e.share_pct,
-            format!("${:.2}", e.usd)
+            "{:<60}  {:>7}  {:>9}{}",
+            truncate(&r.question, 60),
+            r.share_pct.map_or("—".to_string(), |s| format!("{s:.1}%")),
+            format!("${:.2}", r.usd),
+            est_col(r.estimated.map_or("—".to_string(), |v| format!("${v:.2}")))
         );
     }
-    let total: f64 = earned.iter().map(|e| e.usd).sum();
-    println!("{}", "─".repeat(80).dimmed());
+    let total: f64 = rows.iter().map(|r| r.usd).sum();
+    let total_est: f64 = rows.iter().filter_map(|r| r.estimated).sum();
+    let paid = earned.len();
+    println!("{}", "─".repeat(width).dimmed());
     println!(
-        "{:<60}  {:>7}  {:>9}",
+        "{:<60}  {:>7}  {:>9}{}",
         format!(
-            "{} market{} on {date}",
-            earned.len(),
-            if earned.len() == 1 { "" } else { "s" }
+            "{paid} market{} paid on {date}",
+            if paid == 1 { "" } else { "s" }
         ),
         "",
-        format!("${total:.2}").bold()
+        format!("${total:.2}").bold(),
+        est_col(format!("${total_est:.2}"))
     );
+    if est {
+        println!(
+            "{}",
+            "ESTIMATED is the engine's own estimate for its live quotes that day; — means none."
+                .dimmed()
+        );
+    }
 }
 
 pub fn print_orders(orders: &[Order]) {
@@ -643,19 +715,23 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
                 .dimmed()
         );
     }
-    if reports.iter().any(|r| r.live_accrued > 0.0) {
+    let live: Vec<_> = reports
+        .iter()
+        .filter(|r| r.live_accrued > 0.0 || r.same_quotes.is_some())
+        .collect();
+    if !live.is_empty() {
         println!();
-        println!("{}", "LIVE REWARDS".bold());
-        for r in reports.iter().filter(|r| r.live_accrued > 0.0) {
-            println!(
-                "{:<20}  {:+.2} est. for the live quotes",
-                truncate(&r.id, 20),
-                r.live_accrued
-            );
+        println!("{}", "LIVE QUOTES".bold());
+        for r in live {
+            let mut parts = vec![format!("{:+.2} est. rewards", r.live_accrued)];
+            if let Some(same) = &r.same_quotes {
+                parts.push(format!("fills: {}", same.parts().join(", ")));
+            }
+            println!("{:<20}  {}", truncate(&r.id, 20), parts.join("  ·  "));
         }
         println!(
             "{}",
-            "The estimate for quotes on the exchange; `poly rewards --date <day>` shows what was paid."
+            "Quotes on the exchange: the reward estimate (`poly rewards --date <day>` shows what was paid), and the shares the exchange filled against those the tape would have filled on paper. The tape includes our own fills."
                 .dimmed()
         );
     }
@@ -723,5 +799,49 @@ fn format_pnl_pct(v: f64) -> String {
         format!("{:>+.1}%", v).green().to_string()
     } else {
         format!("{:>+.1}%", v).red().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::ledger::EstimatedReward;
+    use crate::types::RewardEarning;
+
+    #[test]
+    fn reward_rows_set_payouts_against_the_live_estimate() {
+        let earned = vec![RewardEarning {
+            condition_id: "0xa".into(),
+            question: "A?".into(),
+            usd: 1.5,
+            share_pct: 40.0,
+        }];
+        let estimated = vec![
+            EstimatedReward {
+                condition_id: "0xa".into(),
+                question: "A?".into(),
+                usd: 3.0,
+            },
+            EstimatedReward {
+                condition_id: "0xb".into(),
+                question: "B?".into(),
+                usd: 2.0,
+            },
+        ];
+        let rows = reward_rows(&earned, &estimated);
+        let flat: Vec<_> = rows
+            .iter()
+            .map(|r| (r.question.as_str(), r.share_pct, r.usd, r.estimated))
+            .collect();
+        assert_eq!(
+            flat,
+            [
+                ("A?", Some(40.0), 1.5, Some(3.0)),
+                // Estimated but not paid.
+                ("B?", None, 0.0, Some(2.0)),
+            ]
+        );
+        // Without a live estimate the rows are the payouts alone.
+        assert_eq!(reward_rows(&earned, &[])[0].estimated, None);
     }
 }

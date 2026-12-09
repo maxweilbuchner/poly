@@ -403,6 +403,7 @@ mod tests {
             strategy: "s".into(),
             mode: Mode::Paper,
             order_id: None,
+            tape_filled: 0.0,
             token_id: "yes".into(),
             condition_id: "0xc".into(),
             side,
