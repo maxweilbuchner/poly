@@ -320,10 +320,13 @@ impl Rewards {
             && m.min_size <= self.params.max_min_size
             && m.max_spread > 0.0
             && m.tokens.iter().all(|(t, _)| !ctx.entered.contains(t))
-            && m.end_date
-                .as_deref()
-                .and_then(|end| days_to_end(end, ctx.now))
-                .is_some_and(|days| days >= self.params.min_days_to_end)
+            && self.ends_in_time(m.end_date.as_deref(), ctx.now)
+    }
+
+    /// Whether a market ending at `end` ends late enough to quote.
+    fn ends_in_time(&self, end: Option<&str>, now: DateTime<Utc>) -> bool {
+        end.and_then(|end| days_to_end(end, now))
+            .is_some_and(|days| days >= self.params.min_days_to_end)
     }
 
     /// Looks at one candidate: its book, last trade and tick. `Ok(None)`
@@ -366,6 +369,17 @@ impl Rewards {
         if self.quotes(&q, &others).is_none() {
             return Ok(None);
         }
+        // The list's end date is its event's: a market of the event can end
+        // tonight. Its own end is what counts, from here on too.
+        let end = ctx
+            .client
+            .get_market_end(&q.market.condition_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !self.ends_in_time(end.as_deref(), ctx.now) {
+            return Ok(None);
+        }
+        q.market.end_date = end;
         q.seen = Some((book, trades));
         Ok(Some(q))
     }
@@ -408,11 +422,16 @@ impl Rewards {
                 }
                 async move {
                     match current {
-                        Some(q) => Ok(Some(Quoted {
-                            market: market.clone(),
-                            seen: None,
-                            ..q.clone()
-                        })),
+                        Some(q) => Ok(this
+                            .ends_in_time(q.market.end_date.as_deref(), ctx.now)
+                            .then(|| Quoted {
+                                market: RewardMarket {
+                                    end_date: q.market.end_date.clone(),
+                                    ..market.clone()
+                                },
+                                seen: None,
+                                ..q.clone()
+                            })),
                         None if probe => this.probe(ctx, market.clone()).await,
                         None => Ok(None),
                     }

@@ -67,6 +67,16 @@ impl Harness {
             )
             .mount(&server)
             .await;
+        // Every market ends with its event unless a test says otherwise.
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{ "endDate": "2099-06-01T00:00:00Z" }])),
+            )
+            .with_priority(10)
+            .mount(&server)
+            .await;
         let dir = tempfile::tempdir().unwrap();
         let paths = EnginePaths::under(dir.path(), dir.path());
         Self {
@@ -156,6 +166,28 @@ fn yes_and_no(id: &str, yes: f64, no: f64) -> Vec<(String, f64)> {
 }
 
 // ── selection and quoting ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_market_ending_long_before_its_event_is_not_quoted() {
+    let h = Harness::start(vec![market("m1", "e1", 100.0), market("m2", "e2", 50.0)]).await;
+    h.quiet("m1").await;
+    h.quiet("m2").await;
+    // The list gives m1 its event's end, in 2099; m1 itself ends tomorrow.
+    let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "m1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!([{ "endDate": tomorrow }])),
+        )
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    h.run(rewards("max_markets = 1\nmin_days_to_end = 30", 50), 1, 0)
+        .await;
+
+    assert_eq!(h.quotes(), yes_and_no("m2", 0.47, 0.47));
+}
 
 #[tokio::test]
 async fn a_one_market_book_looks_past_the_contested_markets_at_the_top() {

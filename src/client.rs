@@ -1112,6 +1112,21 @@ impl PolyClient {
         Ok(markets)
     }
 
+    /// When market `condition_id` itself ends (Gamma `endDate`, RFC 3339).
+    /// The CLOB's reward list gives its event's end, which can be months
+    /// later. `None` for a market Gamma doesn't list as open.
+    pub async fn get_market_end(&self, condition_id: &str) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct End {
+            #[serde(rename = "endDate", default)]
+            end_date: Option<String>,
+        }
+        Ok(self
+            .gamma_market_by_condition::<End>(condition_id, false)
+            .await?
+            .and_then(|m| m.end_date))
+    }
+
     /// Fetch a single market by its condition ID (hex string), open or closed.
     pub async fn get_market_by_id(&self, condition_id: &str) -> Result<Option<Market>> {
         let gm: GammaMarket = match self.gamma_market_by_condition(condition_id, false).await? {
