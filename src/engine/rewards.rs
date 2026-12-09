@@ -330,10 +330,10 @@ impl Rewards {
         ctx: &TickContext,
         market: RewardMarket,
     ) -> Result<Option<Quoted>, String> {
-        let first = &market.tokens[0].0;
+        let (first, second) = (market.tokens[0].0.clone(), market.tokens[1].0.clone());
         let book = ctx
             .client
-            .get_order_book(first)
+            .get_order_book(&first)
             .await
             .map_err(|e| e.to_string())?;
         let trades = ctx
@@ -343,20 +343,23 @@ impl Rewards {
             .map_err(|e| e.to_string())?;
         let Some(anchor) = fair_value(
             &trades,
-            first,
+            &first,
             ctx.now.timestamp(),
             self.params.max_anchor_age_days,
         ) else {
             return Ok(None);
         };
-        let tick = ctx.client.get_tick_size(first).await.unwrap_or(0.01);
+        let tick = ctx.client.get_tick_size(&first).await.unwrap_or(0.01);
         let mut q = Quoted {
             market,
             tick,
             anchor,
             seen: None,
         };
-        if self.quotes(&q, &book).is_none() {
+        // Our own live quotes, left by an earlier run, compete with nobody.
+        // The book passed on stays whole: quoting takes them out itself.
+        let others = without_own(book.clone(), &first, &second, &ctx.resting);
+        if self.quotes(&q, &others).is_none() {
             return Ok(None);
         }
         q.seen = Some((book, trades));

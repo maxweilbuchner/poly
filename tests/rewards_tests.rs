@@ -158,6 +158,38 @@ fn yes_and_no(id: &str, yes: f64, no: f64) -> Vec<(String, f64)> {
 // ── selection and quoting ─────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn after_a_restart_its_own_live_quotes_are_no_competitor() {
+    let h = Harness::start(vec![market("m1", "e1", 100.0), market("m2", "e2", 50.0)]).await;
+    h.quiet("m1").await;
+    h.quiet("m2").await;
+    h.run(rewards("max_markets = 1", 50), 1, 0).await;
+    assert_eq!(h.quotes(), yes_and_no("m1", 0.47, 0.47));
+
+    // The last run left those quotes on the exchange, where the book shows
+    // them: a bid of 0.47 and, for the buy of No, an ask of 0.53.
+    let conn = ledger::open(&h.paths.db).unwrap();
+    conn.execute_batch(
+        "UPDATE resting SET mode = 'live', order_id = 'o' || id; UPDATE intents SET mode = 'live';",
+    )
+    .unwrap();
+    engine::set_mode(&h.paths.state, "book", Mode::Live).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/book"))
+        .and(query_param("token_id", "m1-yes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "bids": [{ "price": "0.47", "size": "20" }, { "price": "0.33", "size": "80" }],
+            "asks": [{ "price": "0.53", "size": "20" }, { "price": "0.67", "size": "80" }],
+        })))
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    h.run(rewards("max_markets = 1", 50), 1, 0).await;
+
+    // It keeps m1: nothing new is placed, in m2 or anywhere.
+    assert_eq!(h.statuses(), ["resting", "resting"]);
+}
+
+#[tokio::test]
 async fn an_unquoted_reward_market_gets_a_quote_on_each_side() {
     let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
     h.quiet("m1").await;
