@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Orders with an expiry are sent as GTD.** `poly buy`/`poly sell --expiry` orders now carry the order type the exchange requires for an expiration.
 
 ### Fixed
+- **A small `rewards` book finds markets to quote.** It looked at only 8 candidates per market wanted, all of them contested at the top of the list, and then waited 6 hours. Every book now looks at 200 or more.
 - **A restarted `rewards` book keeps its live markets.** After a restart its own quotes still resting on the exchange counted as a competitor, so it dropped the market, cancelled them and quoted a smaller pool.
 - **Open orders show up again, and `poly cancel-all` cancels them.** The exchange now sends an order's creation time as a number, so every list of open orders came back empty. `poly orders`, `poly export orders` and the TUI showed none, and `poly cancel-all` and the per-market cancel answered "No open orders" without cancelling anything.
 

@@ -158,6 +158,30 @@ fn yes_and_no(id: &str, yes: f64, no: f64) -> Vec<(String, f64)> {
 // ── selection and quoting ─────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn a_one_market_book_looks_past_the_contested_markets_at_the_top() {
+    let mut list: Vec<_> = (0..20)
+        .map(|i| market(&format!("c{i}"), &format!("ec{i}"), 200.0 - i as f64))
+        .collect();
+    list.push(market("m1", "e1", 50.0));
+    let h = Harness::start(list).await;
+    for i in 0..20 {
+        let id = format!("c{i}");
+        // Someone quotes 80 shares a cent from the last trade.
+        h.book(&id, 0.49, 0.67).await;
+        h.tape(
+            &id,
+            vec![print(&id, &format!("{id}-yes"), 0.50, 3600)],
+            None,
+        )
+        .await;
+    }
+    h.quiet("m1").await;
+    h.run(rewards("max_markets = 1", 50), 1, 0).await;
+
+    assert_eq!(h.quotes(), yes_and_no("m1", 0.47, 0.47));
+}
+
+#[tokio::test]
 async fn after_a_restart_its_own_live_quotes_are_no_competitor() {
     let h = Harness::start(vec![market("m1", "e1", 100.0), market("m2", "e2", 50.0)]).await;
     h.quiet("m1").await;

@@ -278,6 +278,10 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
 /// Candidates looked at per pass, per market wanted: each costs a book, a
 /// tape and a tick-size request.
 const CHECKS_PER_MARKET: usize = 8;
+/// Candidates looked at per pass however few markets are wanted: the
+/// best-paying markets are mostly contested, so a small book has to look as
+/// far down the list as a large one.
+const MIN_CHECKS: usize = 200;
 /// Candidates looked at together. A batch is read in full even when its
 /// first markets already fill the set, so it stays small.
 const PROBE_BATCH: usize = 8;
@@ -383,7 +387,7 @@ impl Rewards {
             .filter(|m| m.tokens.iter().any(|(t, _)| ctx.entered.contains(t)))
             .map(event_key)
             .collect();
-        let mut checks = self.params.max_markets * CHECKS_PER_MARKET;
+        let mut checks = (self.params.max_markets * CHECKS_PER_MARKET).max(MIN_CHECKS);
         let mut failed = 0;
         let candidates: Vec<RewardMarket> =
             list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
