@@ -89,6 +89,19 @@ fn extract_data_array(v: serde_json::Value) -> Vec<serde_json::Value> {
     }
 }
 
+/// An order's `created_at` as RFC 3339 text: the CLOB sends unix seconds.
+fn created_at_text(v: Option<serde_json::Value>) -> String {
+    match v {
+        Some(serde_json::Value::Number(n)) => n
+            .as_i64()
+            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .map(|t| t.to_rfc3339())
+            .unwrap_or_default(),
+        Some(serde_json::Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
 const GAMMA_API: &str = "https://gamma-api.polymarket.com";
 const CLOB_API: &str = "https://clob.polymarket.com";
 const DATA_API: &str = "https://data-api.polymarket.com";
@@ -1400,7 +1413,7 @@ impl PolyClient {
             outcome: Option<String>,
             market: Option<String>,
             #[serde(rename = "created_at", default)]
-            created_at: Option<String>,
+            created_at: Option<serde_json::Value>,
         }
 
         // CLOB may return a bare array or a paginated {"data": [...], "next_cursor": "..."}.
@@ -1425,7 +1438,7 @@ impl PolyClient {
                     status: parse_order_status(o.status.as_deref()),
                     outcome: o.outcome.unwrap_or_default(),
                     market: o.market.unwrap_or_default(),
-                    created_at: o.created_at.unwrap_or_default(),
+                    created_at: created_at_text(o.created_at),
                 })
             })
             .collect())
@@ -1465,7 +1478,7 @@ impl PolyClient {
             outcome: Option<String>,
             market: Option<String>,
             #[serde(rename = "created_at", default)]
-            created_at: Option<String>,
+            created_at: Option<serde_json::Value>,
         }
 
         let body: serde_json::Value = resp.json().await?;
@@ -1489,7 +1502,7 @@ impl PolyClient {
                     status: parse_order_status(o.status.as_deref()),
                     outcome: o.outcome.unwrap_or_default(),
                     market: o.market.unwrap_or_default(),
-                    created_at: o.created_at.unwrap_or_default(),
+                    created_at: created_at_text(o.created_at),
                 })
             })
             .take(limit)

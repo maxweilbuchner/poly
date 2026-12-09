@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Strategies tab hides strategies that are off.** The panel title counts them, and `o` shows or hides them. A strategy you switch off with `m` drops out of the list.
 - **Orders with an expiry are sent as GTD.** `poly buy`/`poly sell --expiry` orders now carry the order type the exchange requires for an expiration.
 
+### Fixed
+- **Open orders show up again, and `poly cancel-all` cancels them.** The exchange now sends an order's creation time as a number, so every list of open orders came back empty. `poly orders`, `poly export orders` and the TUI showed none, and `poly cancel-all` and the per-market cancel answered "No open orders" without cancelling anything.
+
 ## [0.10.1] - 2026-12-08
 
 ### Security

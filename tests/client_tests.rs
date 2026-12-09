@@ -1701,3 +1701,40 @@ async fn test_get_reward_earnings_needs_credentials() {
     let c = client(&server.uri(), &server.uri(), &server.uri());
     assert!(c.get_reward_earnings("2026-11-11").await.is_err());
 }
+
+#[tokio::test]
+async fn test_open_orders_read_the_numeric_created_at_the_clob_sends() {
+    let server = MockServer::start().await;
+    // Trimmed from a live `/data/orders?status=live` response (2026-12-09).
+    let order = serde_json::json!({
+        "asset_id": TEST_TOKEN_ID,
+        "created_at": 1796826305,
+        "expiration": "1796826603",
+        "id": "0xabc",
+        "market": "0xdbe9",
+        "order_type": "GTD",
+        "original_size": "5",
+        "outcome": "Yes",
+        "price": "0.2",
+        "side": "BUY",
+        "size_matched": "0",
+        "status": "LIVE"
+    });
+    Mock::given(method("GET"))
+        .and(path("/data/orders"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "count": 1, "data": [order], "limit": 5000, "next_cursor": "LTE="
+        })))
+        .mount(&server)
+        .await;
+
+    let c = authed_client(&server);
+    for orders in [
+        c.get_open_orders().await.unwrap(),
+        c.get_order_history(20).await.unwrap(),
+    ] {
+        assert_eq!(orders.len(), 1, "the order is listed");
+        assert_eq!(orders[0].id, "0xabc");
+        assert_eq!(orders[0].created_at, "2026-12-09T14:25:05+00:00");
+    }
+}
