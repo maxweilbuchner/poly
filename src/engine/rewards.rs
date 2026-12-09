@@ -291,6 +291,9 @@ const RETRY_MINS: i64 = 10;
 /// How often the quoted markets' pools are read again between passes: a
 /// pool that ends or shrinks must not keep accruing at its old rate.
 const REFRESH_MINS: i64 = 15;
+/// How soon a market dropped between passes — contested, filled, or its
+/// last trade gone — is replaced, rather than at the next pass.
+const REFILL_MINS: i64 = 30;
 /// Pool sizes older than this accrue nothing — the list could not be read.
 const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted
@@ -563,6 +566,7 @@ impl Strategy for Rewards {
                 ((ctx.now - last).num_seconds() as f64 / 60.0).clamp(0.0, MAX_ACCRUAL_MINS)
             });
             self.last_tick = Some(ctx.now);
+            let before = self.markets.len();
 
             // A fill on either side ends the market for this strategy.
             self.markets.retain(|q| {
@@ -659,6 +663,13 @@ impl Strategy for Rewards {
                     });
                 }
                 kept.push(q);
+            }
+            // A market lost between passes is replaced soon, not hours later.
+            if kept.len() < before && kept.len() < self.params.max_markets {
+                let soon = ctx.now + chrono::Duration::minutes(REFILL_MINS);
+                if self.next_select.is_none_or(|at| at > soon) {
+                    self.next_select = Some(soon);
+                }
             }
             self.markets = kept;
             Ok(intents)
@@ -1014,6 +1025,31 @@ mod tests {
         let later = now + chrono::Duration::minutes(RETRY_MINS + 1);
         assert_eq!(
             rewards.evaluate(&ctx(&server, later)).await.unwrap().len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_market_is_replaced_at_the_next_refill_not_the_next_pass() {
+        let server = server().await;
+        let now = Utc::now();
+        // Chosen at 0.50; the next tick's print leaves the band; then the
+        // market is quiet at 0.50 again.
+        tape(&server, now, 0.50, 3600, 1).await;
+        tape(&server, now, 0.94, 60, 1).await;
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        let at = |mins: i64| ctx(&server, now + chrono::Duration::minutes(mins));
+
+        assert_eq!(rewards.evaluate(&at(0)).await.unwrap().len(), 2);
+        assert!(
+            rewards.evaluate(&at(1)).await.unwrap().is_empty(),
+            "dropped"
+        );
+        assert!(rewards.evaluate(&at(REFILL_MINS)).await.unwrap().is_empty());
+        // Hours before the six-hour pass.
+        assert_eq!(
+            rewards.evaluate(&at(REFILL_MINS + 2)).await.unwrap().len(),
             2
         );
     }
