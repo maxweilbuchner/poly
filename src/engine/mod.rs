@@ -616,17 +616,16 @@ async fn sync_order(
     if book_matched(conn, order, &status, log)? {
         return Ok(true);
     }
-    match status.status {
-        OrderStatus::Filled | OrderStatus::Cancelled => {
-            ledger::cancel_resting(conn, order.id, "closed on the exchange", Utc::now())?;
-            log(&format!(
-                "{}: {} closed on the exchange",
-                order.strategy, order.label
-            ));
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
+    // Past its expiry the order is gone, whatever its status reads.
+    let expired = Utc::now().timestamp() > order.placed + broker::LIVE_REST_SECS as i64 + 120;
+    let reason = match status.status {
+        OrderStatus::Filled | OrderStatus::Cancelled => "closed on the exchange",
+        _ if expired => "expired on the exchange",
+        _ => return Ok(false),
+    };
+    ledger::cancel_resting(conn, order.id, reason, Utc::now())?;
+    log(&format!("{}: {} {reason}", order.strategy, order.label));
+    Ok(true)
 }
 
 /// Books what the exchange matched of `order` beyond what is booked, at the

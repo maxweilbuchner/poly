@@ -1105,6 +1105,28 @@ async fn an_expired_quote_is_closed_and_placed_again() {
 }
 
 #[tokio::test]
+async fn a_quote_past_its_expiry_closes_whatever_its_status_reads() {
+    let h = Harness::quoting_live().await;
+    let placed = (chrono::Utc::now() - chrono::Duration::minutes(63)).to_rfc3339();
+    rusqlite::Connection::open(&h.paths.db)
+        .unwrap()
+        .execute("UPDATE resting SET ts = ?1", [placed])
+        .unwrap();
+    h.order_reads("EXPIRED", 0.0, 1, Some(1)).await;
+    let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert!(h.logged("a: Yes BUY expired on the exchange"));
+    assert_eq!(
+        h.requests_to("POST", "/order").await.len(),
+        2,
+        "placed again"
+    );
+}
+
+#[tokio::test]
 async fn a_cancel_the_exchange_refuses_leaves_a_live_order_open() {
     let h = Harness::quoting_live().await;
     h.cancels_answer(serde_json::json!({
