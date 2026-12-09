@@ -387,7 +387,16 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
             push_hint(&mut s, "↑↓", "navigate");
             push_hint(&mut s, "m", "mode");
             push_hint(&mut s, "K", "stop live");
-            push_hint(&mut s, "r", "refresh");
+            push_hint(
+                &mut s,
+                "o",
+                if app.strategies.show_off {
+                    "hide off"
+                } else {
+                    "show off"
+                },
+            );
+            // `r` stays in help: the tab re-reads the engine every 5s.
             push_hint(&mut s, "q", "menu");
             push_hint(&mut s, ":", "commands");
         }

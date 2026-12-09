@@ -15,7 +15,7 @@ use crate::tui::{theme, App};
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let s = &app.strategies;
     // The table takes what its rows need, the detail pane the rest.
-    let table_h = (s.reports.len() as u16 + 5).min(area.height / 2).max(6);
+    let table_h = (s.visible().len() as u16 + 5).min(area.height / 2).max(6);
     let chunks = Layout::vertical([Constraint::Length(table_h), Constraint::Min(0)]).split(area);
     render_table(f, chunks[0], app);
     render_detail(f, chunks[1], app);
@@ -76,7 +76,15 @@ fn has_live_record(r: &StrategyReport) -> bool {
 
 fn render_table(f: &mut Frame, area: Rect, app: &App) {
     let s = &app.strategies;
-    let block = panel("Strategies".into());
+    let visible = s.visible();
+    let hidden = s.reports.len() - visible.len();
+    let mut block = panel("Strategies".into());
+    if hidden > 0 {
+        block = block.title(Span::styled(
+            format!("· {hidden} off hidden "),
+            Style::default().fg(theme::YELLOW),
+        ));
+    }
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -120,6 +128,14 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
             s.paths.config.display()
         ))));
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        return;
+    }
+    if visible.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(dim(
+            "  Every strategy is off — press o to show them.",
+        )));
+        f.render_widget(Paragraph::new(lines), inner);
         return;
     }
 
@@ -167,8 +183,10 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
 
     // Window the rows around the selection.
     let room = (inner.height as usize).saturating_sub(lines.len()).max(1);
-    let first = (s.selected + 1).saturating_sub(room);
-    for (i, r) in s.reports.iter().enumerate().skip(first).take(room) {
+    let at = visible.iter().position(|&i| i == s.selected).unwrap_or(0);
+    let first = (at + 1).saturating_sub(room);
+    for &i in visible.iter().skip(first).take(room) {
+        let r = &s.reports[i];
         let st = &r.stats;
         let dash = || "—".to_string();
         let selected = i == s.selected;
@@ -773,11 +791,28 @@ mod tests {
         for cell in ["follow", "LIVE", "proven", "40", "98%", "+34.00", "-3.00"] {
             assert!(row.contains(cell), "{cell} missing from {row}");
         }
-        let row = text.lines().find(|l| l.contains("cohort")).unwrap();
-        assert!(row.contains("off") && row.contains("too short"), "{row}");
         // The detail pane is the selected strategy's.
         assert!(text.contains("40 resolved · 98% won · +34.00 USD"));
         assert!(text.contains("$5 per order · 20 orders/day"));
+        // Off strategies are hidden until asked for.
+        assert!(!text.contains("cohort"), "{text}");
+        assert!(text.contains("· 1 off hidden"), "{text}");
+        app.strategies.show_off = true;
+        let text = terminal_text(&mut app, 140, 30);
+        let row = text.lines().find(|l| l.contains("cohort")).unwrap();
+        assert!(row.contains("off") && row.contains("too short"), "{row}");
+        assert!(!text.contains("off hidden"), "{text}");
+    }
+
+    #[test]
+    fn only_off_strategies_left_says_how_to_show_them() {
+        let mut app = app_with(vec![test_report("cohort", Mode::Off)]);
+        let text = terminal_text(&mut app, 120, 30);
+        assert!(text.contains("· 1 off hidden"), "{text}");
+        assert!(
+            text.contains("Every strategy is off — press o to show them."),
+            "{text}"
+        );
     }
 
     #[test]

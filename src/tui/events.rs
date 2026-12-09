@@ -689,11 +689,12 @@ pub(super) fn handle_event(
         } => {
             let s = &mut app.strategies;
             // Keep the selection on its strategy when rows come and go.
-            let selected_id = s.selected().map(|r| r.id.clone());
+            let selected_id = s.reports.get(s.selected).map(|r| r.id.clone());
             s.selected = selected_id
                 .and_then(|id| reports.iter().position(|r| r.id == id))
                 .unwrap_or(0);
             s.reports = reports;
+            s.select_visible();
             s.running = running;
             s.error = error;
             s.loaded = true;

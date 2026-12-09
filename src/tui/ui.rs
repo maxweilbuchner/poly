@@ -1396,6 +1396,16 @@ mod tests {
     }
 
     #[test]
+    fn strategies_hints_fit_80_columns() {
+        let mut app = test_app();
+        app.active_tab = Tab::Strategies;
+        let bar = &screen_rows(&mut app, 80, 24)[22];
+        for hint in ["m mode", "K stop live", "o show off", "q menu"] {
+            assert!(bar.contains(hint), "missing {hint:?}: {bar}");
+        }
+    }
+
+    #[test]
     fn help_shows_every_group_and_command_of_the_table() {
         for (w, h) in [(140u16, 42u16), (80, 24)] {
             let pages = help_pages(&mut test_app(), w, h);

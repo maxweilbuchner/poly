@@ -747,11 +747,52 @@ pub struct StrategiesState {
     pub selected: usize,
     /// Id of the strategy the live confirmation is open for.
     pub confirm: Option<String>,
+    /// List strategies that are off too. Off by default: they trade nothing.
+    pub show_off: bool,
 }
 
 impl StrategiesState {
+    /// The listed rows, as indices into `reports`.
+    pub fn visible(&self) -> Vec<usize> {
+        (0..self.reports.len())
+            .filter(|&i| self.show_off || self.reports[i].mode != crate::engine::Mode::Off)
+            .collect()
+    }
+
+    /// The selected strategy, if its row is listed.
     pub fn selected(&self) -> Option<&crate::engine::StrategyReport> {
-        self.reports.get(self.selected)
+        self.visible()
+            .contains(&self.selected)
+            .then(|| &self.reports[self.selected])
+    }
+
+    /// Moves the selection to the next listed row below (`down`) or above.
+    pub fn step(&mut self, down: bool) {
+        let visible = self.visible();
+        let next = if down {
+            visible.iter().find(|&&i| i > self.selected)
+        } else {
+            visible.iter().rev().find(|&&i| i < self.selected)
+        };
+        if let Some(&i) = next {
+            self.selected = i;
+        }
+    }
+
+    /// Keeps the selection on a listed row after rows were hidden: the
+    /// nearest one below, else above.
+    pub fn select_visible(&mut self) {
+        let visible = self.visible();
+        if visible.contains(&self.selected) {
+            return;
+        }
+        if let Some(&i) = visible
+            .iter()
+            .find(|&&i| i > self.selected)
+            .or(visible.last())
+        {
+            self.selected = i;
+        }
     }
 
     /// The strategy the live confirmation is open for.

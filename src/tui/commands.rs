@@ -998,6 +998,14 @@ pub static COMMANDS: &[Command] = &[
         Group::Strategies,
     ),
     cmd(
+        "strategies.off",
+        "Show / hide strategies that are off",
+        "o",
+        ch('o'),
+        &[Strategies],
+        Group::Strategies,
+    ),
+    cmd(
         "strategies.stop",
         "Stop live trading: all to paper",
         "K",
@@ -1495,6 +1503,7 @@ mod tests {
                     test_report("c", Mode::Live),
                 ];
                 app.strategies.loaded = true;
+                app.strategies.show_off = true;
                 app.strategies.selected = 1;
             }
             QuitMenu => {
@@ -1576,8 +1585,9 @@ mod tests {
             ),
             format!("{:?} {:?}", app.setup_form.step, app.setup_form.error),
             format!(
-                "{} {:?} {:?}",
+                "{} {} {:?} {:?}",
                 app.strategies.selected,
+                app.strategies.show_off,
                 app.strategies.confirm,
                 app.strategies
                     .reports

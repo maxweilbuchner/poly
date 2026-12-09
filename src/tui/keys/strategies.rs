@@ -15,18 +15,17 @@ pub(super) fn handle_strategies_key(
         KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
         KeyCode::Char('6') => {} // already here
         KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Down | KeyCode::Char('j') => {
-            let last = app.strategies.reports.len().saturating_sub(1);
-            app.strategies.selected = (app.strategies.selected + 1).min(last);
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            app.strategies.selected = app.strategies.selected.saturating_sub(1);
-        }
+        KeyCode::Down | KeyCode::Char('j') => app.strategies.step(true),
+        KeyCode::Up | KeyCode::Char('k') => app.strategies.step(false),
         KeyCode::Char('r') => {
             app.loading = true;
             tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
         }
         KeyCode::Char('m') => cycle_mode(app),
+        KeyCode::Char('o') => {
+            app.strategies.show_off = !app.strategies.show_off;
+            app.strategies.select_visible();
+        }
         KeyCode::Char('K') => stop_live(app),
         KeyCode::Char('q') => {
             app.menu_index = 0;
@@ -91,6 +90,8 @@ fn save_mode(app: &mut App, id: &str, mode: Mode) -> bool {
     if let Some(report) = app.strategies.reports.iter_mut().find(|r| r.id == id) {
         report.mode = mode;
     }
+    // A strategy turned off leaves the list unless off ones are shown.
+    app.strategies.select_visible();
     true
 }
 
@@ -218,11 +219,35 @@ mod tests {
     #[tokio::test]
     async fn m_turns_an_off_strategy_to_paper_at_once() {
         let (mut app, _dir) = tab();
+        app.strategies.show_off = true;
         app.strategies.selected = 1;
         press(&mut app, KeyCode::Char('m'));
         assert_eq!(mode(&app, "b"), Mode::Paper);
         assert_eq!(saved(&app, "b"), Some(Mode::Paper));
         assert_eq!(app.screen_stack.len(), 1, "no dialog");
+    }
+
+    #[tokio::test]
+    async fn o_shows_and_hides_off_strategies_and_arrows_skip_hidden_rows() {
+        let (mut app, _dir) = tab();
+        // `b` is off: down from `a` lands on `c`.
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.strategies.selected().unwrap().id, "c");
+        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.strategies.selected().unwrap().id, "b");
+        // Hiding them again moves the selection off the hidden row.
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.strategies.selected().unwrap().id, "c");
+    }
+
+    #[tokio::test]
+    async fn a_strategy_turned_off_leaves_the_list() {
+        let (mut app, _dir) = tab();
+        app.strategies.reports[0].kind = Some("rewards".into());
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(mode(&app, "a"), Mode::Off);
+        assert_eq!(app.strategies.selected().unwrap().id, "c");
     }
 
     #[tokio::test]

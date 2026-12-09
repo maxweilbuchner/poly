@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The Strategies tab hides strategies that are off.** The panel title counts them, and `o` shows or hides them. A strategy you switch off with `m` drops out of the list.
+
 ## [0.10.1] - 2026-12-08
 
 ### Security

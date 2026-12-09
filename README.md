@@ -134,6 +134,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `↑↓` / `jk` select a strategy; the pane below shows its paper and live record, its limits and the latest orders it asked for, with the reason for each one that was refused
 - `m` changes the selected strategy's mode: off → paper → live → off. Off and paper apply at once. Live — real orders — asks first, showing the paper trail and the limits; when the trail is shorter than 30 resolved positions or 14 days, or has not made money, the dialog says so in red, and only `y` confirms it (`Enter` does nothing). Live needs credentials
 - `K` stops live trading: every live strategy goes back to paper, without asking
+- `o` shows or hides strategies that are off. They are hidden by default, and the panel title counts them ("· 3 off hidden"); a strategy switched off with `m` leaves the list
 - `r` refresh (the tab also refreshes every 5 seconds)
 
 ## CLI Commands
