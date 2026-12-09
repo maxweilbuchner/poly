@@ -4,9 +4,11 @@
 //! only records trades that could have happened. Live, it places the order
 //! on the exchange and reads back what matched.
 //!
-//! A GTC order rests (on paper only): it takes what the book offers inside
-//! its limit on the way in, and the rest fills later, when the market's
-//! real trades print through its price ([`tape_fill`]).
+//! A GTC order rests. On paper it takes what the book offers inside its
+//! limit on the way in, and the rest fills later, when the market's real
+//! trades print through its price ([`tape_fill`]). Live it goes to the
+//! exchange with an expiry ([`LIVE_REST_SECS`]), so a quote the engine stops
+//! looking after — because it stopped — leaves the book on its own.
 
 use std::collections::HashMap;
 
@@ -47,8 +49,8 @@ pub enum Execution {
     /// engine takes the strategy off live trading instead.
     Unknown(String),
     /// A GTC order now on the book, after taking the fill (if any) the book
-    /// offered inside its limit.
-    Resting(Option<Fill>),
+    /// offered inside its limit, with the exchange's order id when live.
+    Resting(Option<Fill>, Option<String>),
 }
 
 /// How much of resting `order` the market's `trades` filled since its tape
@@ -166,9 +168,6 @@ impl Broker {
         held: f64,
     ) -> Execution {
         let resting = intent.order_type == OrderType::Gtc;
-        if resting && mode == Mode::Live {
-            return Execution::Rejected("resting orders are paper-only".into());
-        }
         if resting && intent.size * intent.limit_price < MIN_NOTIONAL_USD {
             return Execution::Rejected(format!(
                 "order ${:.2} is below the ${MIN_NOTIONAL_USD:.0} minimum",
@@ -187,6 +186,10 @@ impl Broker {
                 intent.size
             ));
         }
+        if resting && mode == Mode::Live {
+            let fee_rate = self.fee_rate(client, &intent.condition_id).await;
+            return place_resting(client, intent, fee_rate).await;
+        }
         if resting {
             let fee_rate = self.fee_rate(client, &intent.condition_id).await;
             // Without a book to cross, the whole order rests.
@@ -204,7 +207,7 @@ impl Broker {
                 Some(fill) if fill.size >= intent.size - 1e-9 => Execution::Filled(fill),
                 // Too little left to be an order of its own.
                 Some(fill) if intent.size - fill.size < MIN_SHARES => Execution::Partial(fill),
-                taken => Execution::Resting(taken),
+                taken => Execution::Resting(taken, None),
             };
         }
         let fee_rate = self.fee_rate(client, &intent.condition_id).await;
@@ -246,6 +249,58 @@ impl Broker {
         } else {
             Execution::Partial(fill)
         }
+    }
+}
+
+/// How long a live resting order lasts on the exchange. The engine renews
+/// a quote it still wants once the exchange has let it expire; one it left
+/// behind by stopping is gone within the hour.
+pub const LIVE_REST_SECS: u64 = 3600;
+
+/// The exchange ignores the last minute of an order's life: an expiry must
+/// lie this much past the time wanted.
+const EXPIRY_GRACE_SECS: u64 = 60;
+
+/// Places resting `intent` on the exchange and reports what matched on the
+/// way in, booked at the limit with the schedule's fee like a taker fill.
+/// What matches later is read from the order's status
+/// (`engine::sync_live`).
+async fn place_resting(client: &PolyClient, intent: &Intent, fee_rate: f64) -> Execution {
+    let exchange = client
+        .get_exchange(&intent.token_id)
+        .await
+        .unwrap_or(Exchange::Ctf);
+    let now = chrono::Utc::now().timestamp() as u64;
+    let params = PlaceOrderParams {
+        token_id: intent.token_id.clone(),
+        price: intent.limit_price,
+        size: (intent.size * 100.0).floor() / 100.0,
+        side: intent.side,
+        order_type: OrderType::Gtc,
+        expiry: Some(now + LIVE_REST_SECS + EXPIRY_GRACE_SECS),
+        exchange,
+    };
+    let order_id = match client.place_order(&params).await {
+        Ok(id) => id,
+        Err(e @ (AppError::Api { .. } | AppError::Auth(_))) => {
+            return Execution::Rejected(e.to_string())
+        }
+        Err(e) => return Execution::Unknown(format!("order may have been placed: {e}")),
+    };
+    // One look: a quote that crossed the book matched at once. If the look
+    // fails, later status reads book it, as a maker fill.
+    let matched = match client.get_order_status(&order_id).await {
+        Ok(Some(status)) => status.size_matched,
+        _ => 0.0,
+    };
+    let taken = (matched > 0.0).then_some(Fill {
+        price: params.price,
+        size: matched,
+        fee: matched * fee_rate * params.price * (1.0 - params.price),
+    });
+    match taken {
+        Some(fill) if fill.size >= params.size - 1e-9 => Execution::Filled(fill),
+        taken => Execution::Resting(taken, Some(order_id)),
     }
 }
 
@@ -346,6 +401,8 @@ mod tests {
         RestingOrder {
             id: 1,
             strategy: "s".into(),
+            mode: Mode::Paper,
+            order_id: None,
             token_id: "yes".into(),
             condition_id: "0xc".into(),
             side,

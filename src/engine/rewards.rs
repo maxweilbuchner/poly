@@ -24,7 +24,9 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::engine::follow::days_to_end;
+use crate::engine::ledger::RestingOrder;
 use crate::engine::strategy::{Accrual, BoxFuture, Intent, Strategy, TickContext};
+use crate::engine::Mode;
 use crate::types::{OrderBook, OrderType, PriceLevel, RewardMarket, Side, Trade};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,6 +137,35 @@ fn scores(book: &OrderBook, bid: f64, ask: f64, size: f64, min_size: f64, v: f64
         q_min(at(bid) * size, at(ask) * size),
         q_min(side(&bids), side(&asks)),
     )
+}
+
+/// `book` without our own live quotes in the market of `first` and
+/// `second`: the exchange shows them, and they are nobody else's. A buy of
+/// the second outcome at p sits on the first's book as an ask at 1 − p.
+/// Paper quotes were never on it.
+fn without_own(
+    mut book: OrderBook,
+    first: &str,
+    second: &str,
+    resting: &[RestingOrder],
+) -> OrderBook {
+    for o in resting
+        .iter()
+        .filter(|o| o.mode == Mode::Live && o.side == Side::Buy)
+    {
+        let (levels, price) = if o.token_id == first {
+            (&mut book.bids, o.price)
+        } else if o.token_id == second {
+            (&mut book.asks, 1.0 - o.price)
+        } else {
+            continue;
+        };
+        if let Some(level) = levels.iter_mut().find(|l| (l.price - price).abs() < 1e-9) {
+            level.size -= o.remaining();
+        }
+        levels.retain(|l| l.size > 1e-9);
+    }
+    book
 }
 
 /// Our share of the pool at this moment: 0 when our quotes don't score.
@@ -555,6 +586,7 @@ impl Strategy for Rewards {
                     kept.push(q);
                     continue;
                 };
+                let book = without_own(book, &q.first().0, &q.second().0, &ctx.resting);
                 self.accrue(ctx, &q, &book, minutes);
                 // Follow the last trade, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
@@ -850,6 +882,8 @@ mod tests {
             .map(|q| crate::engine::ledger::RestingOrder {
                 id: 0,
                 strategy: "book".into(),
+                mode: crate::engine::Mode::Paper,
+                order_id: None,
                 token_id: q.token_id.clone(),
                 condition_id: q.condition_id.clone(),
                 side: q.side,
@@ -865,6 +899,55 @@ mod tests {
 
     fn strategy() -> Box<dyn Strategy> {
         construct(&toml::Value::Table(Default::default())).unwrap()
+    }
+
+    #[test]
+    fn our_live_quotes_are_taken_out_of_the_book_and_paper_ones_never_were() {
+        let quotes = vec![
+            Intent {
+                token_id: "first".into(),
+                limit_price: 0.46,
+                ..test_quote()
+            },
+            Intent {
+                token_id: "second".into(),
+                limit_price: 0.46,
+                ..test_quote()
+            },
+        ];
+        let mut live = resting(&quotes);
+        for o in &mut live {
+            o.mode = Mode::Live;
+        }
+        // Ours: 20 bid at 0.46, and the second's bid as a 0.54 ask. Someone
+        // else's 30 shares share our bid level.
+        let b = book(&[(0.46, 50.0), (0.40, 100.0)], &[(0.54, 20.0)]);
+        let levels = |l: &[PriceLevel]| l.iter().map(|l| (l.price, l.size)).collect::<Vec<_>>();
+        let mine = without_own(b.clone(), "first", "second", &live);
+        assert_eq!(levels(&mine.bids), [(0.46, 30.0), (0.40, 100.0)]);
+        assert!(mine.asks.is_empty());
+
+        for o in &mut live {
+            o.mode = Mode::Paper;
+        }
+        let paper = without_own(b.clone(), "first", "second", &live);
+        assert_eq!(levels(&paper.bids), levels(&b.bids));
+        assert_eq!(levels(&paper.asks), levels(&b.asks));
+    }
+
+    fn test_quote() -> Intent {
+        Intent {
+            token_id: String::new(),
+            condition_id: "m".into(),
+            event_slug: "e".into(),
+            outcome: "Yes".into(),
+            side: Side::Buy,
+            limit_price: 0.5,
+            size: 20.0,
+            order_type: OrderType::Gtc,
+            label: "q".into(),
+            context: serde_json::Value::Null,
+        }
     }
 
     #[tokio::test]

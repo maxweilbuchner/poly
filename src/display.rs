@@ -643,6 +643,22 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
                 .dimmed()
         );
     }
+    if reports.iter().any(|r| r.live_accrued > 0.0) {
+        println!();
+        println!("{}", "LIVE REWARDS".bold());
+        for r in reports.iter().filter(|r| r.live_accrued > 0.0) {
+            println!(
+                "{:<20}  {:+.2} est. for the live quotes",
+                truncate(&r.id, 20),
+                r.live_accrued
+            );
+        }
+        println!(
+            "{}",
+            "The estimate for quotes on the exchange; `poly rewards --date <day>` shows what was paid."
+                .dimmed()
+        );
+    }
     if reports.iter().any(|r| r.quoting.is_some()) {
         println!();
         println!("{}", "REWARDS AGAINST FILLS".bold());

@@ -603,28 +603,6 @@ async fn resting_sells_cannot_promise_more_than_is_held() {
         .contains("sell of 8 exceeds the 4 shares held"));
 }
 
-#[tokio::test]
-async fn a_live_strategy_cannot_rest_orders() {
-    let h = Harness::start(None).await;
-    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
-        .await;
-    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
-    let s = Scripted::new(vec![Ok(vec![bid()])]);
-    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        h.intents("a"),
-        vec![(
-            "rejected".to_string(),
-            Some("resting orders are paper-only".to_string())
-        )]
-    );
-    assert_eq!(h.orders_sent().await, 0);
-    assert!(h.resting("a").is_empty());
-}
-
 // ── settlement ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -943,4 +921,253 @@ async fn report_covers_configured_and_removed_strategies() {
     assert_eq!((old.stats.resolved, old.stats.wins), (1, 1));
     assert!(close(old.stats.pnl, 6.0 - 4.5 - 0.05625));
     assert!(old.last_intent.is_some());
+}
+
+// ── live resting orders ───────────────────────────────────────────────────────
+
+/// A live bid for 6 Yes at 0.70, under the fixture's 0.75 ask.
+fn live_bid() -> Intent {
+    quote(TOKEN, Side::Buy, 6.0, 0.70)
+}
+
+impl Harness {
+    /// What the exchange reports for order `0xlive`, ahead of the mocks
+    /// mounted with a larger `priority`; for the next `times` reads only.
+    async fn order_reads(&self, status: &str, matched: f64, priority: u8, times: Option<u64>) {
+        let mock = Mock::given(method("GET"))
+            .and(path("/data/order/0xlive"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": status,
+                "size_matched": matched.to_string(),
+                "original_size": "6",
+            })))
+            .with_priority(priority);
+        match times {
+            Some(n) => mock.up_to_n_times(n).mount(&self.server).await,
+            None => mock.mount(&self.server).await,
+        }
+    }
+
+    /// The exchange answers every cancel with `body`.
+    async fn cancels_answer(&self, body: serde_json::Value) {
+        Mock::given(method("DELETE"))
+            .and(path("/order"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&self.server)
+            .await;
+    }
+
+    async fn requests_to(&self, verb: &str, to: &str) -> Vec<serde_json::Value> {
+        let reqs = self.server.received_requests().await.unwrap();
+        reqs.iter()
+            .filter(|r| r.method.as_str() == verb && r.url.path() == to)
+            .map(|r| serde_json::from_slice(&r.body).unwrap_or_default())
+            .collect()
+    }
+
+    fn live_resting(&self, id: &str) -> Vec<ledger::RestingOrder> {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        ledger::open_resting(&conn, id, Mode::Live).unwrap()
+    }
+
+    /// A live strategy `a` with `live_bid` resting on the exchange as
+    /// `0xlive`, nothing of it matched.
+    async fn quoting_live() -> Self {
+        let h = Self::start(None).await;
+        h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+            .await;
+        h.order_reads("LIVE", 0.0, 10, None).await;
+        engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+        let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+        h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+            .await
+            .unwrap();
+        h
+    }
+}
+
+#[tokio::test]
+async fn a_live_quote_rests_on_the_exchange_until_an_hour_from_now() {
+    let h = Harness::quoting_live().await;
+
+    let sent = h.requests_to("POST", "/order").await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["orderType"], "GTD");
+    let expiry: i64 = sent[0]["order"]["expiration"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let hour = chrono::Utc::now().timestamp() + 3600;
+    assert!((hour..hour + 120).contains(&expiry), "{expiry}");
+    let resting = h.live_resting("a");
+    assert_eq!(resting.len(), 1);
+    assert_eq!(resting[0].order_id.as_deref(), Some("0xlive"));
+    assert_eq!(h.intents("a"), vec![("resting".to_string(), None)]);
+    assert!(h.logged("a: live resting BUY 6.00 @ 0.700"));
+    assert!(h.resting("a").is_empty(), "nothing on the paper book");
+}
+
+#[tokio::test]
+async fn what_the_exchange_matched_is_booked_at_the_quotes_price_without_a_fee() {
+    let h = Harness::quoting_live().await;
+    // A print through the quote fills paper quotes, not live ones.
+    h.tape(vec![print(TOKEN, 0.60, 100.0)]).await;
+    h.order_reads("LIVE", 2.0, 5, None).await;
+    let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let live = h.live_positions("a");
+    assert!(close(live[0].cost, 2.0 * 0.70), "{live:?}");
+    assert!(close(h.live_resting("a")[0].filled, 2.0));
+    assert_eq!(h.requests_to("POST", "/order").await.len(), 1, "kept");
+
+    // Filled out: the order closes, and its intent reads filled.
+    h.order_reads("MATCHED", 6.0, 1, None).await;
+    let s = Scripted::new(vec![Ok(vec![])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+    let live = h.live_positions("a");
+    assert!(close(live[0].cost, 6.0 * 0.70), "{live:?}");
+    assert_eq!(h.intents("a"), vec![("filled".to_string(), None)]);
+    assert!(h.live_resting("a").is_empty());
+    assert!(h.requests_to("DELETE", "/order").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_quote_no_longer_asked_for_is_cancelled_on_the_exchange() {
+    let h = Harness::quoting_live().await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    // Live at the tick's first look, cancelled once asked to be.
+    h.order_reads("LIVE", 0.0, 1, Some(1)).await;
+    h.order_reads("CANCELED", 0.0, 2, None).await;
+    let s = Scripted::new(vec![Ok(vec![])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    let cancels = h.requests_to("DELETE", "/order").await;
+    assert_eq!(cancels, vec![serde_json::json!({ "orderID": "0xlive" })]);
+    assert!(h.live_resting("a").is_empty());
+    assert_eq!(
+        h.intents("a"),
+        vec![(
+            "cancelled".to_string(),
+            Some("no longer quoted".to_string())
+        )]
+    );
+}
+
+#[tokio::test]
+async fn leaving_live_trading_cancels_the_quotes_on_the_exchange() {
+    let h = Harness::quoting_live().await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    h.order_reads("LIVE", 0.0, 1, Some(1)).await;
+    h.order_reads("CANCELED", 0.0, 2, None).await;
+    engine::stop_live(&h.paths.state).unwrap();
+    let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.requests_to("DELETE", "/order").await.len(), 1);
+    assert!(h.live_resting("a").is_empty());
+    assert_eq!(h.resting("a").len(), 1, "the quote now rests on paper");
+    assert_eq!(h.requests_to("POST", "/order").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_expired_quote_is_closed_and_placed_again() {
+    let h = Harness::quoting_live().await;
+    h.order_reads("CANCELED", 0.0, 1, Some(1)).await;
+    let s = Scripted::new(vec![Ok(vec![live_bid()])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert!(h.logged("a: Yes BUY closed on the exchange"));
+    assert_eq!(h.requests_to("POST", "/order").await.len(), 2);
+    assert_eq!(h.live_resting("a").len(), 1);
+    let intents = h.intents("a");
+    assert_eq!(
+        intents[0],
+        (
+            "cancelled".to_string(),
+            Some("closed on the exchange".to_string())
+        )
+    );
+    assert_eq!(intents[1].0, "resting");
+}
+
+#[tokio::test]
+async fn a_cancel_the_exchange_refuses_leaves_a_live_order_open() {
+    let h = Harness::quoting_live().await;
+    h.cancels_answer(serde_json::json!({
+        "canceled": [],
+        "not_canceled": { "0xlive": "matching engine busy" }
+    }))
+    .await;
+    let s = Scripted::new(vec![Ok(vec![])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.live_resting("a").len(), 1);
+    assert!(h.logged("could not cancel Yes BUY"));
+    assert_eq!(h.intents("a"), vec![("resting".to_string(), None)]);
+}
+
+#[tokio::test]
+async fn a_live_quote_of_unknown_fate_takes_the_strategy_off_live() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "success": true }))
+        .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let mut other = live_bid();
+    other.limit_price = 0.69;
+    let s = Scripted::new(vec![Ok(vec![live_bid(), other])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.requests_to("POST", "/order").await.len(), 1);
+    assert_eq!(
+        engine::load_modes(&h.paths.state).get("a"),
+        Some(&Mode::Paper)
+    );
+    assert!(h.logged("a: taken off live trading"));
+    assert_eq!(h.intents("a")[0].0, "unknown");
+}
+
+#[tokio::test]
+async fn a_ledger_from_before_live_quotes_gains_the_order_id_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("engine.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE resting (
+                id INTEGER PRIMARY KEY, intent_id INTEGER NOT NULL, ts TEXT NOT NULL,
+                strategy TEXT NOT NULL, mode TEXT NOT NULL, token_id TEXT NOT NULL,
+                condition_id TEXT NOT NULL, event_slug TEXT NOT NULL, outcome TEXT NOT NULL,
+                side TEXT NOT NULL, price REAL NOT NULL, size REAL NOT NULL,
+                filled REAL NOT NULL, label TEXT NOT NULL, tape_ts INTEGER NOT NULL,
+                status TEXT NOT NULL, closed_at TEXT);
+             INSERT INTO resting VALUES (1, 1, '2026-12-01T00:00:00+00:00', 'a', 'paper', 't',
+                '0xc', 'ev', 'Yes', 'BUY', 0.7, 6, 0, 'Yes BUY', 0, 'open', NULL);",
+        )
+        .unwrap();
+    }
+    let conn = ledger::open(&db).unwrap();
+    let open = ledger::open_resting(&conn, "a", Mode::Paper).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].order_id, None);
+    // Opening again finds the column there.
+    drop(conn);
+    ledger::open(&db).unwrap();
 }

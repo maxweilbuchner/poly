@@ -399,6 +399,20 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             }
         }));
     }
+    if r.live_accrued > 0.0 {
+        let rewards = [
+            format!("{:+.2} USD estimated", r.live_accrued),
+            "for the live quotes".to_string(),
+            "`poly rewards` shows what was paid".to_string(),
+        ];
+        lines.extend(labelled("Payout", &rewards, width, |i| {
+            if i == 0 {
+                text
+            } else {
+                Style::default().fg(theme::DIM)
+            }
+        }));
+    }
     if let Some(net) = &r.quoting {
         let mut parts = net.parts();
         parts.push("an estimate, not in the record above".to_string());
@@ -705,6 +719,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         resting: 0,
         committed: 0.0,
         accrued: 0.0,
+        live_accrued: 0.0,
         markouts: Vec::new(),
         quoted: Vec::new(),
         quoting: None,
@@ -1061,6 +1076,20 @@ mod tests {
         // The record itself is untouched by it.
         let row = text.lines().find(|l| l.contains("▸ quotes")).unwrap();
         assert!(row.contains("too short") && row.contains("+0.00"), "{row}");
+    }
+
+    #[test]
+    fn the_live_quotes_estimate_points_at_what_was_paid() {
+        let mut r = test_report("quotes", Mode::Live);
+        r.live_accrued = 3.2;
+        let mut app = app_with(vec![r]);
+        let text = terminal_text(&mut app, 140, 30);
+        assert!(
+            text.contains(
+                "Payout  +3.20 USD estimated · for the live quotes · `poly rewards` shows what was paid"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

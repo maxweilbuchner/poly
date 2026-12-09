@@ -50,17 +50,6 @@ fn cycle_mode(app: &mut App) {
     }
     match report.mode {
         Mode::Off => set_mode(app, &id, Mode::Paper),
-        // Nothing to go live with: its orders rest, which is paper-only.
-        Mode::Paper
-            if report
-                .kind
-                .as_deref()
-                .is_some_and(engine::registry::paper_only) =>
-        {
-            if save_mode(app, &id, Mode::Off) {
-                app.set_flash(format!("{id} is now off — it trades on paper only"));
-            }
-        }
         Mode::Paper if !app.has_credentials => {
             app.set_error_flash("Live trading needs credentials — run setup from the q menu");
         }
@@ -244,22 +233,10 @@ mod tests {
     #[tokio::test]
     async fn a_strategy_turned_off_leaves_the_list() {
         let (mut app, _dir) = tab();
-        app.strategies.reports[0].kind = Some("rewards".into());
+        app.strategies.selected = 2;
         press(&mut app, KeyCode::Char('m'));
-        assert_eq!(mode(&app, "a"), Mode::Off);
-        assert_eq!(app.strategies.selected().unwrap().id, "c");
-    }
-
-    #[tokio::test]
-    async fn m_takes_a_paper_only_strategy_from_paper_to_off() {
-        let (mut app, _dir) = tab();
-        app.strategies.reports[0].kind = Some("rewards".into());
-        press(&mut app, KeyCode::Char('m'));
-        assert_eq!(app.screen_stack.len(), 1, "no dialog");
-        assert_eq!(mode(&app, "a"), Mode::Off);
-        assert_eq!(saved(&app, "a"), Some(Mode::Off));
-        let flash = &app.flash.as_ref().unwrap().0;
-        assert!(flash.contains("paper only"), "{flash}");
+        assert_eq!(mode(&app, "c"), Mode::Off);
+        assert_eq!(app.strategies.selected().unwrap().id, "a");
     }
 
     #[tokio::test]

@@ -4,7 +4,8 @@
 //!
 //! A GTC intent is a quote the strategy wants resting *now*: each tick the
 //! engine keeps the resting orders that are still asked for, cancels the
-//! rest and places the new ones ([`reconcile_resting`]).
+//! rest and places the new ones ([`reconcile_resting`]). Paper quotes fill
+//! from the trade tape; live ones as the exchange reports ([`sync_live`]).
 //!
 //! One runner at a time holds `engine.lock`; `poly engine run` and the TUI
 //! are both front ends to [`run`]. Modes live in
@@ -34,7 +35,7 @@ use crate::engine::broker::{Broker, Execution};
 use crate::engine::ledger::{IntentStatus, RestingOrder};
 use crate::engine::registry::{EngineConfig, Instance};
 use crate::engine::strategy::{Intent, TickContext};
-use crate::types::{OrderType, Trade};
+use crate::types::{OrderFillStatus, OrderStatus, OrderType, Trade};
 
 /// How a strategy trades. A strategy the state file doesn't mention runs on
 /// paper: being configured is the request to collect a trail.
@@ -229,29 +230,23 @@ pub async fn run(
             .filter(|i| i.strategy.fills_at_touch())
             .map(|i| i.id.as_str())
             .collect();
+        sync_live(&mut conn, &client, log)
+            .await
+            .map_err(|e| format!("ledger: {e}"))?;
         let tapes = Arc::new(
             fill_resting(&mut conn, &client, &at_touch, log)
                 .await
                 .map_err(|e| format!("ledger: {e}"))?,
         );
         for inst in &mut instances {
-            let mut mode = modes.get(&inst.id).copied().unwrap_or_default();
-            // Only a state file edited by hand says this; the TUI won't.
-            if mode == Mode::Live && registry::paper_only(&inst.kind) {
-                set_mode(&paths.state, &inst.id, Mode::Paper)
-                    .map_err(|e| format!("{}: {e}", paths.state.display()))?;
-                log(&format!(
-                    "{}: a {} strategy trades on paper only — back on paper",
-                    inst.id, inst.kind
-                ));
-                mode = Mode::Paper;
-            }
+            let mode = modes.get(&inst.id).copied().unwrap_or_default();
             // Quotes left in a mode the strategy is no longer in.
             let keep = (mode != Mode::Off).then_some(mode);
             for order in
                 ledger::stale_resting(&conn, &inst.id, keep).map_err(|e| format!("ledger: {e}"))?
             {
-                cancel(&mut conn, &order, "strategy left this mode", log)
+                cancel(&mut conn, &client, &order, "strategy left this mode", log)
+                    .await
                     .map_err(|e| format!("ledger: {e}"))?;
             }
             if mode == Mode::Off {
@@ -292,12 +287,10 @@ pub async fn run(
                 .map_err(|e| format!("ledger: {e}"))?;
                 log(&format!("{}: skipped {} — {reason}", inst.id, intent.label));
             }
-            // On paper a GTC intent is a quote to keep resting; live, the
-            // broker refuses it like any other order it can't place.
-            let (quotes, orders): (Vec<&Intent>, Vec<&Intent>) = intents
-                .iter()
-                .partition(|i| mode == Mode::Paper && i.order_type == OrderType::Gtc);
-            reconcile_resting(
+            // A GTC intent is a quote to keep resting.
+            let (quotes, orders): (Vec<&Intent>, Vec<&Intent>) =
+                intents.iter().partition(|i| i.order_type == OrderType::Gtc);
+            let demoted = reconcile_resting(
                 &mut conn,
                 &mut broker,
                 &client,
@@ -310,6 +303,12 @@ pub async fn run(
             )
             .await
             .map_err(|e| format!("ledger: {e}"))?;
+            if demoted {
+                set_mode(&paths.state, &inst.id, Mode::Paper)
+                    .map_err(|e| format!("{}: {e}", paths.state.display()))?;
+                log(&format!("{}: taken off live trading", inst.id));
+                continue;
+            }
             for intent in orders {
                 let demoted = handle_intent(
                     &mut conn,
@@ -411,13 +410,17 @@ async fn handle_intent(
     }
     let held = ledger::position(conn, id, mode, &intent.token_id)?
         - ledger::resting_sell_size(conn, id, mode, &intent.token_id)?;
+    let mut order_id = None;
     let (status, fill, reason) = match broker.execute(client, mode, intent, held).await {
         Execution::Filled(fill) => (IntentStatus::Filled, Some(fill), None),
         Execution::Partial(fill) => (IntentStatus::Partial, Some(fill), None),
         Execution::Unfilled(reason) => (IntentStatus::Unfilled, None, Some(reason)),
         Execution::Rejected(reason) => (IntentStatus::Rejected, None, Some(reason)),
         Execution::Unknown(reason) => (IntentStatus::Unknown, None, Some(reason)),
-        Execution::Resting(taken) => (IntentStatus::Resting, taken, None),
+        Execution::Resting(taken, id) => {
+            order_id = id;
+            (IntentStatus::Resting, taken, None)
+        }
     };
     if let (IntentStatus::Rejected, Some(reason)) = (status, &reason) {
         if repeat(conn, reason)? {
@@ -434,7 +437,16 @@ async fn handle_intent(
     }
     if status == IntentStatus::Resting {
         let taken = fill.as_ref().map_or(0.0, |f| f.size);
-        ledger::insert_resting(&tx, intent_id, id, mode, intent, now, taken)?;
+        ledger::insert_resting(
+            &tx,
+            intent_id,
+            id,
+            mode,
+            intent,
+            now,
+            taken,
+            order_id.as_deref(),
+        )?;
     }
     tx.commit()?;
     if let Some(fill) = &fill {
@@ -474,6 +486,8 @@ async fn handle_intent(
 /// tick: an order with a quote's token, side, price and size stays, every
 /// other one is cancelled, and quotes without an order are placed. Cancels
 /// come first, so a requote can reuse the cash the old quote had spoken for.
+/// `Ok(true)`, like [`handle_intent`], when a live order's fate is unknown;
+/// no further quote is placed then.
 #[allow(clippy::too_many_arguments)]
 async fn reconcile_resting(
     conn: &mut Connection,
@@ -485,7 +499,7 @@ async fn reconcile_resting(
     mode: Mode,
     quotes: &[&Intent],
     log: &(dyn Fn(&str) + Sync),
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let open = ledger::open_resting(conn, id, mode)?;
     let mut wanted = vec![false; open.len()];
     let mut new: Vec<&Intent> = Vec::new();
@@ -503,21 +517,49 @@ async fn reconcile_resting(
     }
     for (order, wanted) in open.iter().zip(wanted) {
         if !wanted {
-            cancel(conn, order, "no longer quoted", log)?;
+            cancel(conn, client, order, "no longer quoted", log).await?;
         }
     }
     for quote in new {
-        handle_intent(conn, broker, client, cfg, id, risk, mode, quote, log).await?;
+        if handle_intent(conn, broker, client, cfg, id, risk, mode, quote, log).await? {
+            return Ok(true);
+        }
     }
-    Ok(())
+    Ok(false)
 }
 
-fn cancel(
+/// Takes a resting order off the book: off the exchange first when live.
+/// A live order the exchange would not cancel is left as its status says —
+/// filled or gone it closes, otherwise the next tick tries again.
+async fn cancel(
     conn: &mut Connection,
+    client: &PolyClient,
     order: &RestingOrder,
     reason: &str,
     log: &(dyn Fn(&str) + Sync),
 ) -> rusqlite::Result<()> {
+    if let (Mode::Live, Some(order_id)) = (order.mode, order.order_id.as_deref()) {
+        if let Err(e) = client.cancel_order(order_id).await {
+            if !sync_order(conn, client, order, log).await? {
+                log(&format!(
+                    "{}: could not cancel {} — {e}; trying again next tick",
+                    order.strategy, order.label
+                ));
+            }
+            return Ok(());
+        }
+        // Cancelled: book what matched before it went. Unread, the next
+        // tick's look books it and closes the order.
+        match client.get_order_status(order_id).await {
+            Ok(Some(status)) => {
+                if book_matched(conn, order, &status, log)? {
+                    return Ok(());
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return Ok(()),
+        }
+    }
     ledger::cancel_resting(conn, order.id, reason, Utc::now())?;
     log(&format!(
         "{}: cancelled {} {:.2} @ {:.3} — {} ({reason})",
@@ -528,6 +570,84 @@ fn cancel(
         order.label
     ));
     Ok(())
+}
+
+/// Brings every live resting order in line with the exchange: books what
+/// matched since the last look and closes the orders the exchange closed —
+/// filled, cancelled or expired. A status that can't be read is read again
+/// next tick.
+async fn sync_live(
+    conn: &mut Connection,
+    client: &PolyClient,
+    log: &(dyn Fn(&str) + Sync),
+) -> rusqlite::Result<()> {
+    for order in ledger::open_live_resting(conn)? {
+        sync_order(conn, client, &order, log).await?;
+    }
+    Ok(())
+}
+
+/// [`sync_live`] for one order. `Ok(true)` when the order is now closed.
+async fn sync_order(
+    conn: &mut Connection,
+    client: &PolyClient,
+    order: &RestingOrder,
+    log: &(dyn Fn(&str) + Sync),
+) -> rusqlite::Result<bool> {
+    let Some(order_id) = order.order_id.as_deref() else {
+        return Ok(false);
+    };
+    let status = match client.get_order_status(order_id).await {
+        Ok(Some(status)) => status,
+        // The exchange no longer lists it: expired and purged.
+        Ok(None) => {
+            ledger::cancel_resting(conn, order.id, "no longer on the exchange", Utc::now())?;
+            log(&format!(
+                "{}: {} is no longer on the exchange",
+                order.strategy, order.label
+            ));
+            return Ok(true);
+        }
+        Err(e) => {
+            tracing::warn!("engine: status of order {order_id} failed: {e}");
+            return Ok(false);
+        }
+    };
+    if book_matched(conn, order, &status, log)? {
+        return Ok(true);
+    }
+    match status.status {
+        OrderStatus::Filled | OrderStatus::Cancelled => {
+            ledger::cancel_resting(conn, order.id, "closed on the exchange", Utc::now())?;
+            log(&format!(
+                "{}: {} closed on the exchange",
+                order.strategy, order.label
+            ));
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Books what the exchange matched of `order` beyond what is booked, at the
+/// order's price and without a fee: makers pay none. `Ok(true)` when that
+/// fills it.
+fn book_matched(
+    conn: &mut Connection,
+    order: &RestingOrder,
+    status: &OrderFillStatus,
+    log: &(dyn Fn(&str) + Sync),
+) -> rusqlite::Result<bool> {
+    let new = status.size_matched.min(order.size) - order.filled;
+    if new <= 1e-9 {
+        return Ok(false);
+    }
+    ledger::fill_resting(conn, order.id, new, order.tape_ts, Utc::now())?;
+    log(&format!(
+        "{}: resting {} filled {:.2} @ {:.3} — {}",
+        order.strategy, order.side, new, order.price, order.label
+    ));
+    Ok(order.filled + new >= order.size - 1e-9)
 }
 
 /// Fills resting orders from the trades their markets printed since the
@@ -556,7 +676,11 @@ async fn fill_resting(
                 continue;
             }
         };
-        for order in ledger::open_resting_in(conn, &condition_id)? {
+        // Live orders fill as the exchange says, not as the tape suggests.
+        for order in ledger::open_resting_in(conn, &condition_id)?
+            .into_iter()
+            .filter(|o| o.mode == Mode::Paper)
+        {
             let touch = at_touch.contains(order.strategy.as_str());
             let (size, mark) = broker::tape_fill(&order, &trades, touch);
             if size > 0.0 {
@@ -618,7 +742,7 @@ async fn settle_open(
         match client.get_market_resolution(&condition_id).await {
             Ok(Some(res)) => {
                 for order in ledger::open_resting_in(conn, &condition_id)? {
-                    cancel(conn, &order, "market resolved", log)?;
+                    cancel(conn, client, &order, "market resolved", log).await?;
                 }
                 let n = ledger::settle(conn, &condition_id, &res.resolution, Utc::now())?;
                 if n > 0 {
@@ -656,13 +780,16 @@ pub struct StrategyReport {
     pub live: stats::Stats,
     /// Its latest intents in any mode, newest first.
     pub recent: Vec<ledger::IntentRow>,
-    /// Orders it has resting on the paper book, and the cash its resting
-    /// buys have spoken for.
+    /// Orders it has resting — on the exchange while live, else on the
+    /// paper book — and the cash its resting buys have spoken for.
     pub resting: usize,
     pub committed: f64,
     /// Non-trade income it estimates it earned on paper (liquidity rewards).
     /// Unverified, and not part of `stats`.
     pub accrued: f64,
+    /// The same estimate for its live quotes: what the exchange's real
+    /// payouts (`poly rewards`) check it against.
+    pub live_accrued: f64,
     /// How its paper fills stood an hour and a day on. Not part of `stats`.
     pub markouts: Vec<ledger::Markout>,
     /// The markets it quoted on paper, and what they add up to. `None` for
@@ -778,13 +905,19 @@ pub fn report(
     ids.into_iter()
         .map(|(id, inst)| {
             let (intents, last_intent) = ledger::intent_counts(&conn, &id, Mode::Paper)?;
-            let (resting, committed) = ledger::resting_summary(&conn, &id, Mode::Paper)?;
+            let mode = modes.get(&id).copied().unwrap_or_default();
+            let book = if mode == Mode::Live {
+                Mode::Live
+            } else {
+                Mode::Paper
+            };
+            let (resting, committed) = ledger::resting_summary(&conn, &id, book)?;
             let quoted = ledger::quoted_markets(&conn, &id, Mode::Paper)?;
             let trail = |mode| -> rusqlite::Result<stats::Stats> {
                 Ok(stats::compute(&ledger::positions(&conn, &id, mode)?, now))
             };
             Ok(StrategyReport {
-                mode: modes.get(&id).copied().unwrap_or_default(),
+                mode,
                 kind: inst.map(|i| i.kind.clone()),
                 risk: inst.map(|i| i.risk.clone()),
                 stats: trail(Mode::Paper)?,
@@ -793,6 +926,7 @@ pub fn report(
                 resting,
                 committed,
                 accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
+                live_accrued: ledger::accrued(&conn, &id, Mode::Live)?,
                 markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
                 quoting: QuotingNet::of(&quoted),
                 quoted,

@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS resting (
     label        TEXT NOT NULL,
     tape_ts      INTEGER NOT NULL,
     status       TEXT NOT NULL,
-    closed_at    TEXT
+    closed_at    TEXT,
+    order_id     TEXT
 );
 CREATE INDEX IF NOT EXISTS resting_open ON resting (strategy, mode) WHERE status = 'open';
 CREATE TABLE IF NOT EXISTS accruals (
@@ -136,6 +137,13 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch(SCHEMA)?;
+    // Ledgers from before live resting orders lack the exchange's order id.
+    let has_order_id = conn
+        .prepare("SELECT 1 FROM pragma_table_info('resting') WHERE name = 'order_id'")?
+        .exists([])?;
+    if !has_order_id {
+        conn.execute_batch("ALTER TABLE resting ADD COLUMN order_id TEXT")?;
+    }
     Ok(conn)
 }
 
@@ -395,11 +403,14 @@ pub fn held_tokens(
 
 // ── Resting orders ────────────────────────────────────────────────────────────
 
-/// An order waiting on the (paper) book.
+/// An order waiting on the paper book or, live, on the exchange.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestingOrder {
     pub id: i64,
     pub strategy: String,
+    pub mode: Mode,
+    /// The exchange's id for a live order.
+    pub order_id: Option<String>,
     pub token_id: String,
     pub condition_id: String,
     pub side: Side,
@@ -420,13 +431,19 @@ impl RestingOrder {
     }
 }
 
-const RESTING_COLUMNS: &str =
-    "id, strategy, token_id, condition_id, side, price, size, filled, label, tape_ts, ts";
+const RESTING_COLUMNS: &str = "id, strategy, token_id, condition_id, side, price, size, filled, \
+                               label, tape_ts, ts, mode, order_id";
 
 fn resting_row(r: &rusqlite::Row) -> rusqlite::Result<RestingOrder> {
     Ok(RestingOrder {
         id: r.get(0)?,
         strategy: r.get(1)?,
+        mode: if r.get::<_, String>(11)? == Mode::Live.as_str() {
+            Mode::Live
+        } else {
+            Mode::Paper
+        },
+        order_id: r.get(12)?,
         token_id: r.get(2)?,
         condition_id: r.get(3)?,
         side: if r.get::<_, String>(4)? == "SELL" {
@@ -486,6 +503,16 @@ pub fn stale_resting(
     rows.collect()
 }
 
+/// Every open live resting order, in any strategy.
+pub fn open_live_resting(conn: &Connection) -> rusqlite::Result<Vec<RestingOrder>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RESTING_COLUMNS} FROM resting
+         WHERE status = 'open' AND mode = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt.query_map(params![Mode::Live.as_str()], resting_row)?;
+    rows.collect()
+}
+
 /// Markets with an open resting order.
 pub fn resting_conditions(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt =
@@ -511,7 +538,8 @@ pub fn resting_sell_size(
 }
 
 /// Puts the order of intent `intent_id` on the book. `filled` is what it
-/// took from the book on the way in.
+/// took from the book on the way in; `order_id` is the exchange's, live.
+#[allow(clippy::too_many_arguments)]
 pub fn insert_resting(
     conn: &Connection,
     intent_id: i64,
@@ -520,11 +548,12 @@ pub fn insert_resting(
     intent: &Intent,
     now: DateTime<Utc>,
     filled: f64,
+    order_id: Option<&str>,
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO resting (intent_id, ts, strategy, mode, token_id, condition_id, event_slug,
-                              outcome, side, price, size, filled, label, tape_ts, status)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'open')",
+                              outcome, side, price, size, filled, label, tape_ts, status, order_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'open', ?15)",
         params![
             intent_id,
             now.to_rfc3339(),
@@ -540,6 +569,7 @@ pub fn insert_resting(
             filled,
             intent.label,
             now.timestamp(),
+            order_id,
         ],
     )?;
     Ok(())

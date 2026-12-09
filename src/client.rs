@@ -2045,9 +2045,11 @@ impl PolyClient {
             },
             "owner": auth.key,
             // The CLOB calls immediate-or-cancel FAK (fill-and-kill) and
-            // rejects "IOC" as an unknown order type.
+            // rejects "IOC" as an unknown order type. A resting order with
+            // an expiration is GTD to it; GTC takes none.
             "orderType": match order_type {
                 OrderType::Ioc => "FAK".to_string(),
+                OrderType::Gtc if expiry.is_some() => "GTD".to_string(),
                 other => other.to_string(),
             },
             "deferExec": false

@@ -381,17 +381,19 @@ async fn a_competitor_arriving_ends_the_quotes() {
 }
 
 #[tokio::test]
-async fn a_book_saved_as_live_quotes_on_paper() {
+async fn a_live_book_quotes_on_the_exchange_not_on_paper() {
     let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
     h.quiet("m1").await;
     engine::set_mode(&h.paths.state, "book", Mode::Live).unwrap();
-    h.run(rewards("", 50), 2, 0).await;
+    // Without credentials the exchange can't be reached: the quotes are
+    // refused, and nothing falls back to the paper book.
+    h.run(rewards("", 50), 1, 0).await;
 
-    assert_eq!(h.statuses(), ["resting", "resting"]);
-    assert_eq!(h.quotes().len(), 2, "on the paper book");
+    assert_eq!(h.statuses(), ["rejected", "rejected"]);
+    assert!(h.quotes().is_empty());
     assert_eq!(
         engine::load_modes(&h.paths.state).get("book"),
-        Some(&Mode::Paper)
+        Some(&Mode::Live)
     );
 }
 

@@ -21,14 +21,6 @@ pub const KINDS: &[(&str, Constructor)] = &[
     ("rewards", crate::engine::rewards::construct),
 ];
 
-/// Kinds that cannot trade live: their orders rest on the book, which only
-/// the paper broker can do.
-pub const PAPER_ONLY: &[&str] = &["rewards"];
-
-pub fn paper_only(kind: &str) -> bool {
-    PAPER_ONLY.contains(&kind)
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
