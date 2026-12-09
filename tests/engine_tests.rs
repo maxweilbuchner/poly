@@ -1259,3 +1259,16 @@ async fn the_days_live_estimates_name_their_market() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn a_live_only_strategy_reports_its_last_intent() {
+    let h = Harness::quoting_live().await;
+    let report = engine::report(&h.paths, &[], chrono::Utc::now())
+        .unwrap()
+        .remove(0);
+
+    assert!(
+        report.last_intent.is_some(),
+        "the live quote is its last intent"
+    );
+}

@@ -319,43 +319,40 @@ pub fn print_orders(orders: &[Order]) {
 
 // ── Trade history ─────────────────────────────────────────────────────────────
 
-pub fn print_history(orders: &[Order]) {
-    if orders.is_empty() {
+pub fn print_history(fills: &[crate::types::Fill]) {
+    if fills.is_empty() {
         println!("{}", "No trade history found.".yellow());
         return;
     }
 
     println!(
-        "{:<44}  {:<5}  {:>8}  {:>8}  {:>8}  {}",
-        "ORDER ID".bold(),
+        "{:<19}  {:<4}  {:<8}  {:>8}  {:>8}  {}",
+        "TIME (UTC)".bold(),
         "SIDE".bold(),
+        "OUTCOME".bold(),
         "PRICE".bold(),
         "SIZE".bold(),
-        "FILLED".bold(),
-        "TIME (UTC)".bold(),
+        "MARKET".bold(),
     );
     println!("{}", "─".repeat(104).dimmed());
 
-    for o in orders {
-        let side_str = match o.side {
-            Side::Buy => "BUY".green().to_string(),
+    for f in fills {
+        let side_str = match f.side {
+            Side::Buy => "BUY ".green().to_string(),
             Side::Sell => "SELL".red().to_string(),
         };
-        // Trim to "YYYY-MM-DDTHH:MM:SS" if longer
-        let time = o.created_at.get(..19).unwrap_or(&o.created_at);
-
+        let time = chrono::DateTime::from_timestamp(f.timestamp, 0)
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default();
         println!(
-            "{:<44}  {:<5}  {:>8.4}  {:>8.2}  {:>8.2}  {}",
-            o.id,
-            side_str,
-            o.price,
-            o.original_size,
-            o.size_matched,
+            "{}  {}  {:<8}  {:>8.4}  {:>8.2}  {}",
             time.dimmed(),
+            side_str,
+            truncate(&f.outcome, 8),
+            f.price,
+            f.size,
+            truncate(&f.market, 50),
         );
-        if !o.market.is_empty() {
-            println!("  → {}", truncate(&o.market, 80).dimmed());
-        }
     }
 }
 
@@ -572,23 +569,31 @@ pub fn print_engine_status(
         return;
     }
     println!(
-        "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:>7}  {:<19}",
+        "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:>12}  {:>7}  {:<19}",
         "STRATEGY".bold(),
         "KIND".bold(),
         "MODE".bold(),
         "OPEN".bold(),
         "EXPOSURE".bold(),
+        "LIVE".bold(),
         "RESTING".bold(),
         "LAST INTENT".bold()
     );
     for r in reports {
+        // Real money: positions the strategy holds on the exchange.
+        let live = if r.live.open > 0 {
+            format!("{} · ${:.2}", r.live.open, r.live.exposure)
+        } else {
+            "—".to_string()
+        };
         println!(
-            "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:>7}  {:<19}",
+            "{:<20}  {:<12}  {:<6}  {:>5}  {:>9}  {:>12}  {:>7}  {:<19}",
             truncate(&r.id, 20),
             truncate(r.kind.as_deref().unwrap_or("(removed)"), 12),
             r.mode.as_str(),
             r.stats.open,
             format!("${:.2}", r.stats.exposure),
+            live,
             r.resting,
             r.last_intent
                 .as_deref()
@@ -713,6 +718,28 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
             "{}",
             "EST REWARDS is a strategy's own estimate of liquidity rewards: unverified, and not in NET PNL or the verdict."
                 .dimmed()
+        );
+    }
+    let traded: Vec<_> = reports
+        .iter()
+        .filter(|r| r.live.open + r.live.resolved > 0)
+        .collect();
+    if !traded.is_empty() {
+        println!();
+        println!("{}", "LIVE RECORD".bold());
+        for r in traded {
+            println!(
+                "{:<20}  {} open (${:.2} at cost)  ·  {} resolved, {:+.2}",
+                truncate(&r.id, 20),
+                r.live.open,
+                r.live.exposure,
+                r.live.resolved,
+                r.live.pnl
+            );
+        }
+        println!(
+            "{}",
+            "Real money on the exchange, apart from the paper record above.".dimmed()
         );
     }
     let live: Vec<_> = reports

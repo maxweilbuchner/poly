@@ -242,10 +242,10 @@ enum Command {
         category: Option<String>,
     },
 
-    /// Show filled order history
+    /// Show your wallet's recent fills
     #[command(display_order = 17)]
     History {
-        /// Maximum number of past orders to show (most recent first)
+        /// Maximum number of past fills to show (most recent first)
         #[arg(short, long, default_value_t = 20)]
         limit: usize,
     },
@@ -1024,16 +1024,17 @@ async fn cmd_balance(client: &PolyClient, json: bool) -> client::Result<()> {
 
 async fn cmd_history(client: &PolyClient, limit: usize, json: bool) -> client::Result<()> {
     if !json {
-        display::print_info(&format!("Fetching last {} filled orders…", limit));
+        display::print_info(&format!("Fetching last {} fills…", limit));
     }
-    let orders = client.get_order_history(limit).await?;
+    // The CLOB lists open orders only; a wallet's fills come from the Data API.
+    let fills = client.get_fills(limit).await?;
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&orders).map_err(AppError::other)?
+            serde_json::to_string_pretty(&fills).map_err(AppError::other)?
         );
     } else {
-        display::print_history(&orders);
+        display::print_history(&fills);
     }
     Ok(())
 }

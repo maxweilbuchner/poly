@@ -915,7 +915,9 @@ pub fn report(
     }
     ids.into_iter()
         .map(|(id, inst)| {
-            let (intents, last_intent) = ledger::intent_counts(&conn, &id, Mode::Paper)?;
+            let (intents, last_paper) = ledger::intent_counts(&conn, &id, Mode::Paper)?;
+            // RFC 3339 in UTC throughout: the later string is the later time.
+            let last_intent = last_paper.max(ledger::intent_counts(&conn, &id, Mode::Live)?.1);
             let mode = modes.get(&id).copied().unwrap_or_default();
             let book = if mode == Mode::Live {
                 Mode::Live
