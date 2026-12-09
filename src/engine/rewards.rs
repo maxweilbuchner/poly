@@ -857,6 +857,14 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
+            .and(path("/markets"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{ "endDate": "2099-06-01T00:00:00Z" }])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
             .and(path("/book"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "bids": [{ "price": "0.33", "size": "80" }],
