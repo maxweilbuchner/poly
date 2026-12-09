@@ -1112,19 +1112,36 @@ impl PolyClient {
         Ok(markets)
     }
 
-    /// When market `condition_id` itself ends (Gamma `endDate`, RFC 3339).
-    /// The CLOB's reward list gives its event's end, which can be months
-    /// later. `None` for a market Gamma doesn't list as open.
-    pub async fn get_market_end(&self, condition_id: &str) -> Result<Option<String>> {
+    /// When market `condition_id` itself ends (Gamma `endDate`, RFC 3339),
+    /// and its tag labels. The CLOB's reward list gives its event's end,
+    /// which can be months later. `None` for a market Gamma doesn't list as
+    /// open.
+    pub async fn get_market_end(
+        &self,
+        condition_id: &str,
+    ) -> Result<Option<(Option<String>, Vec<String>)>> {
+        #[derive(Deserialize)]
+        struct Tag {
+            #[serde(default)]
+            label: String,
+        }
         #[derive(Deserialize)]
         struct End {
             #[serde(rename = "endDate", default)]
             end_date: Option<String>,
+            #[serde(default)]
+            tags: Vec<Tag>,
         }
-        Ok(self
-            .gamma_market_by_condition::<End>(condition_id, false)
-            .await?
-            .and_then(|m| m.end_date))
+        let url = format!(
+            "{}/markets?condition_ids={}&closed=false&limit=1&include_tag=true",
+            self.gamma_url,
+            urlencoded(condition_id)
+        );
+        let markets: Vec<End> = self.api_get(&url).await?;
+        Ok(markets
+            .into_iter()
+            .next()
+            .map(|m| (m.end_date, m.tags.into_iter().map(|t| t.label).collect())))
     }
 
     /// Fetch a single market by its condition ID (hex string), open or closed.

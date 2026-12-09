@@ -332,11 +332,12 @@ kind = "rewards"
 max_markets = 25                # markets quoted at once, one per event
 min_rate_per_day = 1.0          # smallest pool worth quoting, USD per day
 max_min_size = 50               # skip markets whose minimum scoring size is larger (shares)
-min_days_to_end = 3
+min_days_to_end = 3              # by the market's own end date, not its event's
 spread_frac = 0.8               # where to quote, as a fraction of the maximum spread
 max_anchor_age_days = 7         # skip markets whose last trade is older
 reselect_hours = 6              # how often new markets are looked for
 fill_at_touch = true            # a trade at a quote's own price fills it, not only one through it
+skip_tags = []                  # skip markets with any of these Gamma tags, e.g. ["Finance", "Economy"]
 [strategy.risk]                 # each market ties up about its minimum size in USD
 per_order_usd = 50
 max_market_exposure_usd = 60
@@ -360,6 +361,9 @@ kind = "rewards"
 [strategy.params]
 max_markets = 2
 max_min_size = 20
+min_days_to_end = 30
+# Topics settled by a scheduled release fill a quote the moment it lands.
+skip_tags = ["Finance", "Business", "Economy", "Earnings", "KPIs", "Fed Rates", "Weather", "Crypto Prices"]
 
 [strategy.risk]
 per_order_usd = 20

@@ -49,6 +49,10 @@ struct Params {
     /// Count a trade at a quote's own price as a fill, not only one through
     /// it: fills are this strategy's cost, so the record errs towards more.
     fill_at_touch: bool,
+    /// Skip markets carrying any of these Gamma tags (case ignored): topics
+    /// settled by a scheduled release, such as earnings or economic data,
+    /// that fills a quote the moment it is out.
+    skip_tags: Vec<String>,
 }
 
 impl Default for Params {
@@ -62,6 +66,7 @@ impl Default for Params {
             max_anchor_age_days: 7.0,
             reselect_hours: 6.0,
             fill_at_touch: true,
+            skip_tags: Vec::new(),
         }
     }
 }
@@ -374,12 +379,21 @@ impl Rewards {
         }
         // The list's end date is its event's: a market of the event can end
         // tonight. Its own end is what counts, from here on too.
-        let end = ctx
+        let Some((end, tags)) = ctx
             .client
             .get_market_end(&q.market.condition_id)
             .await
-            .map_err(|e| e.to_string())?;
-        if !self.ends_in_time(end.as_deref(), ctx.now) {
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let skipped = tags.iter().any(|t| {
+            self.params
+                .skip_tags
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(t))
+        });
+        if skipped || !self.ends_in_time(end.as_deref(), ctx.now) {
             return Ok(None);
         }
         q.market.end_date = end;

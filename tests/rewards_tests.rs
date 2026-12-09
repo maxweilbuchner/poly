@@ -190,6 +190,33 @@ async fn a_market_ending_long_before_its_event_is_not_quoted() {
 }
 
 #[tokio::test]
+async fn a_market_under_a_skipped_tag_is_not_quoted() {
+    let h = Harness::start(vec![market("m1", "e1", 100.0), market("m2", "e2", 50.0)]).await;
+    h.quiet("m1").await;
+    h.quiet("m2").await;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("condition_ids", "m1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                "endDate": "2099-06-01T00:00:00Z",
+                "tags": [{ "label": "Costco" }, { "label": "Finance" }],
+            }])),
+        )
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    h.run(
+        rewards("max_markets = 1\nskip_tags = [\"finance\"]", 50),
+        1,
+        0,
+    )
+    .await;
+
+    assert_eq!(h.quotes(), yes_and_no("m2", 0.47, 0.47));
+}
+
+#[tokio::test]
 async fn a_one_market_book_looks_past_the_contested_markets_at_the_top() {
     let mut list: Vec<_> = (0..20)
         .map(|i| market(&format!("c{i}"), &format!("ec{i}"), 200.0 - i as f64))
