@@ -98,6 +98,12 @@ pub trait Strategy: Send {
         false
     }
 
+    /// Lines for the engine log since the engine last asked — why it left a
+    /// market, say.
+    fn notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether its quotes in one market are a pair, placed together or not
     /// at all. By default each quote stands alone.
     fn quotes_in_pairs(&self) -> bool {

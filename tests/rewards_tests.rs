@@ -408,6 +408,56 @@ async fn a_fill_ends_the_market_and_the_position_is_held() {
 }
 
 #[tokio::test]
+async fn recycling_offers_a_fill_back_and_keeps_quoting_the_market() {
+    let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
+    h.book("m1", 0.33, 0.67).await;
+    h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], Some(1))
+        .await;
+    // Through the 0.47 Yes bid; the anchor moves to 0.40.
+    h.tape("m1", vec![print("m1", "m1-yes", 0.40, -10)], None)
+        .await;
+    h.run(rewards("recycle_fills = true", 50), 1, 0).await;
+    // A new run — a restart — finds the shares and quotes around them.
+    h.run(rewards("recycle_fills = true", 50), 2, 0).await;
+
+    let conn = ledger::open(&h.paths.db).unwrap();
+    let mut quotes: Vec<_> = ledger::open_resting(&conn, "book", Mode::Paper)
+        .unwrap()
+        .into_iter()
+        .map(|o| (o.token_id, o.side, o.price, o.size))
+        .collect();
+    quotes.sort_by(|a, b| a.2.total_cmp(&b.2));
+    // Around 0.40: the bid is a buy of Yes at 0.37, the ask the 20 Yes
+    // held, offered at 0.43 — no buy of No.
+    assert_eq!(
+        quotes,
+        vec![
+            ("m1-yes".to_string(), poly::types::Side::Buy, 0.37, 20.0),
+            ("m1-yes".to_string(), poly::types::Side::Sell, 0.43, 20.0),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_contested_market_is_kept_while_its_share_is_worth_enough() {
+    for (min_income, quoted) in [(4.0, true), (5.0, false)] {
+        let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
+        // Someone quotes 80 at 0.49 / 0.51: our 0.47 / 0.53 scores 2.22 a
+        // side to their 48.4 — 4.4% of $100, $4.39 a day.
+        h.book("m1", 0.49, 0.51).await;
+        h.tape("m1", vec![print("m1", "m1-yes", 0.50, 3600)], None)
+            .await;
+        h.run(
+            rewards(&format!("min_income_per_day = {min_income}"), 50),
+            2,
+            0,
+        )
+        .await;
+        assert_eq!(h.quotes().len() == 2, quoted, "min {min_income}");
+    }
+}
+
+#[tokio::test]
 async fn a_print_at_a_quote_s_own_price_fills_it_unless_told_otherwise() {
     for (params, fills) in [
         // The pessimistic reading is the default for this strategy.

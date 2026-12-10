@@ -35,7 +35,7 @@ use crate::engine::broker::{Broker, Execution};
 use crate::engine::ledger::{IntentStatus, RestingOrder};
 use crate::engine::registry::{EngineConfig, Instance};
 use crate::engine::strategy::{Intent, TickContext};
-use crate::types::{OrderFillStatus, OrderStatus, OrderType, Trade};
+use crate::types::{OrderFillStatus, OrderStatus, OrderType, Side, Trade};
 
 /// How a strategy trades. A strategy the state file doesn't mention runs on
 /// paper: being configured is the request to collect a trail.
@@ -221,6 +221,7 @@ pub async fn run(
     let mut broker = Broker::default();
     let mut tick: u64 = 0;
     let mut last_settle: Option<DateTime<Utc>> = None;
+    let mut pauses: Pauses = HashMap::new();
 
     loop {
         let modes = load_modes(&paths.state);
@@ -274,6 +275,9 @@ pub async fn run(
             };
             ledger::record_accruals(&conn, &inst.id, mode, &inst.strategy.accruals(), ctx.now)
                 .map_err(|e| format!("ledger: {e}"))?;
+            for note in inst.strategy.notes() {
+                log(&format!("{}: {note}", inst.id));
+            }
             for (intent, reason) in inst.strategy.rejections() {
                 ledger::record_intent(
                     &conn,
@@ -300,6 +304,7 @@ pub async fn run(
                 mode,
                 &quotes,
                 inst.strategy.quotes_in_pairs(),
+                &mut pauses,
                 log,
             )
             .await
@@ -477,6 +482,31 @@ async fn handle_intent(
 /// come first, so a requote can reuse the cash the old quote had spoken for.
 /// `Ok(true)`, like [`handle_intent`], when a live order's fate is unknown;
 /// no further quote is placed then.
+/// A market a strategy's quotes are kept out of for a while: its buys only,
+/// or — when a sell was refused — everything.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pause {
+    until: DateTime<Utc>,
+    sells_too: bool,
+}
+
+/// Markets paused, by (strategy, condition id).
+type Pauses = HashMap<(String, String), Pause>;
+
+/// Pauses `market` for `mins`, unless it is paused as much already.
+fn pause(
+    pauses: &mut Pauses,
+    key: (String, String),
+    mins: i64,
+    sells_too: bool,
+    now: DateTime<Utc>,
+) {
+    let until = now + chrono::Duration::minutes(mins);
+    let p = pauses.entry(key).or_insert(Pause { until, sells_too });
+    p.until = p.until.max(until);
+    p.sells_too |= sells_too;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn reconcile_resting(
     conn: &mut Connection,
@@ -488,17 +518,21 @@ async fn reconcile_resting(
     mode: Mode,
     quotes: &[&Intent],
     pairs: bool,
+    pauses: &mut Pauses,
     log: &(dyn Fn(&str) + Sync),
 ) -> rusqlite::Result<bool> {
     let open = ledger::open_resting(conn, id, mode)?;
     let mut wanted = vec![false; open.len()];
     let mut new: Vec<&Intent> = Vec::new();
     for quote in quotes {
+        // A sell sized to what is held shrinks as it fills: what is left of
+        // it is still the quote.
         let same = |o: &RestingOrder| {
             o.token_id == quote.token_id
                 && o.side == quote.side
                 && (o.price - quote.limit_price).abs() < 1e-9
-                && (o.size - quote.size).abs() < 1e-9
+                && ((o.size - quote.size).abs() < 1e-9
+                    || (o.side == Side::Sell && (o.remaining() - quote.size).abs() < 1e-6))
         };
         match (0..open.len()).find(|&n| !wanted[n] && same(&open[n])) {
             Some(n) => wanted[n] = true,
@@ -518,54 +552,88 @@ async fn reconcile_resting(
         }
         return Ok(false);
     }
-    // A pair goes on together or not at all: one leg alone earns nothing
-    // and can still be filled.
+    // A pair's buys go on together or not at all: one alone earns nothing
+    // and can still be filled. A sell only ever lowers the risk, so it goes
+    // on whatever happens to the buys — unless sells there were refused.
     let mut markets: Vec<&str> = Vec::new();
-    for q in &new {
+    for q in quotes {
         if !markets.contains(&q.condition_id.as_str()) {
             markets.push(&q.condition_id);
         }
     }
+    let now = Utc::now();
+    pauses.retain(|_, p| p.until > now);
     for market in markets {
-        let legs: Vec<&Intent> = new
+        let key = (id.to_string(), market.to_string());
+        let paused = pauses.get(&key).copied();
+        let (buys, sells): (Vec<&Intent>, Vec<&Intent>) = new
             .iter()
             .copied()
             .filter(|q| q.condition_id == market)
-            .collect();
-        let state = ledger::portfolio_state(
-            conn,
-            id,
-            mode,
-            market,
-            &legs[0].event_slug,
-            risk.kill_trailing_n,
-            Utc::now(),
-        )?;
-        if let Err(reason) = risk::approve_all(risk, cfg.max_total_exposure_usd, &legs, &state) {
-            for leg in &legs {
-                reject(conn, id, mode, leg, &reason, log)?;
+            .partition(|q| q.side == Side::Buy);
+        let mut legs = Vec::new();
+        if paused.is_none_or(|p| !p.sells_too) {
+            legs.extend(sells.iter().copied());
+        }
+        if let (None, Some(first)) = (paused, buys.first()) {
+            let state = ledger::portfolio_state(
+                conn,
+                id,
+                mode,
+                market,
+                &first.event_slug,
+                risk.kill_trailing_n,
+                now,
+            )?;
+            match risk::approve_all(risk, cfg.max_total_exposure_usd, &buys, &state) {
+                Ok(()) => legs.extend(buys),
+                Err(reason) => {
+                    for leg in &buys {
+                        reject(conn, id, mode, leg, &reason, log)?;
+                    }
+                }
             }
-            continue;
         }
         for leg in &legs {
             if handle_intent(conn, broker, client, cfg, id, risk, mode, leg, log).await? {
                 return Ok(true);
             }
         }
-        // A leg the exchange refused leaves the others alone: take them off.
-        let wanted = quotes.iter().filter(|q| q.condition_id == market).count();
+        // What rests now against what was asked for. A sell that did not go
+        // on was refused (or filled at once, and then there is little left
+        // to sell): the market is left alone. A buy resting without the
+        // rest of its quote is taken off — again each tick until it is.
+        let in_market = |q: &&&Intent| q.condition_id == market;
+        let wanted = quotes.iter().filter(in_market).count();
+        let wanted_sells = quotes
+            .iter()
+            .filter(in_market)
+            .filter(|q| q.side == Side::Sell)
+            .count();
         let resting: Vec<RestingOrder> = ledger::open_resting(conn, id, mode)?
             .into_iter()
             .filter(|o| o.condition_id == market)
             .collect();
+        let resting_sells = resting.iter().filter(|o| o.side == Side::Sell).count();
+        if legs.iter().any(|q| q.side == Side::Sell) && resting_sells < wanted_sells {
+            pause(pauses, key.clone(), BROKEN_PAIR_MINS, true, now);
+        }
         if resting.len() < wanted {
-            for order in &resting {
-                cancel(conn, client, order, "its pair could not be placed", log).await?;
+            let lone_buys: Vec<&RestingOrder> =
+                resting.iter().filter(|o| o.side == Side::Buy).collect();
+            if !lone_buys.is_empty() {
+                for order in lone_buys {
+                    cancel(conn, client, order, "its pair could not be placed", log).await?;
+                }
+                pause(pauses, key, BROKEN_PAIR_MINS, false, now);
             }
         }
     }
     Ok(false)
 }
+
+/// How long a market whose pair the exchange broke is left alone.
+const BROKEN_PAIR_MINS: i64 = 30;
 
 /// Records `intent` as refused for `reason` — unless it is a quote refused
 /// for that same reason last time: a quote is asked for on every tick.

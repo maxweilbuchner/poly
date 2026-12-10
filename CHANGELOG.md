@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`rewards` can recycle fills and stay in contested markets.** With `recycle_fills = true`, a filled quote's shares are offered back as that side of the quote instead of being held to resolution, so one fill no longer freezes a small book. With `min_income_per_day`, the strategy keeps quoting a market that others quote too while its share of the pool is worth at least that much. The engine log now says why a market was left.
 - **`rewards` can skip markets by topic.** `skip_tags` lists Gamma tags to stay out of, such as markets settled by an earnings report or a data release, where the news fills a quote the moment it lands.
 - **Live resting orders: `rewards` (and `follow` with `rest_mins`) can trade live.** A live strategy's quotes rest on the exchange as orders that expire after an hour, so quotes left behind when the engine stops come off the book on their own; the engine renews them while it runs. Each tick it books what matched at the order's price, closes orders the exchange closed and cancels quotes no longer asked for on the exchange. `poly engine report` and the Strategies tab show the reward estimate for live quotes next to the paper one, to check against `poly rewards`.
 - **Live quotes are compared with paper on the same quotes.** For each live quote the engine counts what the trade tape would have filled by the paper rule. `poly engine report` (LIVE QUOTES) and the Strategies tab ("Fills") show that next to what the exchange actually filled. `poly rewards --date` adds an ESTIMATED column for each market and lists markets that were estimated but not paid.
@@ -17,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Orders with an expiry are sent as GTD.** `poly buy`/`poly sell --expiry` orders now carry the order type the exchange requires for an expiration.
 
 ### Fixed
-- **A `rewards` book places both sides of a quote or neither.** When its limits had room for only one side, the engine placed that side and cancelled it a minute later, and some of those lone quotes filled. The pair is now checked against the limits as a whole, and when the exchange refuses one side, the other is cancelled right away.
+- **A `rewards` book places both sides of a quote or neither.** When its limits had room for only one side, the engine placed that side and cancelled it a minute later, and some of those lone quotes filled. The pair is now checked against the limits as a whole, and when the exchange refuses one side, the other is cancelled right away and the market left alone for 30 minutes.
 - **`poly history` lists your fills again.** The exchange's order list holds only open orders, so it always came back empty; it now reads the wallet's trades and shows time, side, outcome, price, size and market.
 - **`poly engine status` and `report` show live trading.** Status has a LIVE column (positions held for real and their cost), the report a LIVE RECORD section, and the last intent counts live intents too.
 - **A `rewards` book replaces a lost market within 30 minutes.** A market dropped between passes (contested, filled, or its last trade gone) was replaced only at the next six-hourly pass.

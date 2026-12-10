@@ -53,6 +53,13 @@ struct Params {
     /// settled by a scheduled release, such as earnings or economic data,
     /// that fills a quote the moment it is out.
     skip_tags: Vec<String>,
+    /// Keep quoting a market after a fill, offering the filled shares back
+    /// as that side of the quote, instead of holding them to resolution.
+    recycle_fills: bool,
+    /// Stay in a market others quote too while our share of its pool is
+    /// worth at least this many USD a day. Unset: only markets nobody else
+    /// quotes.
+    min_income_per_day: Option<f64>,
 }
 
 impl Default for Params {
@@ -67,6 +74,8 @@ impl Default for Params {
             reselect_hours: 6.0,
             fill_at_touch: true,
             skip_tags: Vec::new(),
+            recycle_fills: false,
+            min_income_per_day: None,
         }
     }
 }
@@ -89,6 +98,12 @@ impl Params {
         }
         if !self.min_days_to_end.is_finite() || self.min_days_to_end < 0.0 {
             return Err("params.min_days_to_end must be zero or more".into());
+        }
+        if self
+            .min_income_per_day
+            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
+            return Err("params.min_income_per_day must be positive".into());
         }
         if !(self.spread_frac > 0.0 && self.spread_frac < 1.0) {
             return Err("params.spread_frac must be between 0 and 1".into());
@@ -146,7 +161,8 @@ fn scores(book: &OrderBook, bid: f64, ask: f64, size: f64, min_size: f64, v: f64
 
 /// `book` without our own live quotes in the market of `first` and
 /// `second`: the exchange shows them, and they are nobody else's. A buy of
-/// the second outcome at p sits on the first's book as an ask at 1 − p.
+/// the second outcome at p sits on the first's book as an ask at 1 − p, a
+/// sell of it as a bid at 1 − p.
 /// Paper quotes were never on it.
 fn without_own(
     mut book: OrderBook,
@@ -154,16 +170,13 @@ fn without_own(
     second: &str,
     resting: &[RestingOrder],
 ) -> OrderBook {
-    for o in resting
-        .iter()
-        .filter(|o| o.mode == Mode::Live && o.side == Side::Buy)
-    {
-        let (levels, price) = if o.token_id == first {
-            (&mut book.bids, o.price)
-        } else if o.token_id == second {
-            (&mut book.asks, 1.0 - o.price)
-        } else {
-            continue;
+    for o in resting.iter().filter(|o| o.mode == Mode::Live) {
+        let (levels, price) = match (o.token_id.as_str(), o.side) {
+            (t, Side::Buy) if t == first => (&mut book.bids, o.price),
+            (t, Side::Sell) if t == first => (&mut book.asks, o.price),
+            (t, Side::Buy) if t == second => (&mut book.asks, 1.0 - o.price),
+            (t, Side::Sell) if t == second => (&mut book.bids, 1.0 - o.price),
+            _ => continue,
         };
         if let Some(level) = levels.iter_mut().find(|l| (l.price - price).abs() < 1e-9) {
             level.size -= o.remaining();
@@ -261,6 +274,8 @@ struct Rewards {
     last_tick: Option<DateTime<Utc>>,
     /// Estimated since the engine last asked.
     pending: Vec<Accrual>,
+    /// Log lines since the engine last asked.
+    notes: Vec<String>,
 }
 
 pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
@@ -277,6 +292,7 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         next_refresh: None,
         last_tick: None,
         pending: Vec::new(),
+        notes: Vec::new(),
     }))
 }
 
@@ -304,21 +320,43 @@ const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted
 /// engine did not have quotes scoring in the meantime.
 const MAX_ACCRUAL_MINS: f64 = 2.0;
+/// The exchange's smallest order, in shares and in USD: holdings below
+/// either are not offered back.
+const MIN_ORDER_SHARES: f64 = 5.0;
+const MIN_ORDER_USD: f64 = 1.0;
+
+/// Why the strategy stops quoting `q`, for the engine log — whose own line
+/// only says the quotes were taken off.
+fn leaving(q: &Quoted, reason: &str) -> String {
+    format!("leaving {}: {reason}", q.market.question)
+}
 
 impl Rewards {
-    /// The prices to quote `q` at against `book`: `None` when they would
-    /// cross it, or when anyone else's order scores (the market is no
-    /// longer ours alone).
-    fn quotes(&self, q: &Quoted, book: &OrderBook) -> Option<(f64, f64)> {
+    /// The prices to quote `q` at against `book`. `Err` says why there are
+    /// none: no prices fit the tick, they would cross the book, they don't
+    /// score, or others' orders leave too little of the pool — any at all
+    /// unless `min_income_per_day` is set.
+    fn quotes(&self, q: &Quoted, book: &OrderBook) -> Result<(f64, f64), String> {
         let m = &q.market;
-        let (bid, ask) = quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)?;
+        let (bid, ask) = quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
+            .ok_or("no quote fits the tick")?;
         let crosses = book.asks.first().is_some_and(|l| l.price <= bid)
             || book.bids.first().is_some_and(|l| l.price >= ask);
         if crosses {
-            return None;
+            return Err("the quotes would cross the book".into());
         }
         let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
-        (ours > 0.0 && others == 0.0).then_some((bid, ask))
+        if ours <= 0.0 {
+            return Err("the quotes would not score".into());
+        }
+        let income = share(ours, others) * m.rate_per_day;
+        match self.params.min_income_per_day {
+            None if others > 0.0 => Err("others quote it too".into()),
+            Some(min) if income < min => Err(format!(
+                "others quote it too: our share is ${income:.2}/day"
+            )),
+            _ => Ok((bid, ask)),
+        }
     }
 
     /// Whether `m` can be quoted at all, before any request is spent on it.
@@ -327,7 +365,7 @@ impl Rewards {
             && m.rate_per_day >= self.params.min_rate_per_day
             && m.min_size <= self.params.max_min_size
             && m.max_spread > 0.0
-            && m.tokens.iter().all(|(t, _)| !ctx.entered.contains(t))
+            && (self.params.recycle_fills || m.tokens.iter().all(|(t, _)| !ctx.entered.contains(t)))
             && self.ends_in_time(m.end_date.as_deref(), ctx.now)
     }
 
@@ -374,7 +412,7 @@ impl Rewards {
         // Our own live quotes, left by an earlier run, compete with nobody.
         // The book passed on stays whole: quoting takes them out itself.
         let others = without_own(book.clone(), &first, &second, &ctx.resting);
-        if self.quotes(&q, &others).is_none() {
+        if self.quotes(&q, &others).is_err() {
             return Ok(None);
         }
         // The list's end date is its event's: a market of the event can end
@@ -412,16 +450,30 @@ impl Rewards {
             .await
             .map_err(|e| format!("reward list: {e}"))?;
         let mut chosen: Vec<Quoted> = Vec::new();
+        let recycle = self.params.recycle_fills;
+        // Recycling, a market it holds shares in is its own to quote again,
+        // and looked at first; otherwise any market it ever entered is done.
+        let own =
+            |m: &RewardMarket| recycle && m.tokens.iter().any(|(t, _)| ctx.held.contains_key(t));
         // An event the strategy holds a position in is taken already.
         let mut events: HashSet<String> = list
             .iter()
-            .filter(|m| m.tokens.iter().any(|(t, _)| ctx.entered.contains(t)))
+            .filter(|m| {
+                m.tokens.iter().any(|(t, _)| {
+                    if recycle {
+                        ctx.held.contains_key(t)
+                    } else {
+                        ctx.entered.contains(t)
+                    }
+                })
+            })
             .map(event_key)
             .collect();
         let mut checks = (self.params.max_markets * CHECKS_PER_MARKET).max(MIN_CHECKS);
         let mut failed = 0;
-        let candidates: Vec<RewardMarket> =
+        let mut candidates: Vec<RewardMarket> =
             list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
+        candidates.sort_by_key(|m| !own(m));
         let this = &*self;
         for batch in candidates.chunks(PROBE_BATCH) {
             if chosen.len() >= this.params.max_markets {
@@ -433,7 +485,9 @@ impl Rewards {
                     .markets
                     .iter()
                     .find(|q| q.market.condition_id == market.condition_id);
-                let probe = current.is_none() && checks > 0 && !events.contains(&event_key(market));
+                let probe = current.is_none()
+                    && checks > 0
+                    && (own(market) || !events.contains(&event_key(market)));
                 if probe {
                     checks -= 1;
                 }
@@ -461,7 +515,7 @@ impl Rewards {
                 }
                 // Markets of one event move together.
                 let event = event_key(market);
-                if events.contains(&event) {
+                if events.contains(&event) && !own(market) {
                     continue;
                 }
                 match quoted {
@@ -501,7 +555,17 @@ impl Rewards {
             q.market.rate_per_day = rate;
         }
         let min = self.params.min_rate_per_day;
-        self.markets.retain(|q| q.market.rate_per_day >= min);
+        let notes = &mut self.notes;
+        self.markets.retain(|q| {
+            let keep = q.market.rate_per_day >= min;
+            if !keep {
+                notes.push(leaving(
+                    q,
+                    &format!("its pool fell to ${:.2}/day", q.market.rate_per_day),
+                ));
+            }
+            keep
+        });
         self.rates_at = Some(ctx.now);
         Ok(())
     }
@@ -509,19 +573,25 @@ impl Rewards {
     /// What the quotes resting in `q` earned over the last `minutes`.
     fn accrue(&mut self, ctx: &TickContext, q: &Quoted, book: &OrderBook, minutes: f64) {
         let m = &q.market;
-        let resting = |token: &str| {
+        let resting = |token: &str, side: Side| {
             ctx.resting
                 .iter()
                 .find(|o| {
-                    o.token_id == token && o.side == Side::Buy && o.remaining() >= m.min_size - 1e-9
+                    o.token_id == token && o.side == side && o.remaining() >= m.min_size - 1e-9
                 })
                 .map(|o| o.price)
         };
-        // A buy of the second outcome at p is an ask on the first at 1 − p.
-        let (Some(bid), Some(other)) = (resting(&q.first().0), resting(&q.second().0)) else {
+        // An order on the second outcome at p sits on the first's book at
+        // 1 − p, on the other side.
+        let (first, second) = (&q.first().0, &q.second().0);
+        let bid =
+            resting(first, Side::Buy).or_else(|| resting(second, Side::Sell).map(|p| 1.0 - p));
+        let ask =
+            resting(first, Side::Sell).or_else(|| resting(second, Side::Buy).map(|p| 1.0 - p));
+        let (Some(bid), Some(ask)) = (bid, ask) else {
             return;
         };
-        let (ours, others) = scores(book, bid, 1.0 - other, m.min_size, m.min_size, m.max_spread);
+        let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
         let share = share(ours, others);
         if share > 0.0 && minutes > 0.0 {
             self.pending.push(Accrual {
@@ -582,23 +652,17 @@ impl Strategy for Rewards {
             self.last_tick = Some(ctx.now);
             let before = self.markets.len();
 
-            // A fill on either side ends the market for this strategy.
-            self.markets.retain(|q| {
-                q.market
-                    .tokens
-                    .iter()
-                    .all(|(t, _)| !ctx.entered.contains(t))
-            });
-
-            // One side resting without the other: its pair was refused. A
-            // lone quote earns nothing and can still be filled.
-            let rests = |token: &str| {
-                ctx.resting
-                    .iter()
-                    .any(|o| o.token_id == token && o.side == Side::Buy)
-            };
-            self.markets
-                .retain(|q| rests(&q.first().0) == rests(&q.second().0));
+            // Unless it recycles them, a fill on either side ends the market
+            // for this strategy.
+            if !self.params.recycle_fills {
+                self.markets.retain(|q| {
+                    let filled = q.market.tokens.iter().any(|(t, _)| ctx.entered.contains(t));
+                    if filled {
+                        self.notes.push(leaving(q, "a quote filled"));
+                    }
+                    !filled
+                });
+            }
 
             let mut intents = Vec::new();
             let mut kept = Vec::new();
@@ -644,6 +708,10 @@ impl Strategy for Rewards {
                     ) else {
                         // The last trade has aged out or left the band:
                         // out until the next pass.
+                        self.notes.push(leaving(
+                            &q,
+                            "its last trade is too old or outside 0.10–0.90",
+                        ));
                         continue;
                     };
                     let moved = (latest - q.anchor).abs();
@@ -651,16 +719,44 @@ impl Strategy for Rewards {
                         q.anchor = latest;
                     }
                 }
-                let Some((bid, ask)) = self.quotes(&q, &book) else {
-                    // Crossed or contested: out until the next pass.
-                    continue;
+                let (bid, ask) = match self.quotes(&q, &book) {
+                    Ok(prices) => prices,
+                    Err(reason) => {
+                        // Out until the next pass.
+                        self.notes.push(leaving(&q, &reason));
+                        continue;
+                    }
                 };
                 let context = serde_json::json!({
                     "anchor": q.anchor,
                     "max_spread": m.max_spread,
                     "rate_per_day": m.rate_per_day,
                 });
-                for ((token, outcome), price) in m.tokens.iter().zip([bid, 1.0 - ask]) {
+                // Each side is a buy, or — recycling — a sell of the shares
+                // held of the other outcome, which sits on the book at the
+                // same price: the bid on the first is a sell of the second
+                // at 1 − bid, the ask on it a sell of the first.
+                // Holdings too small for an order of their own stay held.
+                let held = |token: &str, price: f64| {
+                    let shares = ctx.held.get(token).copied().unwrap_or(0.0);
+                    let shares = (shares * 100.0 + 1e-9).floor() / 100.0;
+                    (self.params.recycle_fills
+                        && shares >= MIN_ORDER_SHARES
+                        && shares * price >= MIN_ORDER_USD)
+                        .then_some(shares)
+                };
+                let (first, second) = (&m.tokens[0], &m.tokens[1]);
+                let sides = [
+                    match held(&second.0, 1.0 - bid) {
+                        Some(shares) => (second, Side::Sell, 1.0 - bid, shares),
+                        None => (first, Side::Buy, bid, m.min_size),
+                    },
+                    match held(&first.0, ask) {
+                        Some(shares) => (first, Side::Sell, ask, shares),
+                        None => (second, Side::Buy, 1.0 - ask, m.min_size),
+                    },
+                ];
+                for ((token, outcome), side, price, size) in sides {
                     intents.push(Intent {
                         token_id: token.clone(),
                         condition_id: m.condition_id.clone(),
@@ -668,9 +764,9 @@ impl Strategy for Rewards {
                         // counts the same events.
                         event_slug: event_key(&m),
                         outcome: outcome.clone(),
-                        side: Side::Buy,
+                        side,
                         limit_price: (price * 1e6).round() / 1e6,
-                        size: m.min_size,
+                        size,
                         order_type: OrderType::Gtc,
                         label: format!("{} — {}", m.question, outcome),
                         context: context.clone(),
@@ -700,6 +796,10 @@ impl Strategy for Rewards {
 
     fn accruals(&mut self) -> Vec<Accrual> {
         std::mem::take(&mut self.pending)
+    }
+
+    fn notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 }
 
@@ -1081,12 +1181,17 @@ mod tests {
         let mut rewards = strategy();
 
         assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
+        assert!(rewards.notes().is_empty());
         let later = now + chrono::Duration::days(2);
         assert!(rewards
             .evaluate(&ctx(&server, later))
             .await
             .unwrap()
             .is_empty());
+        // The engine log says why.
+        let notes = rewards.notes();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("last trade is too old"), "{notes:?}");
     }
 
     #[tokio::test]

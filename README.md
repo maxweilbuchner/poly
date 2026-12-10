@@ -322,7 +322,9 @@ scan_mins = 30                  # how often the leagues' games are read
 
 `tags` and `teams` are required; the other values shown are the defaults. A league's tag id is in the `tags` of any of its events at `gamma-api.polymarket.com/events?slug=<event-slug>`. Name a team precisely: "Barcelona" also matches "RCD Espanyol de Barcelona".
 
-**`rewards`** rests two-sided quotes in [liquidity-reward](https://docs.polymarket.com/programs/liquidity-rewards) markets that nobody else is quoting. A reward market pays a daily pool to resting orders near its midpoint, and where no other order scores, a quote anywhere inside the market's maximum spread has the whole score — so the strategy quotes as far out as still counts, to be filled as rarely as possible. It uses cash only: a buy of the first outcome below the market's last traded price, and a buy of the second below one minus it, each of the market's minimum scoring size. Quotes follow the last trade once it has moved half the quoting distance. When a quote fills, the market is dropped and the position held to resolution; it is also dropped when someone else starts quoting, when its last trade becomes older than `max_anchor_age_days`, and when the price leaves 0.10–0.90.
+**`rewards`** rests two-sided quotes in [liquidity-reward](https://docs.polymarket.com/programs/liquidity-rewards) markets that nobody else is quoting. A reward market pays a daily pool to resting orders near its midpoint, and where no other order scores, a quote anywhere inside the market's maximum spread has the whole score — so the strategy quotes as far out as still counts, to be filled as rarely as possible. It uses cash only: a buy of the first outcome below the market's last traded price, and a buy of the second below one minus it, each of the market's minimum scoring size. Quotes follow the last trade once it has moved half the quoting distance. Both sides go on together or not at all: when its limits have room for only one, neither is placed, and when the exchange refuses one, the other is cancelled and the market left alone for 30 minutes. When a quote fills, the market is dropped and the position held to resolution; it is also dropped when someone else starts quoting, when its last trade becomes older than `max_anchor_age_days`, and when the price leaves 0.10–0.90. The engine log says why each market was left.
+
+With `recycle_fills`, a fill doesn't end the market: the filled shares are offered back as that side of the quote (holding Yes, the ask is a sell of the Yes shares rather than a buy of No), so the market keeps scoring and the shares are sold near the price they were bought at. The sell needs no cash and goes on even when the limits have no room for the other side's buy. After a restart the strategy picks its held shares up again first. With `min_income_per_day`, it stays in a market others quote too while its formula share of the pool is worth at least that much a day.
 
 ```toml
 [[strategy]]
@@ -338,6 +340,8 @@ max_anchor_age_days = 7         # skip markets whose last trade is older
 reselect_hours = 6              # how often new markets are looked for
 fill_at_touch = true            # a trade at a quote's own price fills it, not only one through it
 skip_tags = []                  # skip markets with any of these Gamma tags, e.g. ["Finance", "Economy"]
+recycle_fills = false           # offer filled shares back instead of holding them to resolution
+# min_income_per_day = 0.5      # unset: only markets nobody else quotes
 [strategy.risk]                 # each market ties up about its minimum size in USD
 per_order_usd = 50
 max_market_exposure_usd = 60
@@ -364,6 +368,10 @@ max_min_size = 20
 min_days_to_end = 30
 # Topics settled by a scheduled release fill a quote the moment it lands.
 skip_tags = ["Finance", "Business", "Economy", "Earnings", "KPIs", "Fed Rates", "Weather", "Crypto Prices"]
+# A fill is offered back rather than frozen; stay behind a faster quoter
+# while the share is worth 50¢ a day.
+recycle_fills = true
+min_income_per_day = 0.5
 
 [strategy.risk]
 per_order_usd = 20

@@ -1340,16 +1340,144 @@ async fn a_leg_the_exchange_refuses_takes_its_pair_off_the_exchange() {
     let mut low = live_bid();
     low.limit_price = 0.20;
     let pair = vec![live_bid(), low];
-    let s = Scripted::new(vec![Ok(pair)]).in_pairs();
-    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+    // Asked for again on the next tick: the market is left alone a while.
+    let s = Scripted::new(vec![Ok(pair.clone()), Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
         .await
         .unwrap();
 
-    assert_eq!(h.requests_to("POST", "/order").await.len(), 2);
+    assert_eq!(
+        h.requests_to("POST", "/order").await.len(),
+        2,
+        "not tried again"
+    );
     assert_eq!(
         h.requests_to("DELETE", "/order").await.len(),
         1,
         "the lone leg is cancelled"
+    );
+    assert!(h.live_resting("a").is_empty());
+}
+
+#[tokio::test]
+async fn a_sell_in_a_pair_goes_on_when_the_buy_does_not_fit() {
+    let h = Harness::start(None).await;
+    // Hold 12 ($9); a $10 market cap has no room for a $4.20 bid,
+    // but offering the 12 back adds no risk.
+    let s = Scripted::new(vec![
+        Ok(vec![intent("yes", "Yes", Side::Buy, 12.0, 0.75)]),
+        Ok(vec![
+            quote("yes", Side::Buy, 6.0, 0.70),
+            quote("yes", Side::Sell, 12.0, 0.80),
+        ]),
+    ])
+    .in_pairs();
+    let risk = RiskConfig {
+        per_order_usd: 20.0,
+        ..RiskConfig::default()
+    };
+    h.run(vec![instance("a", risk, s)], 2).await.unwrap();
+
+    let resting = h.resting("a");
+    assert_eq!(resting.len(), 1, "{:?}", h.intents("a"));
+    assert_eq!(resting[0].side, Side::Sell);
+    let intents = h.intents("a");
+    assert!(intents.iter().any(|(status, reason)| status == "rejected"
+        && reason.as_deref().unwrap().contains("market exposure")));
+}
+
+#[tokio::test]
+async fn a_refused_sell_is_not_sent_again_on_the_next_tick() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(
+        400,
+        serde_json::json!({ "error": "not enough balance / allowance" }),
+    )
+    .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    {
+        // 12 shares the ledger thinks are held.
+        let conn = ledger::open(&h.paths.db).unwrap();
+        let buy = intent(TOKEN, "Yes", Side::Buy, 12.0, 0.75);
+        let iid = ledger::record_intent(
+            &conn,
+            "a",
+            Mode::Live,
+            &buy,
+            chrono::Utc::now(),
+            ledger::IntentStatus::Filled,
+            None,
+        )
+        .unwrap();
+        ledger::record_fill(
+            &conn,
+            iid,
+            "a",
+            Mode::Live,
+            &buy,
+            chrono::Utc::now(),
+            0.75,
+            12.0,
+            0.0,
+        )
+        .unwrap();
+    }
+    let sell = quote(TOKEN, Side::Sell, 12.0, 0.80);
+    let s = Scripted::new(vec![Ok(vec![sell.clone()]), Ok(vec![sell])]).in_pairs();
+    let risk = RiskConfig {
+        per_order_usd: 20.0,
+        ..RiskConfig::default()
+    };
+    h.run(vec![instance("a", risk, s)], 2).await.unwrap();
+
+    assert_eq!(
+        h.requests_to("POST", "/order").await.len(),
+        1,
+        "not sent again"
+    );
+}
+
+#[tokio::test]
+async fn a_lone_buy_whose_cancel_failed_is_cancelled_on_the_next_tick() {
+    let h = Harness::start(None).await;
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "orderID": "0xlive" })),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    h.exchange_answers(
+        400,
+        serde_json::json!({ "error": "not enough balance / allowance" }),
+    )
+    .await;
+    h.order_reads("LIVE", 0.0, 1, None).await;
+    // The first cancel fails; the next one goes through.
+    Mock::given(method("DELETE"))
+        .and(path("/order"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let mut low = live_bid();
+    low.limit_price = 0.20;
+    let pair = vec![live_bid(), low];
+    let s = Scripted::new(vec![Ok(pair.clone()), Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.requests_to("DELETE", "/order").await.len(),
+        2,
+        "tried again"
     );
     assert!(h.live_resting("a").is_empty());
 }
