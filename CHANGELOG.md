@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`rewards` can skip markets whose price jumps.** With `max_move_frac`, a market whose hourly price moved more than that fraction of its max spread in any hour of the last three days is not chosen: a jump fills the quotes before the guard can pull them.
 - **`rewards` can sit behind others' orders.** With `min_queue_ahead`, each quote rests behind at least that many times its size of other orders at its price or better, moving further out where needed, so a sweep through the book fills them first.
 - **`rewards` stops quoting where a fill went badly.** With `max_markout_loss`, a market (and every market of its event) is never quoted again once one of its fills stood more than that many USD a share against the strategy an hour later.
+- **A recycling `rewards` book sells shares in markets it stopped quoting.** With `recycle_fills`, shares in a market that was dropped are offered at the best ask, and after 24 hours at the best bid when that is within 3¢ of the midpoint, instead of sitting until the market resolves.
 - **The engine log says when `rewards` finds no market to quote.** A pass that finds none logs "no market qualifies" and the time it looks again, instead of saying nothing until then.
 
 ### Fixed

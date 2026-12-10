@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::client::PolyClient;
-use crate::engine::ledger::{MarketMarkout, RestingOrder};
+use crate::engine::ledger::{Holding, MarketMarkout, RestingOrder};
 use crate::types::{OrderType, Side, Trade};
 
 /// One desired order, emitted by a strategy on a tick. Prices are CLOB
@@ -54,6 +54,8 @@ pub struct TickContext {
     pub entered: HashSet<String>,
     /// Shares of each token the strategy holds in its current mode.
     pub held: HashMap<String, f64>,
+    /// The same holdings, each with its market and when it was bought.
+    pub holdings: Vec<Holding>,
     /// The strategy's orders resting on the book as the tick starts.
     pub resting: Vec<RestingOrder>,
     /// Trade tapes the engine has read this tick, by condition id: those of

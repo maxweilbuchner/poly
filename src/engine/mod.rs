@@ -290,6 +290,8 @@ pub async fn run(
                     .map_err(|e| format!("ledger: {e}"))?,
                 held: ledger::held_tokens(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
+                holdings: ledger::holdings(&conn, &inst.id, mode)
+                    .map_err(|e| format!("ledger: {e}"))?,
                 resting: ledger::open_resting(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
                 tapes: tapes.clone(),
@@ -1274,6 +1276,63 @@ mod tests {
         );
         assert!((worst[0].per_share + 0.07).abs() < 1e-9, "{worst:?}");
         assert!(ledger::worst_markouts(&conn, "book", Mode::Live, 3600)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn holdings_net_sells_and_date_from_the_latest_buy() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+        let now = Utc::now();
+        let fill = |token: &str, side, size: f64, hours_ago: i64| {
+            let intent = Intent {
+                token_id: token.into(),
+                condition_id: "c".into(),
+                event_slug: "e".into(),
+                outcome: "Yes".into(),
+                side,
+                limit_price: 0.5,
+                size,
+                order_type: OrderType::Gtc,
+                label: "Question? — Yes".into(),
+                context: serde_json::Value::Null,
+            };
+            let at = now - chrono::Duration::hours(hours_ago);
+            let id = ledger::record_intent(
+                &conn,
+                "book",
+                Mode::Live,
+                &intent,
+                at,
+                IntentStatus::Filled,
+                None,
+            )
+            .unwrap();
+            ledger::record_fill(&conn, id, "book", Mode::Live, &intent, at, 0.5, size, 0.0)
+                .unwrap();
+        };
+        fill("held", Side::Buy, 20.0, 30);
+        fill("held", Side::Buy, 10.0, 5);
+        fill("held", Side::Sell, 12.0, 2);
+        fill("flat", Side::Buy, 20.0, 3);
+        fill("flat", Side::Sell, 20.0, 1);
+
+        let held = ledger::holdings(&conn, "book", Mode::Live).unwrap();
+        assert_eq!(held.len(), 1);
+        let h = &held[0];
+        assert_eq!(
+            (
+                h.token_id.as_str(),
+                h.condition_id.as_str(),
+                h.label.as_str()
+            ),
+            ("held", "c", "Question? — Yes")
+        );
+        assert!((h.shares - 18.0).abs() < 1e-9);
+        let since = (now - h.bought_at).num_minutes();
+        assert!((5 * 60 - 1..=5 * 60 + 1).contains(&since), "{since}");
+        assert!(ledger::holdings(&conn, "book", Mode::Paper)
             .unwrap()
             .is_empty());
     }

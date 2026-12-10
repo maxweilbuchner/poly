@@ -407,6 +407,46 @@ pub fn held_tokens(
     rows.collect()
 }
 
+/// Shares of one token a strategy holds, with what it needs to sell them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Holding {
+    pub token_id: String,
+    pub condition_id: String,
+    pub event_slug: String,
+    pub outcome: String,
+    pub label: String,
+    pub shares: f64,
+    /// The strategy's latest buy of the token.
+    pub bought_at: DateTime<Utc>,
+}
+
+/// What [`held_tokens`] counts, a [`Holding`] per token.
+pub fn holdings(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Result<Vec<Holding>> {
+    let mut stmt = conn.prepare(
+        "SELECT token_id, MAX(condition_id), MAX(event_slug), MAX(outcome), MAX(label),
+                SUM(CASE side WHEN 'BUY' THEN size ELSE -size END) AS held,
+                MAX(CASE side WHEN 'BUY' THEN ts END)
+         FROM fills
+         WHERE strategy = ?1 AND mode = ?2 AND settled_at IS NULL
+         GROUP BY token_id HAVING held > 1e-9",
+    )?;
+    let rows = stmt.query_map(params![strategy, mode.as_str()], |r| {
+        let bought: Option<String> = r.get(6)?;
+        Ok(Holding {
+            token_id: r.get(0)?,
+            condition_id: r.get(1)?,
+            event_slug: r.get(2)?,
+            outcome: r.get(3)?,
+            label: r.get(4)?,
+            shares: r.get(5)?,
+            bought_at: bought
+                .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
+                .map_or(DateTime::UNIX_EPOCH, |ts| ts.with_timezone(&Utc)),
+        })
+    })?;
+    rows.collect()
+}
+
 // ── Resting orders ────────────────────────────────────────────────────────────
 
 /// An order waiting on the paper book or, live, on the exchange.

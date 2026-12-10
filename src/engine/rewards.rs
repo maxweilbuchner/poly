@@ -27,7 +27,7 @@ use serde::Deserialize;
 
 use crate::engine::follow::days_to_end;
 use crate::engine::guard::Watch;
-use crate::engine::ledger::{MarketMarkout, RestingOrder};
+use crate::engine::ledger::{Holding, MarketMarkout, RestingOrder};
 use crate::engine::strategy::{Accrual, BoxFuture, Intent, Strategy, TickContext};
 use crate::engine::Mode;
 use crate::types::{OrderBook, OrderType, PriceLevel, PricePoint, RewardMarket, Side, Trade};
@@ -343,6 +343,61 @@ fn burned(max: Option<f64>, m: &RewardMarket, markouts: &[MarketMarkout]) -> Opt
         .reduce(f64::max)
 }
 
+/// `shares` cut to the exchange's two decimals, when an order of them at
+/// `price` is large enough to place. Holdings too small stay held.
+fn sellable(shares: f64, price: f64) -> Option<f64> {
+    let shares = (shares * 100.0 + 1e-9).floor() / 100.0;
+    (shares >= MIN_ORDER_SHARES && shares * price >= MIN_ORDER_USD).then_some(shares)
+}
+
+/// Where to offer shares bought at `bought_at` into `book` (others' orders
+/// only): at the best ask, the market's own price, and once they have been
+/// held `EXIT_AFTER_HOURS`, at the best bid when that is within
+/// `EXIT_MAX_DISCOUNT` of the midpoint. `None` when nobody else offers.
+fn exit_price(book: &OrderBook, bought_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<f64> {
+    let ask = book.asks.first()?.price;
+    let held_long = now - bought_at >= chrono::Duration::hours(EXIT_AFTER_HOURS);
+    match book.bids.first() {
+        Some(bid) if held_long && (ask - bid.price) / 2.0 <= EXIT_MAX_DISCOUNT + 1e-9 => {
+            Some(bid.price)
+        }
+        _ => Some(ask),
+    }
+}
+
+/// Sells of the shares held in markets that are not among the `quoted`
+/// ones: dropped, they would otherwise sit until resolution.
+async fn exits(ctx: &TickContext, quoted: &HashSet<&str>) -> Vec<Intent> {
+    let held: Vec<&Holding> = ctx
+        .holdings
+        .iter()
+        .filter(|h| !quoted.contains(h.condition_id.as_str()))
+        .collect();
+    let books =
+        futures_util::future::join_all(held.iter().map(|h| ctx.client.get_order_book(&h.token_id)))
+            .await;
+    held.into_iter()
+        .zip(books)
+        .filter_map(|(h, book)| {
+            // Our own offer is not the market's price. (No token is "".)
+            let book = without_own(book.ok()?, &h.token_id, "", &ctx.resting);
+            let price = exit_price(&book, h.bought_at, ctx.now)?;
+            Some(Intent {
+                token_id: h.token_id.clone(),
+                condition_id: h.condition_id.clone(),
+                event_slug: h.event_slug.clone(),
+                outcome: h.outcome.clone(),
+                side: Side::Sell,
+                limit_price: (price * 1e6).round() / 1e6,
+                size: sellable(h.shares, price)?,
+                order_type: OrderType::Gtc,
+                label: h.label.clone(),
+                context: serde_json::json!({ "exit": true }),
+            })
+        })
+        .collect()
+}
+
 /// The event a market belongs to, for "one market per event": its slug, or
 /// the market itself when it has none.
 fn event_key(m: &RewardMarket) -> String {
@@ -437,6 +492,11 @@ const MAX_RATE_AGE_MINS: i64 = 30;
 const MAX_ACCRUAL_MINS: f64 = 2.0;
 /// How far back `max_move_frac` looks at the hourly price.
 const MOVE_WINDOW_HOURS: i64 = 72;
+/// How long shares in a market no longer quoted are offered at the ask
+/// before they go at the bid.
+const EXIT_AFTER_HOURS: i64 = 24;
+/// How far under the midpoint the bid may be for them to go at it.
+const EXIT_MAX_DISCOUNT: f64 = 0.03;
 /// The exchange's smallest order, in shares and in USD: holdings below
 /// either are not offered back.
 const MIN_ORDER_SHARES: f64 = 5.0;
@@ -925,11 +985,7 @@ impl Strategy for Rewards {
                 // Holdings too small for an order of their own stay held.
                 let held = |token: &str, price: f64| {
                     let shares = ctx.held.get(token).copied().unwrap_or(0.0);
-                    let shares = (shares * 100.0 + 1e-9).floor() / 100.0;
-                    (self.params.recycle_fills
-                        && shares >= MIN_ORDER_SHARES
-                        && shares * price >= MIN_ORDER_USD)
-                        .then_some(shares)
+                    sellable(shares, price).filter(|_| self.params.recycle_fills)
                 };
                 let (first, second) = (&m.tokens[0], &m.tokens[1]);
                 let sides = [
@@ -967,6 +1023,13 @@ impl Strategy for Rewards {
                     });
                 }
                 kept.push(q);
+            }
+            if self.params.recycle_fills {
+                let quoted: HashSet<&str> = kept
+                    .iter()
+                    .map(|q| q.market.condition_id.as_str())
+                    .collect();
+                intents.extend(exits(ctx, &quoted).await);
             }
             // A market lost between passes is replaced soon, not hours later.
             if (kept.len() < before || pool_ended) && kept.len() < self.params.max_markets {
@@ -1246,6 +1309,7 @@ mod tests {
             stake_usd: 50.0,
             entered: HashSet::new(),
             held: Default::default(),
+            holdings: Vec::new(),
             resting: Vec::new(),
             tapes: Default::default(),
             markouts: Vec::new(),
@@ -1547,6 +1611,77 @@ mod tests {
             notes.iter().any(|n| n.contains("12.0¢ a share against us")),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn held_shares_go_at_the_ask_then_at_a_close_bid() {
+        let now = Utc::now();
+        let fresh = now - chrono::Duration::hours(1);
+        let old = now - chrono::Duration::hours(EXIT_AFTER_HOURS);
+        let tight = book(&[(0.48, 100.0)], &[(0.50, 100.0)]);
+        assert_eq!(exit_price(&tight, fresh, now), Some(0.50));
+        assert_eq!(exit_price(&tight, old, now), Some(0.48));
+        // 5¢ under the midpoint is too far: still the ask.
+        let wide = book(&[(0.40, 100.0)], &[(0.50, 100.0)]);
+        assert_eq!(exit_price(&wide, old, now), Some(0.50));
+        // Nobody offers: no price to go by.
+        assert_eq!(exit_price(&book(&[(0.48, 100.0)], &[]), old, now), None);
+    }
+
+    fn holding(token: &str, condition_id: &str, shares: f64, hours: i64) -> Holding {
+        Holding {
+            token_id: token.into(),
+            condition_id: condition_id.into(),
+            event_slug: "e9".into(),
+            outcome: "Yes".into(),
+            label: "Other? — Yes".into(),
+            shares,
+            bought_at: Utc::now() - chrono::Duration::hours(hours),
+        }
+    }
+
+    #[tokio::test]
+    async fn shares_in_a_market_no_longer_quoted_are_offered_back() {
+        // A tight book others quote: `m1` itself is not quoted.
+        let tight = server_with_book(&[(0.48, 100.0)], &[(0.50, 100.0)]).await;
+        let now = Utc::now();
+        tape(&tight, now, 0.49, 3600, u64::MAX).await;
+        let sells = |quotes: Vec<Intent>| {
+            quotes
+                .into_iter()
+                .map(|q| (q.token_id, q.side, q.limit_price, q.size))
+                .collect::<Vec<_>>()
+        };
+        let mut at = ctx(&tight, now);
+        at.holdings = vec![
+            holding("x-yes", "x", 20.456, 1),
+            holding("y-yes", "y", 30.0, EXIT_AFTER_HOURS + 6),
+            // Under the exchange's minimum order.
+            holding("z-yes", "z", 4.0, 1),
+        ];
+
+        let mut rewards = strategy_with("recycle_fills = true");
+        assert_eq!(
+            sells(rewards.evaluate(&at).await.unwrap()),
+            [
+                ("x-yes".to_string(), Side::Sell, 0.50, 20.45),
+                ("y-yes".to_string(), Side::Sell, 0.48, 30.0),
+            ]
+        );
+        // Not recycling: held to resolution, as before.
+        assert!(strategy().evaluate(&at).await.unwrap().is_empty());
+
+        // Shares in a market still quoted are that quote's business.
+        let wide = server().await;
+        tape(&wide, now, 0.50, 3600, u64::MAX).await;
+        let mut at = ctx(&wide, now);
+        at.holdings = vec![holding("m1-yes", "m1", 20.0, 1)];
+        let quotes = strategy_with("recycle_fills = true")
+            .evaluate(&at)
+            .await
+            .unwrap();
+        assert_eq!(quotes.len(), 2);
+        assert!(quotes.iter().all(|q| q.condition_id == "m1"));
     }
 
     fn strategy_with(params: &str) -> Box<dyn Strategy> {
