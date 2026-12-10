@@ -621,6 +621,7 @@ impl Strategy for Rewards {
         ctx: &'a TickContext,
     ) -> BoxFuture<'a, Result<Vec<Intent>, String>> {
         Box::pin(async move {
+            let mut pool_ended = false;
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
                 let selected = self.select(ctx).await;
@@ -657,9 +658,11 @@ impl Strategy for Rewards {
                 }
             } else if self.next_refresh.is_some_and(|at| ctx.now >= at) {
                 self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
+                let had = self.markets.len();
                 if let Err(e) = self.refresh_rates(ctx).await {
                     tracing::warn!("rewards: {e}; pool sizes not refreshed");
                 }
+                pool_ended = self.markets.len() < had;
             }
             let rates_known = self
                 .rates_at
@@ -802,7 +805,7 @@ impl Strategy for Rewards {
                 kept.push(q);
             }
             // A market lost between passes is replaced soon, not hours later.
-            if kept.len() < before && kept.len() < self.params.max_markets {
+            if (kept.len() < before || pool_ended) && kept.len() < self.params.max_markets {
                 let soon = ctx.now + chrono::Duration::minutes(REFILL_MINS);
                 if self.next_select.is_none_or(|at| at > soon) {
                     self.next_select = Some(soon);
@@ -1317,6 +1320,38 @@ mod tests {
         next.resting = resting(&quotes);
         assert!(rewards.evaluate(&next).await.unwrap().is_empty());
         assert!(rewards.accruals().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_market_whose_pool_ends_is_replaced_at_the_next_refill() {
+        let server = server().await;
+        // Asked alone, `m1` has no pool; the list still has it, so the
+        // pass after the refresh quotes it again.
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/m1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [], "next_cursor": "LTE=" })),
+            )
+            .mount(&server)
+            .await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        let at = |mins: i64| ctx(&server, now + chrono::Duration::minutes(mins));
+        assert_eq!(rewards.evaluate(&at(0)).await.unwrap().len(), 2);
+
+        let dropped = REFRESH_MINS + 1;
+        assert!(rewards.evaluate(&at(dropped)).await.unwrap().is_empty());
+        // Hours before the six-hour pass.
+        assert_eq!(
+            rewards
+                .evaluate(&at(dropped + REFILL_MINS + 1))
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]

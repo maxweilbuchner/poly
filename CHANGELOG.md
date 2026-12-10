@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **The engine log says when `rewards` finds no market to quote.** A pass that finds none logs "no market qualifies" and the time it looks again, instead of saying nothing until then.
 
+### Fixed
+- **A `rewards` market whose pool ends or shrinks is replaced within 30 minutes.** It used to stay unreplaced until the next pass over the reward list, up to six hours later.
+
 ### Changed
 - **Releases are built locally.** Each GitLab release now carries a macOS (Apple silicon) binary next to the Linux x86_64 one.
 
