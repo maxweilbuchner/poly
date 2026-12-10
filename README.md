@@ -357,6 +357,8 @@ With `recycle_fills`, a fill doesn't end the market: the filled shares are offer
 
 With `guard`, the engine watches the quoted markets on Polymarket's live market feed between ticks. When a trade, or the midpoint, lands more than halfway from the price the quotes sit around to either quote, it takes that market's buys off within seconds and places none there for two minutes; held shares are still offered. The log line says what tripped it (`guard: a trade at 0.420, quoted around 0.500`). Paper books are guarded the same way, so a paper trial shows what the guard costs in quoting time.
 
+The guard can only act on a move it sees. A price that jumps straight through the quotes fills them first, so `max_move_frac` leaves out markets that have jumped lately: one whose hourly price moved more than that fraction of its max spread in any hour of the last three days is not chosen.
+
 ```toml
 [[strategy]]
 id = "my-quotes"
@@ -374,6 +376,7 @@ skip_tags = []                  # skip markets with any of these Gamma tags, e.g
 recycle_fills = false           # offer filled shares back instead of holding them to resolution
 # min_income_per_day = 0.5      # unset: only markets nobody else quotes
 guard = false                   # pull the buys when the live feed shows the price running at them
+# max_move_frac = 1.0           # skip markets whose price moved more than this × the max spread in one hour of the last three days
 [strategy.risk]                 # each market ties up about its minimum size in USD
 per_order_usd = 50
 max_market_exposure_usd = 60

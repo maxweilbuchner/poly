@@ -30,7 +30,7 @@ use crate::engine::guard::Watch;
 use crate::engine::ledger::RestingOrder;
 use crate::engine::strategy::{Accrual, BoxFuture, Intent, Strategy, TickContext};
 use crate::engine::Mode;
-use crate::types::{OrderBook, OrderType, PriceLevel, RewardMarket, Side, Trade};
+use crate::types::{OrderBook, OrderType, PriceLevel, PricePoint, RewardMarket, Side, Trade};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -66,6 +66,11 @@ struct Params {
     /// Have the engine's guard watch the quoted markets on the live feed
     /// and take the buys off the moment the price runs at them.
     guard: bool,
+    /// Skip markets whose price moved more than this, as a fraction of the
+    /// max spread, from one hour to the next in the last three days: a
+    /// price that jumps past the quotes fills them before the guard sees
+    /// it. Unset: no check.
+    max_move_frac: Option<f64>,
 }
 
 impl Default for Params {
@@ -83,6 +88,7 @@ impl Default for Params {
             recycle_fills: false,
             min_income_per_day: None,
             guard: false,
+            max_move_frac: None,
         }
     }
 }
@@ -106,11 +112,14 @@ impl Params {
         if !self.min_days_to_end.is_finite() || self.min_days_to_end < 0.0 {
             return Err("params.min_days_to_end must be zero or more".into());
         }
-        if self
-            .min_income_per_day
-            .is_some_and(|v| !v.is_finite() || v <= 0.0)
-        {
-            return Err("params.min_income_per_day must be positive".into());
+        let optional = [
+            ("min_income_per_day", self.min_income_per_day),
+            ("max_move_frac", self.max_move_frac),
+        ];
+        for (name, v) in optional {
+            if v.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+                return Err(format!("params.{name} must be positive"));
+            }
         }
         if !(self.spread_frac > 0.0 && self.spread_frac < 1.0) {
             return Err("params.spread_frac must be between 0 and 1".into());
@@ -283,6 +292,20 @@ fn centre(book: &OrderBook, min_size: f64, last: f64, s: f64) -> f64 {
     }
 }
 
+/// The largest change between consecutive points of `history` at or after
+/// `since` (epoch seconds); 0 with fewer than two.
+fn largest_move(history: &[PricePoint], since: u64) -> f64 {
+    let recent: Vec<f64> = history
+        .iter()
+        .filter(|(ts, _)| *ts >= since)
+        .map(|&(_, p)| p)
+        .collect();
+    recent
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f64::max)
+}
+
 /// The event a market belongs to, for "one market per event": its slug, or
 /// the market itself when it has none.
 fn event_key(m: &RewardMarket) -> String {
@@ -375,6 +398,8 @@ const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted
 /// engine did not have quotes scoring in the meantime.
 const MAX_ACCRUAL_MINS: f64 = 2.0;
+/// How far back `max_move_frac` looks at the hourly price.
+const MOVE_WINDOW_HOURS: i64 = 72;
 /// The exchange's smallest order, in shares and in USD: holdings below
 /// either are not offered back.
 const MIN_ORDER_SHARES: f64 = 5.0;
@@ -493,6 +518,17 @@ impl Rewards {
         });
         if skipped || !self.ends_in_time(end.as_deref(), ctx.now) {
             return Ok(None);
+        }
+        if let Some(frac) = self.params.max_move_frac {
+            let history = ctx
+                .client
+                .get_price_history(&first, "1w", 60)
+                .await
+                .map_err(|e| e.to_string())?;
+            let since = (ctx.now.timestamp() - MOVE_WINDOW_HOURS * 3600).max(0) as u64;
+            if largest_move(&history, since) > frac * q.market.max_spread {
+                return Ok(None);
+            }
         }
         q.market.end_date = end;
         q.seen = Some((book, trades));
@@ -1315,6 +1351,51 @@ mod tests {
         // Pulled out of 0.10–0.90: the last trade.
         let low = book(&[(0.03, 100.0)], &[(0.05, 100.0)]);
         assert_eq!(centre(&low, 20.0, 0.2, s), 0.2);
+    }
+
+    #[test]
+    fn the_largest_move_counts_only_the_window() {
+        let history = [(0, 0.30), (3600, 0.50), (7200, 0.52), (10_800, 0.49)];
+        assert!(close(largest_move(&history, 0), 0.20));
+        assert!(close(largest_move(&history, 3600), 0.03));
+        assert_eq!(largest_move(&history, 10_800), 0.0);
+    }
+
+    /// `m1-yes`'s hourly price over the last hours, oldest first.
+    async fn history(server: &MockServer, now: DateTime<Utc>, prices: &[f64]) {
+        let n = prices.len() as i64;
+        let points: Vec<_> = prices
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                serde_json::json!({ "timestamp": now.timestamp() - (n - i as i64) * 3600, "price": p })
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/v2/prices-history"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": points })),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_market_whose_price_jumps_is_not_quoted() {
+        for (prices, quoted) in [
+            // 3¢ an hour at most, under the 4.5¢ max spread.
+            (&[0.47, 0.50, 0.48, 0.50][..], true),
+            // A 6¢ hour.
+            (&[0.47, 0.50, 0.44, 0.50][..], false),
+        ] {
+            let server = server().await;
+            let now = Utc::now();
+            tape(&server, now, 0.50, 3600, u64::MAX).await;
+            history(&server, now, prices).await;
+            let mut rewards = strategy_with("max_move_frac = 1.0");
+            let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+            assert_eq!(!quotes.is_empty(), quoted, "{prices:?}");
+        }
     }
 
     fn strategy_with(params: &str) -> Box<dyn Strategy> {
