@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Orders with an expiry are sent as GTD.** `poly buy`/`poly sell --expiry` orders now carry the order type the exchange requires for an expiration.
 
 ### Fixed
+- **A `rewards` book places both sides of a quote or neither.** When its limits had room for only one side, the engine placed that side and cancelled it a minute later, and some of those lone quotes filled. The pair is now checked against the limits as a whole, and when the exchange refuses one side, the other is cancelled right away.
 - **`poly history` lists your fills again.** The exchange's order list holds only open orders, so it always came back empty; it now reads the wallet's trades and shows time, side, outcome, price, size and market.
 - **`poly engine status` and `report` show live trading.** Status has a LIVE column (positions held for real and their cost), the report a LIVE RECORD section, and the last intent counts live intents too.
 - **A `rewards` book replaces a lost market within 30 minutes.** A market dropped between passes (contested, filled, or its last trade gone) was replaced only at the next six-hourly pass.

@@ -694,6 +694,10 @@ impl Strategy for Rewards {
         self.params.fill_at_touch
     }
 
+    fn quotes_in_pairs(&self) -> bool {
+        true
+    }
+
     fn accruals(&mut self) -> Vec<Accrual> {
         std::mem::take(&mut self.pending)
     }

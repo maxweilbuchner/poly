@@ -524,16 +524,17 @@ async fn a_refused_quote_is_recorded_once_while_the_reason_stands() {
 }
 
 #[tokio::test]
-async fn a_quote_whose_pair_is_refused_is_withdrawn() {
+async fn a_pair_that_does_not_fit_is_not_placed() {
     let h = Harness::start(vec![market("m1", "e1", 100.0)]).await;
     h.quiet("m1").await;
-    // The strategy's cap fits one $9.40 quote, not two.
+    // The strategy's cap fits one $9.40 quote, not two: neither goes on,
+    // and the refusal is recorded once over three ticks.
     let mut book = rewards("", 50);
     book[0].risk.max_total_exposure_usd = 10.0;
     h.run(book, 3, 0).await;
 
     assert!(h.quotes().is_empty());
-    assert_eq!(h.statuses(), ["cancelled", "rejected"]);
+    assert_eq!(h.statuses(), ["rejected", "rejected"]);
 }
 
 // ── estimated rewards ─────────────────────────────────────────────────────────

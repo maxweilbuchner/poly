@@ -98,6 +98,12 @@ pub trait Strategy: Send {
         false
     }
 
+    /// Whether its quotes in one market are a pair, placed together or not
+    /// at all. By default each quote stands alone.
+    fn quotes_in_pairs(&self) -> bool {
+        false
+    }
+
     /// What the strategy estimates it earned outside its trades since the
     /// last call. Asked after every successful `evaluate`.
     fn accruals(&mut self) -> Vec<Accrual> {

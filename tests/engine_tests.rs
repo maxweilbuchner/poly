@@ -21,6 +21,8 @@ struct Scripted {
     /// Run on the first evaluation — stands in for a front end acting while
     /// the engine runs.
     on_first: Option<Box<dyn FnOnce() + Send>>,
+    /// Quotes its quotes in one market as a pair.
+    pairs: bool,
 }
 
 impl Scripted {
@@ -29,6 +31,14 @@ impl Scripted {
             ticks: ticks.into(),
             evaluations: Arc::new(AtomicUsize::new(0)),
             on_first: None,
+            pairs: false,
+        }
+    }
+
+    fn in_pairs(self) -> Self {
+        Self {
+            pairs: true,
+            ..self
         }
     }
 }
@@ -45,6 +55,10 @@ impl Strategy for Scripted {
             }
             self.ticks.pop_front().unwrap_or_else(|| Ok(Vec::new()))
         })
+    }
+
+    fn quotes_in_pairs(&self) -> bool {
+        self.pairs
     }
 }
 
@@ -1271,4 +1285,71 @@ async fn a_live_only_strategy_reports_its_last_intent() {
         report.last_intent.is_some(),
         "the live quote is its last intent"
     );
+}
+
+#[tokio::test]
+async fn a_pair_that_does_not_fit_together_rests_neither_leg() {
+    let h = Harness::start(None).await;
+    // $5.60 and $12.40 each fit under $15; together they don't.
+    let risk = RiskConfig {
+        per_order_usd: 20.0,
+        max_total_exposure_usd: 15.0,
+        max_market_exposure_usd: 15.0,
+        max_event_exposure_usd: 15.0,
+        ..RiskConfig::default()
+    };
+    let pair = vec![
+        quote("yes", Side::Buy, 20.0, 0.28),
+        quote("no", Side::Buy, 20.0, 0.62),
+    ];
+    let s = Scripted::new(vec![Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", risk, s)], 1).await.unwrap();
+
+    assert!(h.resting("a").is_empty(), "no lone leg rests");
+    let intents = h.intents("a");
+    assert_eq!(intents.len(), 2);
+    assert!(
+        intents.iter().all(|(status, _)| status == "rejected"),
+        "{intents:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_leg_the_exchange_refuses_takes_its_pair_off_the_exchange() {
+    let h = Harness::start(None).await;
+    // The first leg is accepted; the second is refused.
+    Mock::given(method("POST"))
+        .and(path("/order"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "orderID": "0xlive" })),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    h.exchange_answers(
+        400,
+        serde_json::json!({ "error": "not enough balance / allowance" }),
+    )
+    .await;
+    h.order_reads("LIVE", 0.0, 1, None).await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    // Two legs in one market; the fixture knows a single token.
+    let mut low = live_bid();
+    low.limit_price = 0.20;
+    let pair = vec![live_bid(), low];
+    let s = Scripted::new(vec![Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.requests_to("POST", "/order").await.len(), 2);
+    assert_eq!(
+        h.requests_to("DELETE", "/order").await.len(),
+        1,
+        "the lone leg is cancelled"
+    );
+    assert!(h.live_resting("a").is_empty());
 }

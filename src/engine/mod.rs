@@ -299,6 +299,7 @@ pub async fn run(
                 &inst.risk,
                 mode,
                 &quotes,
+                inst.strategy.quotes_in_pairs(),
                 log,
             )
             .await
@@ -393,19 +394,7 @@ async fn handle_intent(
         )
     };
     if let Err(reason) = risk::approve(risk, cfg.max_total_exposure_usd, intent, &state) {
-        if repeat(conn, &reason)? {
-            return Ok(false);
-        }
-        ledger::record_intent(
-            conn,
-            id,
-            mode,
-            intent,
-            now,
-            IntentStatus::Rejected,
-            Some(&reason),
-        )?;
-        log(&format!("{}: rejected {} — {reason}", id, intent.label));
+        reject(conn, id, mode, intent, &reason, log)?;
         return Ok(false);
     }
     let held = ledger::position(conn, id, mode, &intent.token_id)?
@@ -498,6 +487,7 @@ async fn reconcile_resting(
     risk: &risk::RiskConfig,
     mode: Mode,
     quotes: &[&Intent],
+    pairs: bool,
     log: &(dyn Fn(&str) + Sync),
 ) -> rusqlite::Result<bool> {
     let open = ledger::open_resting(conn, id, mode)?;
@@ -520,12 +510,89 @@ async fn reconcile_resting(
             cancel(conn, client, order, "no longer quoted", log).await?;
         }
     }
-    for quote in new {
-        if handle_intent(conn, broker, client, cfg, id, risk, mode, quote, log).await? {
-            return Ok(true);
+    if !pairs {
+        for quote in new {
+            if handle_intent(conn, broker, client, cfg, id, risk, mode, quote, log).await? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    // A pair goes on together or not at all: one leg alone earns nothing
+    // and can still be filled.
+    let mut markets: Vec<&str> = Vec::new();
+    for q in &new {
+        if !markets.contains(&q.condition_id.as_str()) {
+            markets.push(&q.condition_id);
+        }
+    }
+    for market in markets {
+        let legs: Vec<&Intent> = new
+            .iter()
+            .copied()
+            .filter(|q| q.condition_id == market)
+            .collect();
+        let state = ledger::portfolio_state(
+            conn,
+            id,
+            mode,
+            market,
+            &legs[0].event_slug,
+            risk.kill_trailing_n,
+            Utc::now(),
+        )?;
+        if let Err(reason) = risk::approve_all(risk, cfg.max_total_exposure_usd, &legs, &state) {
+            for leg in &legs {
+                reject(conn, id, mode, leg, &reason, log)?;
+            }
+            continue;
+        }
+        for leg in &legs {
+            if handle_intent(conn, broker, client, cfg, id, risk, mode, leg, log).await? {
+                return Ok(true);
+            }
+        }
+        // A leg the exchange refused leaves the others alone: take them off.
+        let wanted = quotes.iter().filter(|q| q.condition_id == market).count();
+        let resting: Vec<RestingOrder> = ledger::open_resting(conn, id, mode)?
+            .into_iter()
+            .filter(|o| o.condition_id == market)
+            .collect();
+        if resting.len() < wanted {
+            for order in &resting {
+                cancel(conn, client, order, "its pair could not be placed", log).await?;
+            }
         }
     }
     Ok(false)
+}
+
+/// Records `intent` as refused for `reason` — unless it is a quote refused
+/// for that same reason last time: a quote is asked for on every tick.
+fn reject(
+    conn: &Connection,
+    id: &str,
+    mode: Mode,
+    intent: &Intent,
+    reason: &str,
+    log: &(dyn Fn(&str) + Sync),
+) -> rusqlite::Result<()> {
+    if intent.order_type == OrderType::Gtc
+        && ledger::repeats_rejection(conn, id, mode, intent, reason)?
+    {
+        return Ok(());
+    }
+    ledger::record_intent(
+        conn,
+        id,
+        mode,
+        intent,
+        Utc::now(),
+        IntentStatus::Rejected,
+        Some(reason),
+    )?;
+    log(&format!("{}: rejected {} — {reason}", id, intent.label));
+    Ok(())
 }
 
 /// Takes a resting order off the book: off the exchange first when live.

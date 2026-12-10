@@ -154,6 +154,30 @@ pub fn approve(
     Ok(())
 }
 
+/// Judges `intents` — quotes in one market — as one: each against the state
+/// with the ones before it counted, so a pair is approved only when both
+/// legs fit together.
+pub fn approve_all(
+    cfg: &RiskConfig,
+    engine_cap_usd: f64,
+    intents: &[&Intent],
+    state: &PortfolioState,
+) -> Result<(), String> {
+    let mut state = state.clone();
+    for intent in intents {
+        approve(cfg, engine_cap_usd, intent, &state)?;
+        if intent.side == Side::Buy {
+            let notional = intent.size * intent.limit_price;
+            state.total_exposure += notional;
+            state.market_exposure += notional;
+            state.event_exposure += notional;
+            state.engine_exposure += notional;
+            state.orders_today += 1;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +196,37 @@ mod tests {
             label: "test".into(),
             context: serde_json::Value::Null,
         }
+    }
+
+    #[test]
+    fn a_pair_is_judged_with_its_first_leg_counted() {
+        let cfg = RiskConfig {
+            per_order_usd: 20.0,
+            max_total_exposure_usd: 22.0,
+            max_market_exposure_usd: 22.0,
+            max_event_exposure_usd: 22.0,
+            ..RiskConfig::default()
+        };
+        let state = PortfolioState {
+            total_exposure: 5.0,
+            ..Default::default()
+        };
+        let (yes, no) = (intent(Side::Buy, 20.0, 0.28), intent(Side::Buy, 20.0, 0.62));
+        // Each leg fits alone ($5 + $5.60, $5 + $12.40); together they don't.
+        assert!(approve(&cfg, 1000.0, &yes, &state).is_ok());
+        assert!(approve(&cfg, 1000.0, &no, &state).is_ok());
+        let err = approve_all(&cfg, 1000.0, &[&yes, &no], &state).unwrap_err();
+        assert!(err.contains("strategy exposure"), "{err}");
+        assert!(approve_all(&cfg, 1000.0, &[&yes], &state).is_ok());
+        // Room for both: approved together.
+        let roomy = PortfolioState::default();
+        assert!(approve_all(&cfg, 1000.0, &[&yes, &no], &roomy).is_ok());
+        // The second leg counts as an order of the day too.
+        let last_order = PortfolioState {
+            orders_today: cfg.max_orders_per_day - 1,
+            ..Default::default()
+        };
+        assert!(approve_all(&cfg, 1000.0, &[&yes, &no], &last_order).is_err());
     }
 
     fn judge(state: PortfolioState) -> Result<(), String> {
