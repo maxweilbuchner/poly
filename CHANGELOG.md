@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-10
+
 ### Added
 - **A quote guard for `rewards`.** With `guard = true`, the engine watches the quoted markets on the live market feed and, when a trade or the midpoint runs more than halfway toward a quote, takes the buys off within seconds instead of at the next minute's tick, and keeps them off for two minutes. Held shares stay on offer, and the log names what tripped it.
 - **`rewards` can recycle fills and stay in contested markets.** With `recycle_fills = true`, a filled quote's shares are offered back as that side of the quote instead of being held to resolution, so one fill no longer freezes a small book. With `min_income_per_day`, the strategy keeps quoting a market that others quote too while its share of the pool is worth at least that much. The engine log now says why a market was left.
@@ -444,7 +446,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...HEAD
+[0.11.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...v0.11.0
 [0.10.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...v0.10.1
 [0.10.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...v0.10.0
 [0.9.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...v0.9.0
