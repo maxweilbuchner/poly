@@ -71,6 +71,10 @@ struct Params {
     /// price that jumps past the quotes fills them before the guard sees
     /// it. Unset: no check.
     max_move_frac: Option<f64>,
+    /// Sit each quote behind at least this many times its size of others'
+    /// orders at its price or better, moving it further out where needed: a
+    /// sweep fills them first. Unset: no check.
+    min_queue_ahead: Option<f64>,
 }
 
 impl Default for Params {
@@ -89,6 +93,7 @@ impl Default for Params {
             min_income_per_day: None,
             guard: false,
             max_move_frac: None,
+            min_queue_ahead: None,
         }
     }
 }
@@ -115,6 +120,7 @@ impl Params {
         let optional = [
             ("min_income_per_day", self.min_income_per_day),
             ("max_move_frac", self.max_move_frac),
+            ("min_queue_ahead", self.min_queue_ahead),
         ];
         for (name, v) in optional {
             if v.is_some_and(|v| !v.is_finite() || v <= 0.0) {
@@ -223,6 +229,17 @@ fn quote_prices(anchor: f64, v: f64, frac: f64, tick: f64) -> Option<(f64, f64)>
     let ask = on_tick(((anchor + s) / tick + 1e-9).floor());
     let valid = bid >= tick - 1e-9 && ask <= 1.0 - tick + 1e-9 && bid < anchor && anchor < ask;
     valid.then_some((bid, ask))
+}
+
+/// The price of the level in `levels`, best first, at which at least `need`
+/// shares rest at it or better: a quote there or further out has them
+/// ahead of it. `None` when the whole side holds less.
+fn behind(levels: &[PriceLevel], need: f64) -> Option<f64> {
+    let mut ahead = 0.0;
+    levels.iter().find_map(|l| {
+        ahead += l.size;
+        (ahead >= need - 1e-9).then_some(l.price)
+    })
 }
 
 /// The market's last traded price in terms of `first_token`, if a trade
@@ -418,12 +435,33 @@ impl Rewards {
     /// unless `min_income_per_day` is set.
     fn quotes(&self, q: &Quoted, book: &OrderBook) -> Result<(f64, f64), String> {
         let m = &q.market;
-        let (bid, ask) = quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
-            .ok_or("no quote fits the tick")?;
+        let (mut bid, mut ask) =
+            quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
+                .ok_or("no quote fits the tick")?;
+        if let Some(times) = self.params.min_queue_ahead {
+            let need = times * m.min_size;
+            let shallow = || format!("less than {need:.0} shares ahead of a quote");
+            bid = bid.min(behind(&book.bids, need).ok_or_else(shallow)?);
+            ask = ask.max(behind(&book.asks, need).ok_or_else(shallow)?);
+        }
         let crosses = book.asks.first().is_some_and(|l| l.price <= bid)
             || book.bids.first().is_some_and(|l| l.price >= ask);
         if crosses {
             return Err("the quotes would cross the book".into());
+        }
+        // A side that does not score carries its risk for nothing.
+        let mut with_ours = book.clone();
+        with_ours.bids.push(PriceLevel {
+            price: bid,
+            size: m.min_size,
+        });
+        with_ours.asks.push(PriceLevel {
+            price: ask,
+            size: m.min_size,
+        });
+        let mid = midpoint(&with_ours, m.min_size).unwrap_or(q.anchor);
+        if score(m.max_spread, mid - bid) <= 0.0 || score(m.max_spread, ask - mid) <= 0.0 {
+            return Err("a quote would sit outside the max spread".into());
         }
         let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
         if ours <= 0.0 {
@@ -1395,6 +1433,36 @@ mod tests {
             let mut rewards = strategy_with("max_move_frac = 1.0");
             let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
             assert_eq!(!quotes.is_empty(), quoted, "{prices:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn quotes_sit_behind_enough_of_others_orders() {
+        // 1,000 shares wanted ahead. Bids: 900 down to 0.46, 1,400 to 0.44,
+        // so the bid moves out from 0.45 to 0.44. Asks: 1,000 at 0.49, so
+        // the ask stays at 0.51.
+        let bids = [(0.47, 500.0), (0.46, 400.0), (0.44, 500.0)];
+        let server = server_with_book(&bids, &[(0.49, 1000.0)]).await;
+        let now = Utc::now();
+        tape(&server, now, 0.48, 3600, u64::MAX).await;
+        let params = "min_queue_ahead = 50\nmin_income_per_day = 0.01";
+        let quotes = strategy_with(params)
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap();
+        let prices: Vec<_> = quotes.iter().map(|q| q.limit_price).collect();
+        assert_eq!(prices, [0.44, 0.49]);
+
+        // Only 100 shares of asks, or the 1,000 so far out that an ask
+        // behind them would not score: no quotes at all.
+        for asks in [&[(0.49, 100.0)][..], &[(0.49, 100.0), (0.56, 1000.0)]] {
+            let server = server_with_book(&bids, asks).await;
+            tape(&server, now, 0.48, 3600, u64::MAX).await;
+            let quotes = strategy_with(params)
+                .evaluate(&ctx(&server, now))
+                .await
+                .unwrap();
+            assert!(quotes.is_empty(), "{asks:?}");
         }
     }
 

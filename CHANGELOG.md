@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`rewards` can skip markets whose price jumps.** With `max_move_frac`, a market whose hourly price moved more than that fraction of its max spread in any hour of the last three days is not chosen: a jump fills the quotes before the guard can pull them.
+- **`rewards` can sit behind others' orders.** With `min_queue_ahead`, each quote rests behind at least that many times its size of other orders at its price or better, moving further out where needed, so a sweep through the book fills them first.
 - **The engine log says when `rewards` finds no market to quote.** A pass that finds none logs "no market qualifies" and the time it looks again, instead of saying nothing until then.
 
 ### Fixed
