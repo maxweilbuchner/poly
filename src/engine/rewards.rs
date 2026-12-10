@@ -843,6 +843,11 @@ impl Strategy for Rewards {
                              choosing again in {RETRY_MINS} minutes"
                         );
                     }
+                    // A book with nothing to quote looks again as soon as
+                    // one that lost a market does.
+                    Ok(_) if none => {
+                        self.next_select = Some(ctx.now + chrono::Duration::minutes(REFILL_MINS));
+                    }
                     Ok(_) => {
                         let secs = (self.params.reselect_hours * 3600.0) as i64;
                         self.next_select = Some(ctx.now + chrono::Duration::seconds(secs));
@@ -855,8 +860,8 @@ impl Strategy for Rewards {
                         tracing::warn!("rewards: {e}; keeping the current markets");
                     }
                 }
-                // Otherwise a book with nothing to quote is silent until
-                // the next pass, hours later.
+                // Otherwise a book with nothing to quote is silent until it
+                // looks again.
                 if let Some(at) = self.next_select.filter(|_| none) {
                     self.notes.push(format!(
                         "no market qualifies; looking again at {}",
@@ -1730,6 +1735,29 @@ mod tests {
             .await
             .unwrap();
         assert!(rewards.notes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_finds_nothing_looks_again_at_the_next_refill() {
+        let server = server().await;
+        let now = Utc::now();
+        // Stale for the first pass, fresh for the next.
+        tape(&server, now, 0.50, 8 * 86_400, 1).await;
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        let at = |mins: i64| ctx(&server, now + chrono::Duration::minutes(mins));
+
+        assert!(rewards.evaluate(&at(0)).await.unwrap().is_empty());
+        assert!(rewards
+            .evaluate(&at(REFILL_MINS - 1))
+            .await
+            .unwrap()
+            .is_empty());
+        // Hours before the six-hour pass.
+        assert_eq!(
+            rewards.evaluate(&at(REFILL_MINS + 1)).await.unwrap().len(),
+            2
+        );
     }
 
     #[tokio::test]
