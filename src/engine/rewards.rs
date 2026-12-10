@@ -6,11 +6,13 @@
 //! (`v` the max spread, `s` the distance from the midpoint). Where no other
 //! order scores, any quote inside `v` has the whole score, so this strategy
 //! sits as far out as still counts — to be filled as rarely as possible —
-//! on both sides, using cash only: a buy of the first outcome below its
-//! fair-value estimate, and a buy of the second below one minus it.
+//! on both sides, using cash only: a buy of the first outcome below the
+//! book's midpoint, and a buy of the second below one minus it.
 //!
-//! The estimate is the market's last real trade. A fill means someone knew
-//! better: the market is dropped and the position held to resolution.
+//! The midpoint is what the pool scores from, so both quotes sit the same
+//! distance from it; a market also needs a recent trade inside 0.10–0.90.
+//! A fill means someone knew better: the market is dropped and the
+//! position held to resolution.
 //!
 //! What the quotes would earn is an *estimate* from the published formula,
 //! reported through [`Strategy::accruals`] and kept out of the track record.
@@ -230,10 +232,55 @@ fn anchor(trades: &[Trade], first_token: &str, now: i64, max_age_days: f64) -> O
     })
 }
 
-/// The price to quote around: the last trade, if it is recent enough and
-/// not near an end, where a quote that loses one side stops scoring at all.
+/// The last trade, if it is recent enough and not near an end, where a
+/// quote that loses one side stops scoring at all. A market without one is
+/// not quoted.
 fn fair_value(trades: &[Trade], first_token: &str, now: i64, max_age_days: f64) -> Option<f64> {
     anchor(trades, first_token, now, max_age_days).filter(|a| (0.10..=0.90).contains(a))
+}
+
+/// The midpoint the pool scores from: between the best bid and the best ask
+/// of at least `min_size` shares. `None` when a side has no such order.
+fn midpoint(book: &OrderBook, min_size: f64) -> Option<f64> {
+    let best = |levels: &[PriceLevel], better: fn(f64, f64) -> f64| {
+        levels
+            .iter()
+            .filter(|l| l.size >= min_size)
+            .map(|l| l.price)
+            .reduce(better)
+    };
+    Some((best(&book.bids, f64::max)? + best(&book.asks, f64::min)?) / 2.0)
+}
+
+/// The price to quote around, `s` out on each side, so both quotes sit the
+/// same distance from the midpoint they are scored from — the midpoint of
+/// `book` (others' orders only) with the quotes in it. Where others' best
+/// orders sit inside the quotes that is their midpoint; where they sit
+/// outside, the quotes make the midpoint, and the last trade `last` stays
+/// the centre.
+fn centre(book: &OrderBook, min_size: f64, last: f64, s: f64) -> f64 {
+    let with_quotes = |at: f64| {
+        let mut book = book.clone();
+        book.bids.push(PriceLevel {
+            price: at - s,
+            size: min_size,
+        });
+        book.asks.push(PriceLevel {
+            price: at + s,
+            size: min_size,
+        });
+        midpoint(&book, min_size).unwrap_or(at)
+    };
+    // Each step halves the distance to where the two agree.
+    let mut at = last;
+    for _ in 0..30 {
+        at = with_quotes(at);
+    }
+    if (0.10..=0.90).contains(&at) {
+        at
+    } else {
+        last
+    }
 }
 
 /// The event a market belongs to, for "one market per event": its slug, or
@@ -402,7 +449,7 @@ impl Rewards {
             .get_trades(&market.condition_id, 50)
             .await
             .map_err(|e| e.to_string())?;
-        let Some(anchor) = fair_value(
+        let Some(last) = fair_value(
             &trades,
             &first,
             ctx.now.timestamp(),
@@ -410,16 +457,21 @@ impl Rewards {
         ) else {
             return Ok(None);
         };
-        let tick = ctx.client.get_tick_size(&first).await.unwrap_or(0.01);
-        let mut q = Quoted {
-            market,
-            tick,
-            anchor,
-            seen: None,
-        };
         // Our own live quotes, left by an earlier run, compete with nobody.
         // The book passed on stays whole: quoting takes them out itself.
         let others = without_own(book.clone(), &first, &second, &ctx.resting);
+        let tick = ctx.client.get_tick_size(&first).await.unwrap_or(0.01);
+        let mut q = Quoted {
+            anchor: centre(
+                &others,
+                market.min_size,
+                last,
+                self.params.spread_frac * market.max_spread,
+            ),
+            market,
+            tick,
+            seen: None,
+        };
         if self.quotes(&q, &others).is_err() {
             return Ok(None);
         }
@@ -718,11 +770,11 @@ impl Strategy for Rewards {
                 };
                 let book = without_own(book, &q.first().0, &q.second().0, &ctx.resting);
                 self.accrue(ctx, &q, &book, minutes);
-                // Follow the last trade, but not every wiggle: requote only
+                // Follow the midpoint, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
                 // A tape that cannot be read leaves the anchor where it is.
                 if let Some(trades) = trades {
-                    let Some(latest) = fair_value(
+                    let Some(last) = fair_value(
                         &trades,
                         &q.first().0,
                         ctx.now.timestamp(),
@@ -736,6 +788,8 @@ impl Strategy for Rewards {
                         ));
                         continue;
                     };
+                    let s = self.params.spread_frac * m.max_spread;
+                    let latest = centre(&book, m.min_size, last, s);
                     let moved = (latest - q.anchor).abs();
                     if moved > self.params.spread_frac * m.max_spread / 2.0 {
                         q.anchor = latest;
@@ -1002,6 +1056,16 @@ mod tests {
     /// 20-share orders within 4.5¢) and whose book for it is wide and empty
     /// of scoring orders.
     async fn server() -> MockServer {
+        server_with_book(&[(0.33, 80.0)], &[(0.67, 80.0)]).await
+    }
+
+    /// [`server`] with `m1-yes`'s book given as (price, size) levels.
+    async fn server_with_book(bids: &[(f64, f64)], asks: &[(f64, f64)]) -> MockServer {
+        let levels = |l: &[(f64, f64)]| {
+            l.iter()
+                .map(|&(p, s)| serde_json::json!({ "price": p.to_string(), "size": s.to_string() }))
+                .collect::<Vec<_>>()
+        };
         let server = MockServer::start().await;
         let row = serde_json::json!({
             "condition_id": "m1",
@@ -1035,8 +1099,8 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/book"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "bids": [{ "price": "0.33", "size": "80" }],
-                "asks": [{ "price": "0.67", "size": "80" }],
+                "bids": levels(bids),
+                "asks": levels(asks),
             })))
             .mount(&server)
             .await;
@@ -1231,6 +1295,47 @@ mod tests {
         let notes = rewards.notes();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("last trade is too old"), "{notes:?}");
+    }
+
+    #[test]
+    fn the_centre_is_where_the_quotes_sit_evenly_around_the_scoring_midpoint() {
+        let s = 0.036;
+        // Others inside the quotes on both sides: their midpoint. A 5-share
+        // bid is under the minimum: it neither scores nor counts.
+        let b = book(&[(0.48, 5.0), (0.47, 100.0)], &[(0.49, 100.0)]);
+        assert!(close(midpoint(&b, 20.0).unwrap(), 0.48));
+        assert!(close(centre(&b, 20.0, 0.51, s), 0.48));
+        // Outside on both: the quotes make the midpoint, the last trade
+        // stays the centre.
+        let wide = book(&[(0.33, 80.0)], &[(0.67, 80.0)]);
+        assert!(close(centre(&wide, 20.0, 0.40, s), 0.40));
+        // A bid inside, an ask outside: the quote's bid meets theirs.
+        let one = book(&[(0.45, 100.0)], &[(0.67, 100.0)]);
+        assert!(close(centre(&one, 20.0, 0.40, s), 0.45 + s));
+        // Pulled out of 0.10–0.90: the last trade.
+        let low = book(&[(0.03, 100.0)], &[(0.05, 100.0)]);
+        assert_eq!(centre(&low, 20.0, 0.2, s), 0.2);
+    }
+
+    fn strategy_with(params: &str) -> Box<dyn Strategy> {
+        construct(&params.parse::<toml::Value>().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn quotes_sit_around_the_midpoint_not_the_last_trade() {
+        let server = server_with_book(&[(0.47, 100.0)], &[(0.49, 100.0)]).await;
+        let now = Utc::now();
+        tape(&server, now, 0.51, 3600, u64::MAX).await;
+        let mut rewards = strategy_with("min_income_per_day = 0.01");
+
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        let prices: Vec<_> = quotes
+            .iter()
+            .map(|q| (q.token_id.as_str(), q.limit_price))
+            .collect();
+        // 3.6¢ out from 0.48 on a 1¢ tick: a 0.45 bid and a 0.51 ask, the
+        // ask a buy of the second outcome at 0.49.
+        assert_eq!(prices, [("m1-yes", 0.45), ("m1-no", 0.49)]);
     }
 
     #[tokio::test]

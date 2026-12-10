@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `rewards` market whose pool ends or shrinks is replaced within 30 minutes.** It used to stay unreplaced until the next pass over the reward list, up to six hours later.
 
 ### Changed
+- **`rewards` quotes sit around the book's midpoint, not the last trade.** The pool scores quotes by their distance from the midpoint, so a last trade off the midpoint used to leave one side scoring next to nothing while it still carried its share of the risk. Both sides now sit the same distance from it.
 - **Releases are built locally.** Each GitLab release now carries a macOS (Apple silicon) binary next to the Linux x86_64 one.
 
 ## [0.11.1] - 2026-12-10
