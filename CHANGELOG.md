@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Releases are built locally.** Each GitLab release now carries a macOS (Apple silicon) binary next to the Linux x86_64 one.
+
 ## [0.11.1] - 2026-12-10
 
 ### Fixed

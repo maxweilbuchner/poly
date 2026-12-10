@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Local CI before a push leaves: scripts/ci.sh on each branch commit being
+# pushed — in a scratch checkout of that commit, so uncommitted work in this
+# one neither hides a failure nor causes one. Tag pushes are not checked
+# again. Skip once with `git push --no-verify`.
+set -euo pipefail
+repo=$(git rev-parse --show-toplevel)
+zero=0000000000000000000000000000000000000000
+checked=""
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+  case "$local_ref" in refs/heads/*) ;; *) continue ;; esac
+  [ "$local_sha" = "$zero" ] && continue
+  case " $checked " in *" $local_sha "*) continue ;; esac
+  checked="$checked $local_sha"
+  echo "pre-push: local CI on ${local_sha:0:7}"
+  tree=$(mktemp -d)
+  git worktree add -q --detach "$tree" "$local_sha"
+  status=0
+  # One build cache for every run, inside the repo's ignored target dir.
+  CARGO_TARGET_DIR="$repo/target/ci" "$tree/scripts/ci.sh" || status=$?
+  git worktree remove --force "$tree"
+  if [ "$status" -ne 0 ]; then
+    echo "pre-push: local CI failed on ${local_sha:0:7}; push stopped" >&2
+    exit "$status"
+  fi
+done
