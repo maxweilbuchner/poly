@@ -293,6 +293,8 @@ pub async fn run(
                 resting: ledger::open_resting(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
                 tapes: tapes.clone(),
+                markouts: ledger::worst_markouts(&conn, &inst.id, mode, MARKOUT_HORIZONS[0])
+                    .map_err(|e| format!("ledger: {e}"))?,
             };
             let intents = match inst.strategy.evaluate(&ctx).await {
                 Ok(intents) => intents,
@@ -1263,6 +1265,17 @@ mod tests {
         assert!((marks[0].usd - 1.30).abs() < 1e-9, "{}", marks[0].usd);
         assert!((marks[0].per_share - 0.065).abs() < 1e-9);
         assert_eq!(marks[0].label(), "1h +6.5¢/share (+$1.30, 2 fills)");
+        // The market's worst: the buy, 7¢ under water.
+        let worst = ledger::worst_markouts(&conn, "book", Mode::Paper, 3600).unwrap();
+        assert_eq!(worst.len(), 1);
+        assert_eq!(
+            (worst[0].condition_id.as_str(), worst[0].event_slug.as_str()),
+            ("c", "e")
+        );
+        assert!((worst[0].per_share + 0.07).abs() < 1e-9, "{worst:?}");
+        assert!(ledger::worst_markouts(&conn, "book", Mode::Live, 3600)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

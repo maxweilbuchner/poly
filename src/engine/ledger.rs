@@ -987,6 +987,40 @@ pub fn markouts(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resu
     rows.collect()
 }
 
+/// The worst markout of a strategy's fills in one market.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarketMarkout {
+    pub condition_id: String,
+    pub event_slug: String,
+    /// Per share, in the fill's favour when positive.
+    pub per_share: f64,
+}
+
+/// For each market `strategy` has fills in, in `mode`, the worst of their
+/// markouts `horizon` seconds on.
+pub fn worst_markouts(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    horizon: i64,
+) -> rusqlite::Result<Vec<MarketMarkout>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.condition_id, MAX(f.event_slug),
+                MIN(CASE WHEN f.side = 'BUY' THEN m.price - f.price ELSE f.price - m.price END)
+         FROM markouts m JOIN fills f ON f.id = m.fill_id
+         WHERE f.strategy = ?1 AND f.mode = ?2 AND m.horizon = ?3 AND m.price IS NOT NULL
+         GROUP BY f.condition_id",
+    )?;
+    let rows = stmt.query_map(params![strategy, mode.as_str(), horizon], |r| {
+        Ok(MarketMarkout {
+            condition_id: r.get(0)?,
+            event_slug: r.get(1)?,
+            per_share: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// Markets that still have unsettled fills.
 pub fn open_conditions(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn

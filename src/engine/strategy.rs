@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::client::PolyClient;
-use crate::engine::ledger::RestingOrder;
+use crate::engine::ledger::{MarketMarkout, RestingOrder};
 use crate::types::{OrderType, Side, Trade};
 
 /// One desired order, emitted by a strategy on a tick. Prices are CLOB
@@ -59,6 +59,9 @@ pub struct TickContext {
     /// Trade tapes the engine has read this tick, by condition id: those of
     /// the markets any strategy has an order resting in. Newest first.
     pub tapes: Arc<HashMap<String, Vec<Trade>>>,
+    /// The worst one-hour markout of the strategy's fills in each market it
+    /// has traded, in its current mode.
+    pub markouts: Vec<MarketMarkout>,
 }
 
 /// Income a strategy estimates it earned that is not a trade — a liquidity

@@ -27,7 +27,7 @@ use serde::Deserialize;
 
 use crate::engine::follow::days_to_end;
 use crate::engine::guard::Watch;
-use crate::engine::ledger::RestingOrder;
+use crate::engine::ledger::{MarketMarkout, RestingOrder};
 use crate::engine::strategy::{Accrual, BoxFuture, Intent, Strategy, TickContext};
 use crate::engine::Mode;
 use crate::types::{OrderBook, OrderType, PriceLevel, PricePoint, RewardMarket, Side, Trade};
@@ -75,6 +75,10 @@ struct Params {
     /// orders at its price or better, moving it further out where needed: a
     /// sweep fills them first. Unset: no check.
     min_queue_ahead: Option<f64>,
+    /// Never quote a market again, nor any of its event, once one of its
+    /// fills stood this many USD a share against us an hour later: the
+    /// fill was someone who knew better. Unset: no check.
+    max_markout_loss: Option<f64>,
 }
 
 impl Default for Params {
@@ -94,6 +98,7 @@ impl Default for Params {
             guard: false,
             max_move_frac: None,
             min_queue_ahead: None,
+            max_markout_loss: None,
         }
     }
 }
@@ -121,6 +126,7 @@ impl Params {
             ("min_income_per_day", self.min_income_per_day),
             ("max_move_frac", self.max_move_frac),
             ("min_queue_ahead", self.min_queue_ahead),
+            ("max_markout_loss", self.max_markout_loss),
         ];
         for (name, v) in optional {
             if v.is_some_and(|v| !v.is_finite() || v <= 0.0) {
@@ -323,6 +329,20 @@ fn largest_move(history: &[PricePoint], since: u64) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// How much a share a fill in `m`, or in another market of its event, stood
+/// against us an hour on, when that is more than `max`: the market is not
+/// quoted again.
+fn burned(max: Option<f64>, m: &RewardMarket, markouts: &[MarketMarkout]) -> Option<f64> {
+    let max = max?;
+    let event = event_key(m);
+    markouts
+        .iter()
+        .filter(|o| o.condition_id == m.condition_id || o.event_slug == event)
+        .map(|o| -o.per_share)
+        .filter(|&loss| loss > max)
+        .reduce(f64::max)
+}
+
 /// The event a market belongs to, for "one market per event": its slug, or
 /// the market itself when it has none.
 fn event_key(m: &RewardMarket) -> String {
@@ -485,6 +505,7 @@ impl Rewards {
             && m.max_spread > 0.0
             && (self.params.recycle_fills || m.tokens.iter().all(|(t, _)| !ctx.entered.contains(t)))
             && self.ends_in_time(m.end_date.as_deref(), ctx.now)
+            && burned(self.params.max_markout_loss, m, &ctx.markouts).is_none()
     }
 
     /// Whether a market ending at `end` ends late enough to quote.
@@ -798,6 +819,21 @@ impl Strategy for Rewards {
             });
             self.last_tick = Some(ctx.now);
             let before = self.markets.len();
+
+            let max_loss = self.params.max_markout_loss;
+            self.markets.retain(|q| {
+                let loss = burned(max_loss, &q.market, &ctx.markouts);
+                if let Some(loss) = loss {
+                    self.notes.push(leaving(
+                        q,
+                        &format!(
+                            "a fill stood {:.1}¢ a share against us an hour later",
+                            loss * 100.0
+                        ),
+                    ));
+                }
+                loss.is_none()
+            });
 
             // Unless it recycles them, a fill on either side ends the market
             // for this strategy.
@@ -1212,6 +1248,7 @@ mod tests {
             held: Default::default(),
             resting: Vec::new(),
             tapes: Default::default(),
+            markouts: Vec::new(),
         }
     }
 
@@ -1464,6 +1501,52 @@ mod tests {
                 .unwrap();
             assert!(quotes.is_empty(), "{asks:?}");
         }
+    }
+
+    fn markout(condition_id: &str, event_slug: &str, per_share: f64) -> MarketMarkout {
+        MarketMarkout {
+            condition_id: condition_id.into(),
+            event_slug: event_slug.into(),
+            per_share,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_market_or_event_with_a_badly_marked_fill_is_not_quoted_again() {
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        for (markouts, quoted) in [
+            (vec![markout("m1", "e1", -0.05)], true),
+            (vec![markout("m1", "e1", -0.15)], false),
+            // Another market of the same event.
+            (vec![markout("m2", "e1", -0.15)], false),
+            (vec![markout("m2", "e2", -0.15)], true),
+        ] {
+            let mut rewards = strategy_with("max_markout_loss = 0.10");
+            let mut at = ctx(&server, now);
+            at.markouts = markouts.clone();
+            let quotes = rewards.evaluate(&at).await.unwrap();
+            assert_eq!(!quotes.is_empty(), quoted, "{markouts:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quoted_market_is_left_once_a_fill_marks_badly() {
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy_with("max_markout_loss = 0.10");
+        assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
+
+        let mut later = ctx(&server, now + chrono::Duration::minutes(61));
+        later.markouts = vec![markout("m1", "e1", -0.12)];
+        assert!(rewards.evaluate(&later).await.unwrap().is_empty());
+        let notes = rewards.notes();
+        assert!(
+            notes.iter().any(|n| n.contains("12.0¢ a share against us")),
+            "{notes:?}"
+        );
     }
 
     fn strategy_with(params: &str) -> Box<dyn Strategy> {
