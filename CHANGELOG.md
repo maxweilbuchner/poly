@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-10
+
+### Fixed
+- **A `rewards` quote whose sell the exchange refuses no longer puts its buy on alone.** Sells now go on first; when one is refused, the market's buys stay off and the market is left alone for 30 minutes.
+
 ## [0.11.0] - 2026-12-10
 
 ### Added
@@ -446,7 +451,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...HEAD
+[0.11.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...v0.11.1
 [0.11.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...v0.11.0
 [0.10.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...v0.10.1
 [0.10.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...v0.10.0

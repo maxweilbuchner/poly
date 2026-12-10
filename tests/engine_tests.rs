@@ -1439,18 +1439,16 @@ async fn a_refused_sell_is_not_sent_again_on_the_next_tick() {
         )
         .unwrap();
     }
-    let sell = quote(TOKEN, Side::Sell, 12.0, 0.80);
-    let s = Scripted::new(vec![Ok(vec![sell.clone()]), Ok(vec![sell])]).in_pairs();
-    let risk = RiskConfig {
-        per_order_usd: 20.0,
-        ..RiskConfig::default()
-    };
-    h.run(vec![instance("a", risk, s)], 2).await.unwrap();
+    // The other side of the quote is a bid: it stays off while its sell
+    // can't go on.
+    let pair = vec![quote(TOKEN, Side::Sell, 12.0, 0.80), live_bid()];
+    let s = Scripted::new(vec![Ok(pair.clone()), Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", loose(), s)], 2).await.unwrap();
 
     assert_eq!(
         h.requests_to("POST", "/order").await.len(),
         1,
-        "not sent again"
+        "only the sell, once"
     );
 }
 

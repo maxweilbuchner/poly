@@ -621,11 +621,38 @@ async fn reconcile_resting(
             .copied()
             .filter(|q| q.condition_id == market)
             .partition(|q| q.side == Side::Buy);
-        let mut legs = Vec::new();
-        if paused.is_none_or(|p| !p.sells_too) {
-            legs.extend(sells.iter().copied());
+        let in_market = |q: &&&Intent| q.condition_id == market;
+        let resting_here = |conn: &Connection| -> rusqlite::Result<Vec<RestingOrder>> {
+            Ok(ledger::open_resting(conn, id, mode)?
+                .into_iter()
+                .filter(|o| o.condition_id == market)
+                .collect())
+        };
+        // Sells first. One that did not go on was refused (or filled at
+        // once, and then there is little left to sell): the market is left
+        // alone, and its buys stay off rather than go on alone.
+        let mut sells_refused = false;
+        if paused.is_none_or(|p| !p.sells_too) && !sells.is_empty() {
+            for leg in &sells {
+                if handle_intent(conn, broker, client, cfg, id, risk, mode, leg, log).await? {
+                    return Ok(true);
+                }
+            }
+            let wanted_sells = quotes
+                .iter()
+                .filter(in_market)
+                .filter(|q| q.side == Side::Sell)
+                .count();
+            let resting_sells = resting_here(conn)?
+                .iter()
+                .filter(|o| o.side == Side::Sell)
+                .count();
+            if resting_sells < wanted_sells {
+                pause(pauses, key.clone(), BROKEN_PAIR_MINS, true, now);
+                sells_refused = true;
+            }
         }
-        if let (None, Some(first)) = (paused, buys.first()) {
+        if let (None, false, Some(first)) = (paused, sells_refused, buys.first()) {
             let state = ledger::portfolio_state(
                 conn,
                 id,
@@ -636,7 +663,15 @@ async fn reconcile_resting(
                 now,
             )?;
             match risk::approve_all(risk, cfg.max_total_exposure_usd, &buys, &state) {
-                Ok(()) => legs.extend(buys),
+                Ok(()) => {
+                    for leg in &buys {
+                        if handle_intent(conn, broker, client, cfg, id, risk, mode, leg, log)
+                            .await?
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
                 Err(reason) => {
                     for leg in &buys {
                         reject(conn, id, mode, leg, &reason, log)?;
@@ -644,30 +679,10 @@ async fn reconcile_resting(
                 }
             }
         }
-        for leg in &legs {
-            if handle_intent(conn, broker, client, cfg, id, risk, mode, leg, log).await? {
-                return Ok(true);
-            }
-        }
-        // What rests now against what was asked for. A sell that did not go
-        // on was refused (or filled at once, and then there is little left
-        // to sell): the market is left alone. A buy resting without the
-        // rest of its quote is taken off — again each tick until it is.
-        let in_market = |q: &&&Intent| q.condition_id == market;
+        // A buy resting without the rest of its quote is taken off — again
+        // each tick until it is.
         let wanted = quotes.iter().filter(in_market).count();
-        let wanted_sells = quotes
-            .iter()
-            .filter(in_market)
-            .filter(|q| q.side == Side::Sell)
-            .count();
-        let resting: Vec<RestingOrder> = ledger::open_resting(conn, id, mode)?
-            .into_iter()
-            .filter(|o| o.condition_id == market)
-            .collect();
-        let resting_sells = resting.iter().filter(|o| o.side == Side::Sell).count();
-        if legs.iter().any(|q| q.side == Side::Sell) && resting_sells < wanted_sells {
-            pause(pauses, key.clone(), BROKEN_PAIR_MINS, true, now);
-        }
+        let resting = resting_here(conn)?;
         if resting.len() < wanted {
             let lone_buys: Vec<&RestingOrder> =
                 resting.iter().filter(|o| o.side == Side::Buy).collect();
