@@ -57,6 +57,7 @@ src/
 │   ├── favourites.rs `favourites` kind: buy named teams' "win" markets at the ask shortly before kick-off, hold to resolution; no fair-value model
 │   ├── follow.rs     `follow` kind: copy chosen wallets' large buys once, at the ask or (`rest_mins`) with a bid resting at the wallet's price, hold to resolution or (`copy_exits`) sell when the wallet sells
 │   ├── rewards.rs    `rewards` kind: two-sided quotes in unquoted liquidity-reward markets; reward income is an unverified estimate (`accruals`)
+│   ├── guard.rs      Quote guard: watches quoted markets on the market WebSocket and wakes the run loop to pull buys when the price runs at them (`Strategy::watches`)
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; resting (GTC) orders fill from the trade tape (`tape_fill`) on paper; live orders via `place_order`, live resting ones as GTD orders that expire after an hour, read back each tick (`engine::sync_live`)
 │   ├── ledger.rs     `engine.db`: intents, fills, resting orders, accruals, settlement (cashflow accounting)
 │   └── stats.rs      Track record and verdict (too short / negative / promising / proven)

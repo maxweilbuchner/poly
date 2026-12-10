@@ -15,6 +15,7 @@
 pub mod broker;
 pub mod favourites;
 pub mod follow;
+pub mod guard;
 pub mod ledger;
 pub mod registry;
 pub mod rewards;
@@ -222,9 +223,37 @@ pub async fn run(
     let mut tick: u64 = 0;
     let mut last_settle: Option<DateTime<Utc>> = None;
     let mut pauses: Pauses = HashMap::new();
+    // Which strategies asked the guard to watch each market, last tick.
+    let mut watchers: HashMap<String, Vec<String>> = HashMap::new();
+    let guard = cfg.market_ws_url.as_ref().map(|url| {
+        let guard = guard::Guard::default();
+        guard.spawn(url.clone());
+        guard
+    });
 
     loop {
         let modes = load_modes(&paths.state);
+        // A market whose price ran at its quotes: buys off, and kept off a
+        // while; what is held can still be offered.
+        for (condition_id, reason) in guard.iter().flat_map(|g| g.take_trips()) {
+            let now = Utc::now();
+            let ours = watchers.get(&condition_id).cloned().unwrap_or_default();
+            for order in ledger::open_resting_in(&conn, &condition_id)
+                .map_err(|e| format!("ledger: {e}"))?
+                .into_iter()
+                .filter(|o| ours.contains(&o.strategy))
+            {
+                let key = (order.strategy.clone(), condition_id.clone());
+                pause(&mut pauses, key, GUARD_PAUSE_MINS, false, now);
+                if order.side == Side::Buy {
+                    cancel(&mut conn, &client, &order, &format!("guard: {reason}"), log)
+                        .await
+                        .map_err(|e| format!("ledger: {e}"))?;
+                }
+            }
+        }
+        let mut watches = Vec::new();
+        watchers.clear();
         // Before anything is decided: what the market did to the quotes.
         let at_touch: HashSet<&str> = instances
             .iter()
@@ -277,6 +306,13 @@ pub async fn run(
                 .map_err(|e| format!("ledger: {e}"))?;
             for note in inst.strategy.notes() {
                 log(&format!("{}: {note}", inst.id));
+            }
+            for watch in inst.strategy.watches() {
+                watchers
+                    .entry(watch.condition_id.clone())
+                    .or_default()
+                    .push(inst.id.clone());
+                watches.push(watch);
             }
             for (intent, reason) in inst.strategy.rejections() {
                 ledger::record_intent(
@@ -354,11 +390,25 @@ pub async fn run(
             last_settle = Some(now);
         }
 
+        if let Some(guard) = &guard {
+            guard.set(watches);
+        }
+
         tick += 1;
         if max_ticks.is_some_and(|max| tick >= max) {
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_secs(cfg.tick_secs)).await;
+        let wait = tokio::time::sleep(std::time::Duration::from_secs(cfg.tick_secs));
+        match &guard {
+            Some(guard) => tokio::select! {
+                _ = wait => {}
+                // A trip runs the next tick now, once its burst has settled.
+                _ = guard.tripped() => {
+                    tokio::time::sleep(std::time::Duration::from_secs(GUARD_SETTLE_SECS)).await;
+                }
+            },
+            None => wait.await,
+        }
     }
 }
 
@@ -634,6 +684,10 @@ async fn reconcile_resting(
 
 /// How long a market whose pair the exchange broke is left alone.
 const BROKEN_PAIR_MINS: i64 = 30;
+/// How long a market the guard tripped gets no buys.
+const GUARD_PAUSE_MINS: i64 = 2;
+/// How long the run loop lets a trip's burst of messages settle.
+const GUARD_SETTLE_SECS: u64 = 2;
 
 /// Records `intent` as refused for `reason` — unless it is a quote refused
 /// for that same reason last time: a quote is asked for on every tick.

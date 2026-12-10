@@ -24,6 +24,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::engine::follow::days_to_end;
+use crate::engine::guard::Watch;
 use crate::engine::ledger::RestingOrder;
 use crate::engine::strategy::{Accrual, BoxFuture, Intent, Strategy, TickContext};
 use crate::engine::Mode;
@@ -60,6 +61,9 @@ struct Params {
     /// worth at least this many USD a day. Unset: only markets nobody else
     /// quotes.
     min_income_per_day: Option<f64>,
+    /// Have the engine's guard watch the quoted markets on the live feed
+    /// and take the buys off the moment the price runs at them.
+    guard: bool,
 }
 
 impl Default for Params {
@@ -76,6 +80,7 @@ impl Default for Params {
             skip_tags: Vec::new(),
             recycle_fills: false,
             min_income_per_day: None,
+            guard: false,
         }
     }
 }
@@ -276,6 +281,8 @@ struct Rewards {
     pending: Vec<Accrual>,
     /// Log lines since the engine last asked.
     notes: Vec<String>,
+    /// The markets quoted this tick, and where.
+    watching: Vec<Watch>,
 }
 
 pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
@@ -293,6 +300,7 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         last_tick: None,
         pending: Vec::new(),
         notes: Vec::new(),
+        watching: Vec::new(),
     }))
 }
 
@@ -666,6 +674,7 @@ impl Strategy for Rewards {
 
             let mut intents = Vec::new();
             let mut kept = Vec::new();
+            let mut watching = Vec::new();
             let mut markets = std::mem::take(&mut self.markets);
             // Every market's book and tape, read together — unless the
             // pass that chose it, or the engine, has read them this tick.
@@ -756,6 +765,14 @@ impl Strategy for Rewards {
                         None => (second, Side::Buy, 1.0 - ask, m.min_size),
                     },
                 ];
+                watching.push(Watch {
+                    condition_id: m.condition_id.clone(),
+                    first: first.0.clone(),
+                    second: second.0.clone(),
+                    anchor: q.anchor,
+                    bid,
+                    ask,
+                });
                 for ((token, outcome), side, price, size) in sides {
                     intents.push(Intent {
                         token_id: token.clone(),
@@ -782,6 +799,7 @@ impl Strategy for Rewards {
                 }
             }
             self.markets = kept;
+            self.watching = watching;
             Ok(intents)
         })
     }
@@ -800,6 +818,14 @@ impl Strategy for Rewards {
 
     fn notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    fn watches(&self) -> Vec<Watch> {
+        if self.params.guard {
+            self.watching.clone()
+        } else {
+            Vec::new()
+        }
     }
 }
 

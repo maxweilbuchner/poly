@@ -23,6 +23,8 @@ struct Scripted {
     on_first: Option<Box<dyn FnOnce() + Send>>,
     /// Quotes its quotes in one market as a pair.
     pairs: bool,
+    /// What it asks the guard to watch.
+    watches: Vec<poly::engine::guard::Watch>,
 }
 
 impl Scripted {
@@ -32,6 +34,7 @@ impl Scripted {
             evaluations: Arc::new(AtomicUsize::new(0)),
             on_first: None,
             pairs: false,
+            watches: Vec::new(),
         }
     }
 
@@ -59,6 +62,10 @@ impl Strategy for Scripted {
 
     fn quotes_in_pairs(&self) -> bool {
         self.pairs
+    }
+
+    fn watches(&self) -> Vec<poly::engine::guard::Watch> {
+        self.watches.clone()
     }
 }
 
@@ -102,6 +109,7 @@ fn cfg() -> EngineConfig {
         tick_secs: 0,
         settle_secs: 0,
         max_total_exposure_usd: 100_000.0,
+        market_ws_url: None,
     }
 }
 
@@ -163,6 +171,15 @@ impl Harness {
     }
 
     async fn run(&self, instances: Vec<Instance>, ticks: u64) -> Result<(), String> {
+        self.run_with(cfg(), instances, ticks).await
+    }
+
+    async fn run_with(
+        &self,
+        cfg: EngineConfig,
+        instances: Vec<Instance>,
+        ticks: u64,
+    ) -> Result<(), String> {
         let uri = self.server.uri();
         // Credentials for a throwaway key: live orders can be signed, and a
         // paper run that tried to place one would reach the mock exchange.
@@ -178,7 +195,7 @@ impl Harness {
             ),
         ));
         let log = |line: &str| self.log.lock().unwrap().push(line.to_string());
-        engine::run(client, cfg(), instances, &self.paths, Some(ticks), &log).await
+        engine::run(client, cfg, instances, &self.paths, Some(ticks), &log).await
     }
 
     fn positions(&self, id: &str) -> Vec<ledger::Position> {
@@ -1480,4 +1497,75 @@ async fn a_lone_buy_whose_cancel_failed_is_cancelled_on_the_next_tick() {
         "tried again"
     );
     assert!(h.live_resting("a").is_empty());
+}
+
+/// A market feed on a local port: it takes the subscription, then sends
+/// `frames` one by one, a little apart.
+async fn feed(frames: Vec<serde_json::Value>) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _subscribe = ws.next().await;
+        for frame in frames {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let text = frame.to_string();
+            if ws
+                .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        // Stay connected until the test ends.
+        while ws.next().await.is_some() {}
+    });
+    url
+}
+
+#[tokio::test]
+async fn the_guard_takes_a_bid_off_when_a_trade_runs_at_it() {
+    let h = Harness::start(None).await;
+    // A trade at 0.60, more than halfway from 0.75 down to the 0.70 bid.
+    let url = feed(vec![serde_json::json!({
+        "event_type": "last_trade_price", "asset_id": "yes", "market": "0xc",
+        "price": "0.60", "size": "50", "side": "SELL", "timestamp": "1",
+    })])
+    .await;
+    let bid = bid();
+    let mut s = Scripted::new(vec![Ok(vec![bid.clone()]), Ok(vec![bid])]).in_pairs();
+    s.watches = vec![poly::engine::guard::Watch {
+        condition_id: "0xc".into(),
+        first: "yes".into(),
+        second: "no".into(),
+        anchor: 0.75,
+        bid: 0.70,
+        ask: 0.80,
+    }];
+    // Half-minute ticks: the second one runs because the guard tripped.
+    let cfg = EngineConfig {
+        tick_secs: 30,
+        market_ws_url: Some(url),
+        ..cfg()
+    };
+    let run = h.run_with(cfg, vec![instance("a", loose(), s)], 2);
+    tokio::time::timeout(std::time::Duration::from_secs(15), run)
+        .await
+        .expect("the guard woke the engine")
+        .unwrap();
+
+    assert!(h.resting("a").is_empty(), "the bid stays off");
+    let intents = h.intents("a");
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    assert!(
+        intents[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .starts_with("guard: a trade at 0.600"),
+        "{intents:?}"
+    );
 }

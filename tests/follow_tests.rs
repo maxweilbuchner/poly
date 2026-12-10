@@ -140,6 +140,7 @@ impl Harness {
             tick_secs: 0,
             settle_secs: 3600,
             max_total_exposure_usd: 1000.0,
+            market_ws_url: None,
         };
         let log = |line: &str| self.log.lock().unwrap().push(line.to_string());
         engine::run(client, cfg, instances, &self.paths, Some(ticks), &log)

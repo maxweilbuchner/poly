@@ -30,6 +30,9 @@ pub struct EngineConfig {
     pub settle_secs: u64,
     /// Cap on open exposure summed over all strategies.
     pub max_total_exposure_usd: f64,
+    /// The market feed the quote guard watches; `None` runs without it.
+    #[serde(skip)]
+    pub market_ws_url: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -38,6 +41,7 @@ impl Default for EngineConfig {
             tick_secs: 60,
             settle_secs: 300,
             max_total_exposure_usd: 200.0,
+            market_ws_url: Some(crate::engine::guard::MARKET_WS_URL.to_string()),
         }
     }
 }

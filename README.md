@@ -326,6 +326,8 @@ scan_mins = 30                  # how often the leagues' games are read
 
 With `recycle_fills`, a fill doesn't end the market: the filled shares are offered back as that side of the quote (holding Yes, the ask is a sell of the Yes shares rather than a buy of No), so the market keeps scoring and the shares are sold near the price they were bought at. The sell needs no cash and goes on even when the limits have no room for the other side's buy. After a restart the strategy picks its held shares up again first. With `min_income_per_day`, it stays in a market others quote too while its formula share of the pool is worth at least that much a day.
 
+With `guard`, the engine watches the quoted markets on Polymarket's live market feed between ticks. When a trade, or the midpoint, lands more than halfway from the price the quotes sit around to either quote, it takes that market's buys off within seconds and places none there for two minutes; held shares are still offered. The log line says what tripped it (`guard: a trade at 0.420, quoted around 0.500`). Paper books are guarded the same way, so a paper trial shows what the guard costs in quoting time.
+
 ```toml
 [[strategy]]
 id = "my-quotes"
@@ -342,6 +344,7 @@ fill_at_touch = true            # a trade at a quote's own price fills it, not o
 skip_tags = []                  # skip markets with any of these Gamma tags, e.g. ["Finance", "Economy"]
 recycle_fills = false           # offer filled shares back instead of holding them to resolution
 # min_income_per_day = 0.5      # unset: only markets nobody else quotes
+guard = false                   # pull the buys when the live feed shows the price running at them
 [strategy.risk]                 # each market ties up about its minimum size in USD
 per_order_usd = 50
 max_market_exposure_usd = 60
@@ -372,6 +375,7 @@ skip_tags = ["Finance", "Business", "Economy", "Earnings", "KPIs", "Fed Rates", 
 # while the share is worth 50¢ a day.
 recycle_fills = true
 min_income_per_day = 0.5
+guard = true
 
 [strategy.risk]
 per_order_usd = 20

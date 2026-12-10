@@ -98,6 +98,12 @@ pub trait Strategy: Send {
         false
     }
 
+    /// The markets it has quotes in, for the guard to watch. By default
+    /// none.
+    fn watches(&self) -> Vec<crate::engine::guard::Watch> {
+        Vec::new()
+    }
+
     /// Lines for the engine log since the engine last asked — why it left a
     /// market, say.
     fn notes(&mut self) -> Vec<String> {
