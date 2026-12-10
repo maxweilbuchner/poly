@@ -236,6 +236,35 @@ To run it hourly under launchd on macOS, save this as `~/Library/LaunchAgents/co
 </plist>
 ```
 
+The engine can run the same way, so live strategies keep trading while the TUI is closed and come back on their own after a restart or a crash. Save this as `~/Library/LaunchAgents/com.poly.engine.plist` and load it the same way. A TUI opened meanwhile leaves the engine to it. After installing a new `poly`, restart it with `launchctl kickstart -k gui/$(id -u)/com.poly.engine`. Its log is `~/Library/Logs/poly-engine.log`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.poly.engine</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.cargo/bin/poly</string>
+    <string>engine</string>
+    <string>run</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/you/Library/Logs/poly-engine.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/you/Library/Logs/poly-engine.log</string>
+</dict>
+</plist>
+```
+
 ### Trading strategies
 
 The strategy engine runs trading strategies: each one proposes orders, a risk check approves or rejects them, and approved orders fill on paper against the live order book at the market's real taker fee. Nothing reaches the exchange unless a strategy has been set live on the Strategies tab. Fills settle when their market resolves, and `poly engine report` shows each strategy's paper record:
@@ -282,7 +311,7 @@ A strategy can also quote: a GTC order rests on a paper book. It takes whatever 
 
 A live strategy's quotes rest on the exchange instead. Each one is placed to expire an hour later, so quotes left behind when the engine stops leave the book within the hour. While it runs, the engine renews a quote once it expires. Each tick it reads every live order's status, books what matched at the order's price without a fee, and closes the orders the exchange has closed. A cancel goes to the exchange first. If the exchange refuses it, the order stays on the books and the next tick tries again. Leaving live trading (`m`, or `K` for all) cancels the strategy's quotes on the exchange. For each live quote the engine also counts how much the trade tape would have filled it, by the paper rule. That count is never booked: it is there to compare with the exchange's real fills on the same quote over the same time. Both count only while the quote rests: once the exchange closes it (filled, cancelled or expired), the tape count stops too. The tape includes the quote's own fills.
 
-The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; two ship:
+The ledger is `engine.db` in the data folder, and every proposed order is kept there with its outcome and, when it was refused, the reason. Strategy kinds are added in `src/engine/registry.rs`; three ship:
 
 **`follow`** copies the large buys of wallets you choose. When a followed wallet buys one outcome for at least `min_usd` within `window_mins`, at an average price inside the price band, the strategy buys that outcome once at the ask — if the ask is no more than `max_chase` above what the wallet paid and still inside the band — and holds it to resolution. It enters each outcome once, also across restarts, and never sells unless `copy_exits` is set: then, when a wallet sells at least `min_usd` of an outcome the book holds within the window, the book sells its whole position at the bid, withdraws a bid still resting there, and stays out of an outcome the wallet is already selling. With `rest_mins` set it bids instead of taking the ask: an order at the wallet's own price that buys whatever is offered at or below it and rests the remainder for that many minutes, then withdraws it. `max_chase` does not apply to such a book.
 
@@ -322,7 +351,7 @@ scan_mins = 30                  # how often the leagues' games are read
 
 `tags` and `teams` are required; the other values shown are the defaults. A league's tag id is in the `tags` of any of its events at `gamma-api.polymarket.com/events?slug=<event-slug>`. Name a team precisely: "Barcelona" also matches "RCD Espanyol de Barcelona".
 
-**`rewards`** rests two-sided quotes in [liquidity-reward](https://docs.polymarket.com/programs/liquidity-rewards) markets that nobody else is quoting. A reward market pays a daily pool to resting orders near its midpoint, and where no other order scores, a quote anywhere inside the market's maximum spread has the whole score — so the strategy quotes as far out as still counts, to be filled as rarely as possible. It uses cash only: a buy of the first outcome below the market's last traded price, and a buy of the second below one minus it, each of the market's minimum scoring size. Quotes follow the last trade once it has moved half the quoting distance. Both sides go on together or not at all: when its limits have room for only one, neither is placed, and when the exchange refuses one, the other is cancelled and the market left alone for 30 minutes. When a quote fills, the market is dropped and the position held to resolution; it is also dropped when someone else starts quoting, when its last trade becomes older than `max_anchor_age_days`, and when the price leaves 0.10–0.90. The engine log says why each market was left.
+**`rewards`** rests two-sided quotes in [liquidity-reward](https://docs.polymarket.com/programs/liquidity-rewards) markets — by default only those nobody else is quoting. A reward market pays a daily pool to resting orders near its midpoint, and where no other order scores, a quote anywhere inside the market's maximum spread has the whole score — so the strategy quotes as far out as still counts, to be filled as rarely as possible. By default it uses cash only: a buy of the first outcome below the market's last traded price, and a buy of the second below one minus it, each of the market's minimum scoring size. Quotes follow the last trade once it has moved half the quoting distance. Both sides go on together or not at all: when its limits have room for only one, neither is placed, and when the exchange refuses one, the other is cancelled and the market left alone for 30 minutes. By default, when a quote fills, the market is dropped and the position held to resolution; it is also dropped when someone else starts quoting, when its last trade becomes older than `max_anchor_age_days`, and when the price leaves 0.10–0.90. The engine log says why each market was left.
 
 With `recycle_fills`, a fill doesn't end the market: the filled shares are offered back as that side of the quote (holding Yes, the ask is a sell of the Yes shares rather than a buy of No), so the market keeps scoring and the shares are sold near the price they were bought at. The sell needs no cash and goes on even when the limits have no room for the other side's buy. After a restart the strategy picks its held shares up again first. With `min_income_per_day`, it stays in a market others quote too while its formula share of the pool is worth at least that much a day.
 
@@ -358,7 +387,7 @@ Its fills — the cost of quoting — make up its track record like any other st
 
 `poly rewards --date <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
 
-A pilot is an ordinary book with tight limits. For example, one or two markets at minimum size:
+A pilot is an ordinary book with tight limits. This one quotes one market at a time at the 20-share minimum. A two-sided quote ties up about $18; a fill adds about $9 of shares, which are offered back as one side of the quote:
 
 ```toml
 [[strategy]]
@@ -366,8 +395,9 @@ id = "rewards-pilot"
 kind = "rewards"
 
 [strategy.params]
-max_markets = 2
+max_markets = 1
 max_min_size = 20
+min_rate_per_day = 20           # pools under $20/day rarely pay a small share worth having
 min_days_to_end = 30
 # Topics settled by a scheduled release fill a quote the moment it lands.
 skip_tags = ["Finance", "Business", "Economy", "Earnings", "KPIs", "Fed Rates", "Weather", "Crypto Prices"]
@@ -379,10 +409,18 @@ guard = true
 
 [strategy.risk]
 per_order_usd = 20
-max_total_exposure_usd = 60
-max_market_exposure_usd = 40
-max_event_exposure_usd = 40
+max_orders_per_day = 100
+max_daily_loss_usd = 10
+max_total_exposure_usd = 40     # a quote plus one recycled fill, with room to spare
+max_market_exposure_usd = 30
+max_event_exposure_usd = 30
 ```
+
+Running a pilot:
+- **Go live** with `m` on the Strategies tab; the CLI only sets `off` or `paper` (`poly engine mode rewards-pilot paper` stops it and cancels its quotes on the exchange).
+- **Watch it** with `poly engine status` (its LIVE column: open positions and the cash in them), `poly engine report` (LIVE QUOTES, the record of its real orders) and `poly orders`. The engine log says what it placed, cancelled, left and why, and what tripped the guard.
+- **Check the money** the day after: `poly rewards --date <yesterday>` shows what each market paid next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
+- **Don't trade its positions by hand** while it runs. The engine's ledger only knows its own orders: shares you sell yourself still count as held, and a recycling book keeps offering them (the exchange refuses, and the market is paused for 30 minutes). Set the strategy to paper first, and expect the ledger to show the position as still open.
 
 ## Configuration
 
