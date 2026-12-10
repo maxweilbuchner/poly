@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The engine log says when `rewards` finds no market to quote.** A pass that finds none logs "no market qualifies" and the time it looks again, instead of saying nothing until then.
+
 ### Changed
 - **Releases are built locally.** Each GitLab release now carries a macOS (Apple silicon) binary next to the Linux x86_64 one.
 

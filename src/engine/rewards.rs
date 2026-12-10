@@ -623,7 +623,9 @@ impl Strategy for Rewards {
         Box::pin(async move {
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
-                match self.select(ctx).await {
+                let selected = self.select(ctx).await;
+                let none = selected.is_ok() && self.markets.is_empty();
+                match selected {
                     // Short of markets because requests failed: the pass
                     // says little about what can be quoted.
                     Ok(failed) if failed > 0 && self.markets.len() < self.params.max_markets => {
@@ -644,6 +646,14 @@ impl Strategy for Rewards {
                         }
                         tracing::warn!("rewards: {e}; keeping the current markets");
                     }
+                }
+                // Otherwise a book with nothing to quote is silent until
+                // the next pass, hours later.
+                if let Some(at) = self.next_select.filter(|_| none) {
+                    self.notes.push(format!(
+                        "no market qualifies; looking again at {}",
+                        at.with_timezone(&chrono::Local).format("%H:%M")
+                    ));
                 }
             } else if self.next_refresh.is_some_and(|at| ctx.now >= at) {
                 self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
@@ -1218,6 +1228,33 @@ mod tests {
         let notes = rewards.notes();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("last trade is too old"), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_finds_nothing_says_so() {
+        let server = server().await;
+        let now = Utc::now();
+        // The only market's last trade is past the seven-day limit.
+        tape(&server, now, 0.50, 8 * 86_400, u64::MAX).await;
+        let mut rewards = strategy();
+
+        assert!(rewards
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap()
+            .is_empty());
+        let notes = rewards.notes();
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].starts_with("no market qualifies; looking again at "),
+            "{notes:?}"
+        );
+        // Not again before the next pass.
+        rewards
+            .evaluate(&ctx(&server, now + chrono::Duration::minutes(1)))
+            .await
+            .unwrap();
+        assert!(rewards.notes().is_empty());
     }
 
     #[tokio::test]
