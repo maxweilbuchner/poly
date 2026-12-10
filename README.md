@@ -411,6 +411,11 @@ skip_tags = ["Finance", "Business", "Economy", "Earnings", "KPIs", "Fed Rates", 
 recycle_fills = true
 min_income_per_day = 0.5
 guard = true
+# Stay out of markets that jump, sit behind 100 shares of others' orders,
+# and never go back where a fill stood 10¢ against us an hour later.
+max_move_frac = 1.0
+min_queue_ahead = 5
+max_markout_loss = 0.10
 
 [strategy.risk]
 per_order_usd = 20
