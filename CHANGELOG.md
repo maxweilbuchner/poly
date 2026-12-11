@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
 ### Added
 - **`poly rewards` takes a date range.** `poly rewards 2026-12-01 2026-12-10` shows each day's payout next to the engine's estimate, with the total and the daily average. A single day is now `poly rewards 2026-12-10`; `--date` still works.
 - **`rewards` can skip markets whose price jumps.** With `max_move_frac`, a market whose hourly price moved more than that fraction of its max spread in any hour of the last three days is not chosen: a jump fills the quotes before the guard can pull them.
@@ -468,7 +470,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...HEAD
+[0.12.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...v0.12.0
 [0.11.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...v0.11.1
 [0.11.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...v0.11.0
 [0.10.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...v0.10.1
