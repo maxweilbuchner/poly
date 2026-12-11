@@ -59,9 +59,10 @@ struct Params {
     /// Keep quoting a market after a fill, offering the filled shares back
     /// as that side of the quote, instead of holding them to resolution.
     recycle_fills: bool,
-    /// Stay in a market others quote too while our share of its pool is
-    /// worth at least this many USD a day. Unset: only markets nobody else
-    /// quotes.
+    /// Enter a market others quote too when our share of its pool is worth
+    /// at least this many USD a day, and stay while it is worth half that:
+    /// an estimate wobbling around one threshold leaves and re-enters all
+    /// day. Unset: only markets nobody else quotes.
     min_income_per_day: Option<f64>,
     /// Have the engine's guard watch the quoted markets on the live feed
     /// and take the buys off the moment the price runs at them.
@@ -79,6 +80,11 @@ struct Params {
     /// fills stood this many USD a share against us an hour later: the
     /// fill was someone who knew better. Unset: no check.
     max_markout_loss: Option<f64>,
+    /// Stop for the rest of the UTC day once its estimate reaches this
+    /// many USD, and quote only markets whose share can still bring the day
+    /// to Polymarket's payout floor: a day under it pays nothing, so its
+    /// fills are risk for no income. Unset: neither.
+    day_target_usd: Option<f64>,
 }
 
 impl Default for Params {
@@ -99,6 +105,7 @@ impl Default for Params {
             max_move_frac: None,
             min_queue_ahead: None,
             max_markout_loss: None,
+            day_target_usd: None,
         }
     }
 }
@@ -125,6 +132,7 @@ impl Params {
         let optional = [
             ("min_income_per_day", self.min_income_per_day),
             ("max_move_frac", self.max_move_frac),
+            ("day_target_usd", self.day_target_usd),
             ("min_queue_ahead", self.min_queue_ahead),
             ("max_markout_loss", self.max_markout_loss),
         ];
@@ -482,9 +490,17 @@ const RETRY_MINS: i64 = 10;
 /// How often the quoted markets' pools are read again between passes: a
 /// pool that ends or shrinks must not keep accruing at its old rate.
 const REFRESH_MINS: i64 = 15;
-/// How soon a market dropped between passes — contested, filled, or its
-/// last trade gone — is replaced, rather than at the next pass.
+/// How soon a pass that found nothing to quote looks again, rather than at
+/// the next pass. A market dropped between passes is replaced at once.
 const REFILL_MINS: i64 = 30;
+/// Quotable candidates compared per market wanted: the pass takes those
+/// paying the most, not the first in pool order.
+const RANK_DEPTH: usize = 5;
+/// A market is kept while its share is worth this fraction of what it took
+/// to enter.
+const STAY_FRAC: f64 = 0.5;
+/// The smallest day Polymarket pays out; a day under it is forfeited.
+const PAYOUT_MIN_USD: f64 = 1.0;
 /// Pool sizes older than this accrue nothing — the list could not be read.
 const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted
@@ -502,6 +518,14 @@ const EXIT_MAX_DISCOUNT: f64 = 0.03;
 const MIN_ORDER_SHARES: f64 = 5.0;
 const MIN_ORDER_USD: f64 = 1.0;
 
+/// The next UTC midnight after `now`, when a reward day ends.
+fn next_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
+    (now.date_naive() + chrono::Days::new(1))
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight exists")
+        .and_utc()
+}
+
 /// Why the strategy stops quoting `q`, for the engine log — whose own line
 /// only says the quotes were taken off.
 fn leaving(q: &Quoted, reason: &str) -> String {
@@ -509,11 +533,18 @@ fn leaving(q: &Quoted, reason: &str) -> String {
 }
 
 impl Rewards {
-    /// The prices to quote `q` at against `book`. `Err` says why there are
-    /// none: no prices fit the tick, they would cross the book, they don't
-    /// score, or others' orders leave too little of the pool — any at all
-    /// unless `min_income_per_day` is set.
-    fn quotes(&self, q: &Quoted, book: &OrderBook) -> Result<(f64, f64), String> {
+    /// The prices to quote `q` at against `book`, and what our share of
+    /// its pool is worth a day. `Err` says why there are none: no prices fit
+    /// the tick, they would cross the book, they don't score, or others'
+    /// orders leave too little of the pool — any at all unless
+    /// `min_income_per_day` is set; see [`Self::floor`] for how little.
+    fn quotes(
+        &self,
+        q: &Quoted,
+        book: &OrderBook,
+        ctx: &TickContext,
+        staying: bool,
+    ) -> Result<(f64, f64, f64), String> {
         let m = &q.market;
         let (mut bid, mut ask) =
             quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
@@ -548,12 +579,32 @@ impl Rewards {
             return Err("the quotes would not score".into());
         }
         let income = share(ours, others) * m.rate_per_day;
-        match self.params.min_income_per_day {
-            None if others > 0.0 => Err("others quote it too".into()),
-            Some(min) if income < min => Err(format!(
-                "others quote it too: our share is ${income:.2}/day"
-            )),
-            _ => Ok((bid, ask)),
+        if others > 0.0 && self.params.min_income_per_day.is_none() {
+            return Err("others quote it too".into());
+        }
+        let floor = self.floor(ctx, staying);
+        if income < floor {
+            return Err(format!(
+                "our share is ${income:.2}/day, under ${floor:.2}/day"
+            ));
+        }
+        Ok((bid, ask, income))
+    }
+
+    /// The least a market's share must be worth a day to enter it, or half
+    /// that to stay: `min_income_per_day` in a market others quote too, and
+    /// with `day_target_usd` the rate the rest of the UTC day needs to reach
+    /// the payout floor.
+    fn floor(&self, ctx: &TickContext, staying: bool) -> f64 {
+        let mut floor = self.params.min_income_per_day.unwrap_or(0.0);
+        if self.params.day_target_usd.is_some() {
+            let left = (next_midnight(ctx.now) - ctx.now).num_seconds().max(60) as f64 / 86_400.0;
+            floor = floor.max((PAYOUT_MIN_USD - ctx.accrued_today).max(0.0) / left);
+        }
+        if staying {
+            floor * STAY_FRAC
+        } else {
+            floor
         }
     }
 
@@ -574,14 +625,14 @@ impl Rewards {
             .is_some_and(|days| days >= self.params.min_days_to_end)
     }
 
-    /// Looks at one candidate: its book, last trade and tick. `Ok(None)`
-    /// when it cannot be quoted, `Err` when a request failed and nothing is
-    /// known about it.
+    /// Looks at one candidate: its book, last trade and tick, and what our
+    /// share of its pool would be worth a day. `Ok(None)` when it cannot be
+    /// quoted, `Err` when a request failed and nothing is known about it.
     async fn probe(
         &self,
         ctx: &TickContext,
         market: RewardMarket,
-    ) -> Result<Option<Quoted>, String> {
+    ) -> Result<Option<(Quoted, f64)>, String> {
         let (first, second) = (market.tokens[0].0.clone(), market.tokens[1].0.clone());
         let book = ctx
             .client
@@ -616,9 +667,9 @@ impl Rewards {
             tick,
             seen: None,
         };
-        if self.quotes(&q, &others).is_err() {
+        let Ok((_, _, income)) = self.quotes(&q, &others, ctx, false) else {
             return Ok(None);
-        }
+        };
         // The list's end date is its event's: a market of the event can end
         // tonight. Its own end is what counts, from here on too.
         let Some((end, tags)) = ctx
@@ -651,25 +702,32 @@ impl Rewards {
         }
         q.market.end_date = end;
         q.seen = Some((book, trades));
-        Ok(Some(q))
+        Ok(Some((q, income)))
     }
 
     /// Re-reads the reward list and rebuilds the set of quoted markets:
-    /// those already quoted that still have a pool, then the largest pools
-    /// nobody is quoting, one market per event. Returns how many candidates
-    /// could not be looked at because a request failed.
+    /// those already quoted that still have a pool, then of the markets it
+    /// can quote those whose share pays the most, one market per event.
+    /// Returns how many candidates could not be looked at because a request
+    /// failed.
     async fn select(&mut self, ctx: &TickContext) -> Result<usize, String> {
         let list = ctx
             .client
             .get_reward_markets()
             .await
             .map_err(|e| format!("reward list: {e}"))?;
-        let mut chosen: Vec<Quoted> = Vec::new();
         let recycle = self.params.recycle_fills;
         // Recycling, a market it holds shares in is its own to quote again,
         // and looked at first; otherwise any market it ever entered is done.
         let own =
             |m: &RewardMarket| recycle && m.tokens.iter().any(|(t, _)| ctx.held.contains_key(t));
+        // A market quoted now is kept over a new one paying more: leaving
+        // is for when it stops paying enough.
+        let current = |m: &RewardMarket| {
+            self.markets
+                .iter()
+                .any(|q| q.market.condition_id == m.condition_id)
+        };
         // An event the strategy holds a position in is taken already.
         let mut events: HashSet<String> = list
             .iter()
@@ -688,13 +746,15 @@ impl Rewards {
         let mut failed = 0;
         let mut candidates: Vec<RewardMarket> =
             list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
-        candidates.sort_by_key(|m| !own(m));
+        candidates.sort_by_key(|m| (!current(m), !own(m)));
+        // Each quotable market: first those quoted now, then its own, then
+        // by what its share pays.
+        let mut found: Vec<(u8, bool, f64, Quoted)> = Vec::new();
         let this = &*self;
         for batch in candidates.chunks(PROBE_BATCH) {
-            if chosen.len() >= this.params.max_markets {
+            if found.len() >= this.params.max_markets * RANK_DEPTH {
                 break;
             }
-            // Looked at together, then taken in the list's order.
             let looks = batch.iter().map(|market| {
                 let current = this
                     .markets
@@ -710,13 +770,16 @@ impl Rewards {
                     match current {
                         Some(q) => Ok(this
                             .ends_in_time(q.market.end_date.as_deref(), ctx.now)
-                            .then(|| Quoted {
-                                market: RewardMarket {
-                                    end_date: q.market.end_date.clone(),
-                                    ..market.clone()
-                                },
-                                seen: None,
-                                ..q.clone()
+                            .then(|| {
+                                let q = Quoted {
+                                    market: RewardMarket {
+                                        end_date: q.market.end_date.clone(),
+                                        ..market.clone()
+                                    },
+                                    seen: None,
+                                    ..q.clone()
+                                };
+                                (q, f64::INFINITY)
                             })),
                         None if probe => this.probe(ctx, market.clone()).await,
                         None => Ok(None),
@@ -725,18 +788,14 @@ impl Rewards {
             });
             let looked = futures_util::future::join_all(looks).await;
             for (market, quoted) in batch.iter().zip(looked) {
-                if chosen.len() >= this.params.max_markets {
-                    break;
-                }
-                // Markets of one event move together.
-                let event = event_key(market);
-                if events.contains(&event) && !own(market) {
-                    continue;
-                }
                 match quoted {
-                    Ok(Some(q)) => {
-                        events.insert(event);
-                        chosen.push(q);
+                    Ok(Some((q, income))) => {
+                        let rank = if current(market) {
+                            2
+                        } else {
+                            u8::from(own(market))
+                        };
+                        found.push((rank, own(market), income, q));
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -745,6 +804,20 @@ impl Rewards {
                     }
                 }
             }
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0).then(b.2.total_cmp(&a.2)));
+        let mut chosen: Vec<Quoted> = Vec::new();
+        for (_, own, _, q) in found {
+            if chosen.len() >= self.params.max_markets {
+                break;
+            }
+            // Markets of one event move together.
+            let event = event_key(&q.market);
+            if events.contains(&event) && !own {
+                continue;
+            }
+            events.insert(event);
+            chosen.push(q);
         }
         self.markets = chosen;
         self.rates_at = Some(ctx.now);
@@ -828,6 +901,29 @@ impl Strategy for Rewards {
         ctx: &'a TickContext,
     ) -> BoxFuture<'a, Result<Vec<Intent>, String>> {
         Box::pin(async move {
+            // The day's target reached: nothing more to earn that is paid,
+            // only fills to risk, until the next UTC day.
+            if let Some(target) = self
+                .params
+                .day_target_usd
+                .filter(|t| ctx.accrued_today >= *t)
+            {
+                if !self.markets.is_empty() || self.next_select.is_none() {
+                    self.notes.push(format!(
+                        "done for the UTC day: an estimated ${:.2} earned, at the ${target:.2} target",
+                        ctx.accrued_today
+                    ));
+                }
+                self.markets.clear();
+                self.watching.clear();
+                self.last_tick = Some(ctx.now);
+                self.next_select = Some(next_midnight(ctx.now));
+                return Ok(if self.params.recycle_fills {
+                    exits(ctx, &HashSet::new()).await
+                } else {
+                    Vec::new()
+                });
+            }
             let mut pool_ended = false;
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
@@ -970,8 +1066,8 @@ impl Strategy for Rewards {
                         q.anchor = latest;
                     }
                 }
-                let (bid, ask) = match self.quotes(&q, &book) {
-                    Ok(prices) => prices,
+                let (bid, ask) = match self.quotes(&q, &book, ctx, true) {
+                    Ok((bid, ask, _)) => (bid, ask),
                     Err(reason) => {
                         // Out until the next pass.
                         self.notes.push(leaving(&q, &reason));
@@ -1036,12 +1132,13 @@ impl Strategy for Rewards {
                     .collect();
                 intents.extend(exits(ctx, &quoted).await);
             }
-            // A market lost between passes is replaced soon, not hours later.
-            if (kept.len() < before || pool_ended) && kept.len() < self.params.max_markets {
-                let soon = ctx.now + chrono::Duration::minutes(REFILL_MINS);
-                if self.next_select.is_none_or(|at| at > soon) {
-                    self.next_select = Some(soon);
-                }
+            // A market lost between passes is replaced at the next tick, not
+            // hours later.
+            if (kept.len() < before || pool_ended)
+                && kept.len() < self.params.max_markets
+                && self.next_select.is_none_or(|at| at > ctx.now)
+            {
+                self.next_select = Some(ctx.now);
             }
             self.markets = kept;
             self.watching = watching;
@@ -1318,6 +1415,7 @@ mod tests {
             resting: Vec::new(),
             tapes: Default::default(),
             markouts: Vec::new(),
+            accrued_today: 0.0,
         }
     }
 
@@ -1431,7 +1529,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dropped_market_is_replaced_at_the_next_refill_not_the_next_pass() {
+    async fn a_dropped_market_is_replaced_at_the_next_tick_not_the_next_pass() {
         let server = server().await;
         let now = Utc::now();
         // Chosen at 0.50; the next tick's print leaves the band; then the
@@ -1447,12 +1545,8 @@ mod tests {
             rewards.evaluate(&at(1)).await.unwrap().is_empty(),
             "dropped"
         );
-        assert!(rewards.evaluate(&at(REFILL_MINS)).await.unwrap().is_empty());
         // Hours before the six-hour pass.
-        assert_eq!(
-            rewards.evaluate(&at(REFILL_MINS + 2)).await.unwrap().len(),
-            2
-        );
+        assert_eq!(rewards.evaluate(&at(2)).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1570,6 +1664,170 @@ mod tests {
                 .unwrap();
             assert!(quotes.is_empty(), "{asks:?}");
         }
+    }
+
+    fn rewards_with(params: &str) -> Rewards {
+        let params: Params = params.parse::<toml::Value>().unwrap().try_into().unwrap();
+        Rewards {
+            params,
+            markets: Vec::new(),
+            next_select: None,
+            rates_at: None,
+            next_refresh: None,
+            last_tick: None,
+            pending: Vec::new(),
+            notes: Vec::new(),
+            watching: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_floor_is_halved_to_stay_and_rises_with_what_the_day_still_needs() {
+        let server = server().await;
+        let noon = "2026-12-11T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut at = ctx(&server, noon);
+        let plain = rewards_with("min_income_per_day = 0.75");
+        assert!(close(plain.floor(&at, false), 0.75));
+        assert!(close(plain.floor(&at, true), 0.375));
+
+        // $0.20 in by noon: the other half day needs $0.80, $1.60 a day.
+        at.accrued_today = 0.2;
+        let target = rewards_with("min_income_per_day = 0.75\nday_target_usd = 1.25");
+        assert!(close(target.floor(&at, false), 1.6));
+        assert!(close(target.floor(&at, true), 0.8));
+        // Past the payout floor only the configured minimum is left.
+        at.accrued_today = 1.1;
+        assert!(close(target.floor(&at, false), 0.75));
+    }
+
+    #[tokio::test]
+    async fn a_quoted_market_is_kept_on_half_the_share_it_took_to_enter() {
+        // Alone, the whole $100 pool; beside an equal pair of orders, half.
+        let alone = server().await;
+        let shared = server_with_book(&[(0.47, 20.0)], &[(0.53, 20.0)]).await;
+        let now = Utc::now();
+        tape(&alone, now, 0.50, 3600, u64::MAX).await;
+        tape(&shared, now, 0.50, 3600, u64::MAX).await;
+        let params = "min_income_per_day = 60.0";
+
+        assert!(strategy_with(params)
+            .evaluate(&ctx(&shared, now))
+            .await
+            .unwrap()
+            .is_empty());
+        let mut rewards = strategy_with(params);
+        let quotes = rewards.evaluate(&ctx(&alone, now)).await.unwrap();
+        assert_eq!(quotes.len(), 2);
+        let mut later = ctx(&shared, now + chrono::Duration::minutes(1));
+        later.resting = resting(&quotes);
+        assert_eq!(rewards.evaluate(&later).await.unwrap().len(), 2);
+        assert!(rewards.notes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_day_ends_at_its_target_and_quoting_resumes_the_next() {
+        let server = server().await;
+        let now = "2026-12-11T15:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy_with("day_target_usd = 1.25");
+        assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
+
+        let mut done = ctx(&server, now + chrono::Duration::minutes(1));
+        done.accrued_today = 1.3;
+        assert!(rewards.evaluate(&done).await.unwrap().is_empty());
+        let notes = rewards.notes();
+        assert!(
+            notes.iter().any(|n| n.starts_with("done for the UTC day")),
+            "{notes:?}"
+        );
+        // Said once.
+        rewards.evaluate(&done).await.unwrap();
+        assert!(rewards.notes().is_empty());
+
+        let tomorrow = ctx(&server, next_midnight(now) + chrono::Duration::minutes(1));
+        assert_eq!(rewards.evaluate(&tomorrow).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_pass_takes_the_market_paying_most_not_the_first_listed() {
+        use wiremock::matchers::query_param;
+        let server = MockServer::start().await;
+        let row = |id: &str, rate: f64| {
+            serde_json::json!({
+                "condition_id": id,
+                "question": format!("{id}?"),
+                "event_slug": format!("e-{id}"),
+                "end_date": "2099-06-01 00:00:00+00",
+                "rewards_min_size": 20,
+                "rewards_max_spread": 4.5,
+                "rewards_config": [{ "rate_per_day": rate }],
+                "tokens": [
+                    { "token_id": format!("{id}-yes"), "outcome": "Yes" },
+                    { "token_id": format!("{id}-no"), "outcome": "No" },
+                ],
+            })
+        };
+        // Listed first with the larger pool, but crowded: a 500-share pair
+        // inside our quotes leaves us a few dollars of $200. Alone in the
+        // second, all $50.
+        let rows = [row("m1", 200.0), row("m2", 50.0)];
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/multi"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": rows, "next_cursor": "LTE=" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{ "endDate": "2099-06-01T00:00:00Z" }])),
+            )
+            .mount(&server)
+            .await;
+        let book = |bids: f64| {
+            serde_json::json!({
+                "bids": [{ "price": "0.48", "size": bids.to_string() }],
+                "asks": [{ "price": "0.52", "size": bids.to_string() }],
+            })
+        };
+        for (token, size) in [("m1-yes", 500.0), ("m2-yes", 0.0)] {
+            Mock::given(method("GET"))
+                .and(path("/book"))
+                .and(query_param("token_id", token))
+                .respond_with(ResponseTemplate::new(200).set_body_json(book(size)))
+                .mount(&server)
+                .await;
+        }
+        let now = Utc::now();
+        for id in ["m1", "m2"] {
+            let print = serde_json::json!({
+                "side": "BUY",
+                "token_id": format!("{id}-yes"),
+                "condition_id": id,
+                "price": 0.50,
+                "size": 50.0,
+                "timestamp": now.timestamp() - 3600,
+            });
+            Mock::given(method("GET"))
+                .and(path("/v2/trades"))
+                .and(query_param("condition", id))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "data": [print] })),
+                )
+                .mount(&server)
+                .await;
+        }
+
+        let quotes = strategy_with("max_markets = 1\nmin_income_per_day = 1.0")
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap();
+        assert_eq!(quotes.len(), 2);
+        assert!(quotes.iter().all(|q| q.condition_id == "m2"), "{quotes:?}");
     }
 
     fn markout(condition_id: &str, event_slug: &str, per_share: f64) -> MarketMarkout {
@@ -1823,7 +2081,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_market_whose_pool_ends_is_replaced_at_the_next_refill() {
+    async fn a_market_whose_pool_ends_is_replaced_at_the_next_tick() {
         let server = server().await;
         // Asked alone, `m1` has no pool; the list still has it, so the
         // pass after the refresh quotes it again.
@@ -1844,14 +2102,7 @@ mod tests {
         let dropped = REFRESH_MINS + 1;
         assert!(rewards.evaluate(&at(dropped)).await.unwrap().is_empty());
         // Hours before the six-hour pass.
-        assert_eq!(
-            rewards
-                .evaluate(&at(dropped + REFILL_MINS + 1))
-                .await
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(rewards.evaluate(&at(dropped + 1)).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

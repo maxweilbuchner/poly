@@ -64,6 +64,9 @@ pub struct TickContext {
     /// The worst one-hour markout of the strategy's fills in each market it
     /// has traded, in its current mode.
     pub markouts: Vec<MarketMarkout>,
+    /// What the strategy's [`Strategy::accruals`] have added up to so far
+    /// this UTC day in its current mode, from the ledger.
+    pub accrued_today: f64,
 }
 
 /// Income a strategy estimates it earned that is not a trade — a liquidity

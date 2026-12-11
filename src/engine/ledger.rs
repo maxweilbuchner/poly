@@ -759,6 +759,21 @@ pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resul
     )
 }
 
+/// What `strategy` has accrued in `mode` on UTC day `day` (YYYY-MM-DD).
+pub fn accrued_on(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    day: &str,
+) -> rusqlite::Result<f64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(usd), 0) FROM accruals
+         WHERE strategy = ?1 AND mode = ?2 AND day = ?3",
+        params![strategy, mode.as_str(), day],
+        |r| r.get(0),
+    )
+}
+
 // ── Quoting: estimated income against fills ───────────────────────────────────
 
 /// What every live strategy together estimates one market earned on one

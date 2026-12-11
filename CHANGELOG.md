@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`rewards` can stop for the day at a target.** Polymarket pays a day's liquidity rewards only once they reach $1. With `day_target_usd`, the strategy stops quoting for the rest of the UTC day once its estimate reaches that much, and only quotes markets whose share can still bring the day to $1, so it no longer takes fill risk for a day that will not be paid.
+
+### Changed
+- **`rewards` picks the markets that pay it most.** A pass now compares the quotable markets by what its share of each pool is worth and keeps the markets it already quotes, instead of taking the first one in pool order. A market left between passes is replaced at the next tick rather than 30 minutes later.
+- **`rewards` no longer drops a market over a small wobble in its share.** With `min_income_per_day`, it enters a market at that share a day and stays until the share falls under half of it.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

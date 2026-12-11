@@ -282,9 +282,10 @@ pub async fn run(
             if mode == Mode::Off {
                 continue;
             }
+            let now = Utc::now();
             let ctx = TickContext {
                 client: client.clone(),
-                now: Utc::now(),
+                now,
                 stake_usd: inst.risk.per_order_usd,
                 entered: ledger::entered_tokens(&conn, &inst.id, mode)
                     .map_err(|e| format!("ledger: {e}"))?,
@@ -297,6 +298,13 @@ pub async fn run(
                 tapes: tapes.clone(),
                 markouts: ledger::worst_markouts(&conn, &inst.id, mode, MARKOUT_HORIZONS[0])
                     .map_err(|e| format!("ledger: {e}"))?,
+                accrued_today: ledger::accrued_on(
+                    &conn,
+                    &inst.id,
+                    mode,
+                    &now.format("%Y-%m-%d").to_string(),
+                )
+                .map_err(|e| format!("ledger: {e}"))?,
             };
             let intents = match inst.strategy.evaluate(&ctx).await {
                 Ok(intents) => intents,
