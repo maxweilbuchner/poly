@@ -818,10 +818,11 @@ impl PolyClient {
 
     /// What the wallet earned in liquidity rewards on `date` (`YYYY-MM-DD`,
     /// UTC), market by market, most first. Markets it earned nothing in are
-    /// left out.
+    /// left out. The rows carry no question: see [`Self::get_questions`].
     ///
-    /// The endpoint lists every reward market with the wallet's earnings
-    /// in it, so all of it is read: a few dozen pages.
+    /// The endpoint lists only the markets the wallet earned in — one page
+    /// for a small book, where `/rewards/user/markets` lists all of the
+    /// several thousand reward markets.
     pub async fn get_reward_earnings(&self, date: &str) -> Result<Vec<RewardEarning>> {
         #[derive(Deserialize)]
         struct Page {
@@ -830,20 +831,11 @@ impl PolyClient {
             #[serde(default)]
             next_cursor: Option<String>,
         }
+        /// One market's earnings in one asset.
         #[derive(Deserialize)]
         struct Row {
             #[serde(default)]
             condition_id: String,
-            #[serde(default)]
-            question: String,
-            /// The wallet's share of the pool, in percent.
-            #[serde(default)]
-            earning_percentage: f64,
-            #[serde(default)]
-            earnings: Vec<Earned>,
-        }
-        #[derive(Deserialize)]
-        struct Earned {
             #[serde(default)]
             earnings: f64,
         }
@@ -851,18 +843,17 @@ impl PolyClient {
         let (auth, wallet) = self.require_auth()?;
         let signer = wallet.address();
         let signer_str = format!("{signer:#x}");
-        let path = "/rewards/user/markets";
+        let path = "/rewards/user";
         // As for orders: 1 when a proxy wallet holds the funds.
         let signature_type =
             u8::from(self.funder_address.is_some() && self.funder_address != Some(signer));
-        let mut earned = Vec::new();
+        let mut earned: Vec<RewardEarning> = Vec::new();
         let mut cursor: Option<String> = None;
         // Far above the pages a real list needs; see `get_reward_markets`.
         for _ in 0..200 {
             let mut params = vec![
                 ("date", date.to_string()),
                 ("signature_type", signature_type.to_string()),
-                ("page_size", "500".to_string()),
             ];
             if let Some(c) = &cursor {
                 params.push(("next_cursor", c.clone()));
@@ -879,15 +870,17 @@ impl PolyClient {
             }
             let page: Page = resp.json().await?;
             let rows = page.data.len();
-            for m in page.data {
-                let usd: f64 = m.earnings.iter().map(|e| e.earnings).sum();
-                if usd > 0.0 {
-                    earned.push(RewardEarning {
-                        condition_id: m.condition_id,
-                        question: m.question,
-                        usd,
-                        share_pct: m.earning_percentage,
-                    });
+            for row in page.data.into_iter().filter(|r| r.earnings > 0.0) {
+                match earned
+                    .iter_mut()
+                    .find(|e| e.condition_id == row.condition_id)
+                {
+                    Some(e) => e.usd += row.earnings,
+                    None => earned.push(RewardEarning {
+                        condition_id: row.condition_id,
+                        question: String::new(),
+                        usd: row.earnings,
+                    }),
                 }
             }
             cursor = page.next_cursor.filter(|c| !c.is_empty() && c != "LTE=");
@@ -897,6 +890,45 @@ impl PolyClient {
         }
         earned.sort_by(|a, b| b.usd.total_cmp(&a.usd));
         Ok(earned)
+    }
+
+    /// The question of each of `condition_ids`, open or closed, in one Gamma
+    /// request for each (two when some are closed). Ids Gamma doesn't know
+    /// are left out.
+    pub async fn get_questions(
+        &self,
+        condition_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Row {
+            #[serde(default)]
+            condition_id: String,
+            #[serde(default)]
+            question: String,
+        }
+        let mut questions = std::collections::HashMap::new();
+        for closed in [false, true] {
+            let missing: Vec<&String> = condition_ids
+                .iter()
+                .filter(|c| !questions.contains_key(*c))
+                .collect();
+            if missing.is_empty() {
+                break;
+            }
+            let mut params: Vec<(&str, String)> = missing
+                .iter()
+                .map(|c| ("condition_ids", (*c).clone()))
+                .collect();
+            params.push(("closed", closed.to_string()));
+            params.push(("limit", missing.len().to_string()));
+            let url =
+                reqwest::Url::parse_with_params(&format!("{}/markets", self.gamma_url), &params)
+                    .map_err(AppError::other)?;
+            let rows: Vec<Row> = self.api_get(url.as_str()).await?;
+            questions.extend(rows.into_iter().map(|r| (r.condition_id, r.question)));
+        }
+        Ok(questions)
     }
 
     /// The liquidity-reward pool of one market, in USD per day: 0 when it has

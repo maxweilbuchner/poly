@@ -159,7 +159,8 @@ poly buy <token-id> 10 0.65 --dry-run      # validate (includes est. fee)
 poly orders
 poly order <order-id>                      # fill status for one order
 poly positions
-poly rewards --date 2026-11-11            # liquidity rewards your wallet earned that day, by market
+poly rewards 2026-11-11                   # liquidity rewards your wallet earned that day, by market
+poly rewards 2026-11-01 2026-11-30        # each day of a range, with the total
 poly cancel <order-id>
 poly cancel-all
 poly cancel-market <condition-id>
@@ -390,7 +391,7 @@ Its fills — the cost of quoting — make up its track record like any other st
 - the reward estimate for the live quotes;
 - the shares the exchange filled, next to the shares the tape would have filled on paper.
 
-`poly rewards --date <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
+`poly rewards <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
 
 A pilot is an ordinary book with tight limits. This one quotes one market at a time at the 20-share minimum. A two-sided quote ties up about $18; a fill adds about $9 of shares, which are offered back as one side of the quote:
 
@@ -429,7 +430,7 @@ max_event_exposure_usd = 30
 Running a pilot:
 - **Go live** with `m` on the Strategies tab; the CLI only sets `off` or `paper` (`poly engine mode rewards-pilot paper` stops it and cancels its quotes on the exchange).
 - **Watch it** with `poly engine status` (its LIVE column: open positions and the cash in them), `poly engine report` (LIVE QUOTES, the record of its real orders) and `poly orders`. The engine log says what it placed, cancelled, left and why, and what tripped the guard.
-- **Check the money** the day after: `poly rewards --date <yesterday>` shows what each market paid next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
+- **Check the money** the day after: `poly rewards <yesterday>` shows what each market paid next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
 - **Don't trade its positions by hand** while it runs. The engine's ledger only knows its own orders: shares you sell yourself still count as held, and a recycling book keeps offering them (the exchange refuses, and the market is paused for 30 minutes). Set the strategy to paper first, and expect the ledger to show the position as still open.
 
 ## Configuration

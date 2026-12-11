@@ -27,7 +27,8 @@ poly buy <token-id> 10 0.65
 poly sell <token-id> 10 0.90 --order-type FOK
 poly orders
 poly positions
-poly rewards --date 2026-11-11
+poly rewards 2026-11-11
+poly rewards 2026-11-01 2026-11-30
 poly cancel <order-id>
 poly cancel-all
 poly balance
@@ -101,7 +102,8 @@ src/
 - `GET /data/orders?status=live` — open orders (HMAC auth headers)
 - `GET /data/order/<id>` — single order status (HMAC auth headers)
 - `GET /rewards/markets/multi?order_by=rate_per_day&position=DESC&page_size=500` — markets with a liquidity-reward pool (public; `next_cursor` paging, two dozen pages); `GET /rewards/markets/<condition_id>` — one market's pool (public)
-- `GET /rewards/user/markets?date=<YYYY-MM-DD>&signature_type=<0|1>` — every reward market with the wallet's `earnings[]` and `earning_percentage` for that day (HMAC auth headers; `signature_type` is required on all `/rewards/user…` endpoints)
+- `GET /rewards/user?date=<YYYY-MM-DD>&signature_type=<0|1>` — the wallet's earnings that day, one row per market and asset it earned in (`condition_id`, `earnings`; no question; 100 a page, `next_cursor`) (HMAC auth headers; `signature_type` is required on all `/rewards/user…` endpoints)
+- `GET /rewards/user/markets?date=<YYYY-MM-DD>&signature_type=<0|1>` — every current reward market (~9,000, 100 a page) with the wallet's `earnings[]` and `earning_percentage`; markets whose pool has ended are missing, so their earnings are too — use `/rewards/user` for what was paid
 
 **Data API v2** (`https://data-api.polymarket.com/v2`, v1 retired 2026-11-02) — public, no auth. Every response is `{data, pagination}` with snake_case fields; follow `pagination.next_cursor` (`offset` is rejected):
 - `GET /v2/positions?user=<address>` — held positions (`current_size` is the holding; `total_size` is lifetime buys; `status=CLOSED` lists positions no longer held, each with its cumulative `realized_pnl`)

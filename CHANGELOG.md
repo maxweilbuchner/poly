@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`poly rewards` takes a date range.** `poly rewards 2026-12-01 2026-12-10` shows each day's payout next to the engine's estimate, with the total and the daily average. A single day is now `poly rewards 2026-12-10`; `--date` still works.
 - **`rewards` can skip markets whose price jumps.** With `max_move_frac`, a market whose hourly price moved more than that fraction of its max spread in any hour of the last three days is not chosen: a jump fills the quotes before the guard can pull them.
 - **`rewards` can sit behind others' orders.** With `min_queue_ahead`, each quote rests behind at least that many times its size of other orders at its price or better, moving further out where needed, so a sweep through the book fills them first.
 - **`rewards` stops quoting where a fill went badly.** With `max_markout_loss`, a market (and every market of its event) is never quoted again once one of its fills stood more than that many USD a share against the strategy an hour later.
@@ -15,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The engine log says when `rewards` finds no market to quote.** A pass that finds none logs "no market qualifies" and the time it looks again, instead of saying nothing until then.
 
 ### Fixed
+- **`poly rewards` shows what markets whose pool has since ended paid, and answers in under a second.** It read the list of current reward markets, about 90 pages and 15–20 seconds, and that list leaves out ended pools: 2026-12-09 showed $0.00 where $0.13 was paid. It now reads the wallet's own earnings, one request a day. The SHARE column is gone; that list was its only source.
 - **A `rewards` market whose pool ends or shrinks is replaced within 30 minutes.** It used to stay unreplaced until the next pass over the reward list, up to six hours later.
 - **A `rewards` book that finds nothing to quote looks again within 30 minutes**, not at the next six-hour pass.
 

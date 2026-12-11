@@ -207,11 +207,15 @@ enum Command {
     #[command(display_order = 13)]
     Positions,
 
-    /// Show the liquidity rewards your wallet earned on a day
+    /// Show the liquidity rewards your wallet earned on a day, or on each day of a range
     #[command(display_order = 13)]
     Rewards {
         /// Day as YYYY-MM-DD (UTC); yesterday when omitted
-        #[arg(long)]
+        first_date: Option<String>,
+        /// Last day of a range, inclusive: one line per day
+        second_date: Option<String>,
+        /// The same as FIRST_DATE
+        #[arg(long, hide = true, conflicts_with = "first_date")]
         date: Option<String>,
     },
 
@@ -508,7 +512,11 @@ async fn main() {
         }
         Command::Orders => cmd_orders(&client, json).await,
         Command::Positions => cmd_positions(&client, json).await,
-        Command::Rewards { date } => cmd_rewards(&client, date, json).await,
+        Command::Rewards {
+            first_date,
+            second_date,
+            date,
+        } => cmd_rewards(&client, date.or(first_date), second_date, json).await,
         Command::Cancel { order_id } => cmd_cancel(&client, &order_id, json).await,
         Command::CancelAll => cmd_cancel_all(&client, json).await,
         Command::Balance => cmd_balance(&client, json).await,
@@ -835,29 +843,50 @@ async fn cmd_orders(client: &PolyClient, json: bool) -> client::Result<()> {
     Ok(())
 }
 
-async fn cmd_rewards(client: &PolyClient, date: Option<String>, json: bool) -> client::Result<()> {
-    let date = match date {
-        Some(d) => {
-            if chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").is_err() {
-                return Err("--date must be a day as YYYY-MM-DD".into());
-            }
-            d
-        }
-        // Rewards are paid out per finished day.
-        None => (chrono::Utc::now() - chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string(),
+/// Longest range `poly rewards` reads: a request per day.
+const MAX_REWARD_DAYS: i64 = 366;
+
+async fn cmd_rewards(
+    client: &PolyClient,
+    first: Option<String>,
+    second: Option<String>,
+    json: bool,
+) -> client::Result<()> {
+    let day = |d: &str| {
+        chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+            .map_err(|_| AppError::from(format!("{d}: a day is YYYY-MM-DD")))
     };
+    let first = match first {
+        Some(d) => day(&d)?,
+        // Rewards are paid out per finished day.
+        None => (chrono::Utc::now() - chrono::Duration::days(1)).date_naive(),
+    };
+    let range = second.is_some();
+    let second = second.map(|d| day(&d)).transpose()?;
+    let days = reward_days(first, second)?;
     if !json {
-        display::print_info(&format!("Fetching liquidity rewards for {date}…"));
+        let what = if range {
+            format!("{} to {}", days[0], days[days.len() - 1])
+        } else {
+            days[0].clone()
+        };
+        display::print_info(&format!("Fetching liquidity rewards for {what}…"));
     }
-    let earned = client.get_reward_earnings(&date).await?;
-    // What the engine's live quotes estimated for the day, if it ever ran.
-    let db = engine::EnginePaths::default().db;
+    // A request a day, read together.
+    let earned: Vec<_> =
+        futures_util::future::try_join_all(days.iter().map(|d| client.get_reward_earnings(d)))
+            .await?;
+    // What the engine's live quotes estimated for each day, if it ever ran.
     // Unreadable, the payouts still show, without an estimate.
+    let db = engine::EnginePaths::default().db;
+    let estimates = |conn: &rusqlite::Connection| -> rusqlite::Result<Vec<_>> {
+        days.iter()
+            .map(|d| engine::ledger::live_estimates_on(conn, d))
+            .collect()
+    };
     let estimated = if db.exists() {
         engine::ledger::open(&db)
-            .and_then(|conn| engine::ledger::live_estimates_on(&conn, &date))
+            .and_then(|conn| estimates(&conn))
             .unwrap_or_else(|e| {
                 tracing::warn!("rewards: engine estimates unavailable: {e}");
                 Vec::new()
@@ -865,20 +894,81 @@ async fn cmd_rewards(client: &PolyClient, date: Option<String>, json: bool) -> c
     } else {
         Vec::new()
     };
+    let mut days: Vec<display::RewardDay> = days
+        .into_iter()
+        .zip(earned)
+        .zip(estimated.into_iter().chain(std::iter::repeat(Vec::new())))
+        .map(|((d, e), est)| (d, e, est))
+        .collect();
+    if !range {
+        name_markets(client, &mut days[0]).await;
+    }
     if json {
+        let json_day = |(date, earned, estimated): &display::RewardDay| serde_json::json!({ "date": date, "markets": earned, "estimated": estimated });
+        let value = if range {
+            serde_json::Value::Array(days.iter().map(json_day).collect())
+        } else {
+            json_day(&days[0])
+        };
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "date": date,
-                "markets": earned,
-                "estimated": estimated,
-            }))
-            .map_err(AppError::other)?
+            serde_json::to_string_pretty(&value).map_err(AppError::other)?
         );
+    } else if range {
+        display::print_reward_range(&days);
     } else {
-        display::print_reward_earnings(&date, &earned, &estimated);
+        let (date, earned, estimated) = &days[0];
+        display::print_reward_earnings(date, earned, estimated);
     }
     Ok(())
+}
+
+/// The days from `first` to `second` inclusive, in either order, as
+/// YYYY-MM-DD; `first` alone without `second`.
+fn reward_days(
+    first: chrono::NaiveDate,
+    second: Option<chrono::NaiveDate>,
+) -> client::Result<Vec<String>> {
+    let second = second.unwrap_or(first);
+    let (from, to) = (first.min(second), first.max(second));
+    let n = (to - from).num_days() + 1;
+    if n > MAX_REWARD_DAYS {
+        return Err(format!("a range is at most {MAX_REWARD_DAYS} days").into());
+    }
+    Ok(from
+        .iter_days()
+        .take(n as usize)
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .collect())
+}
+
+/// Gives each market of `day` its question: the engine's, else Gamma's,
+/// else its condition id.
+async fn name_markets(client: &PolyClient, day: &mut display::RewardDay) {
+    let (_, earned, estimated) = day;
+    for e in earned.iter_mut() {
+        if let Some(est) = estimated.iter().find(|x| x.condition_id == e.condition_id) {
+            e.question = est.question.clone();
+        }
+    }
+    let missing: Vec<String> = earned
+        .iter()
+        .filter(|e| e.question.is_empty())
+        .map(|e| e.condition_id.clone())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let questions = client.get_questions(&missing).await.unwrap_or_else(|e| {
+        tracing::warn!("rewards: questions unavailable: {e}");
+        Default::default()
+    });
+    for e in earned.iter_mut().filter(|e| e.question.is_empty()) {
+        e.question = questions
+            .get(&e.condition_id)
+            .cloned()
+            .unwrap_or_else(|| e.condition_id.clone());
+    }
 }
 
 async fn cmd_positions(client: &PolyClient, json: bool) -> client::Result<()> {
@@ -2014,6 +2104,48 @@ mod tests {
         ));
 
         assert!(Cli::try_parse_from(["poly", "collect", "--interval-mins", "0"]).is_err());
+    }
+
+    #[test]
+    fn parses_rewards_days() {
+        let days = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Some(Command::Rewards {
+                first_date,
+                second_date,
+                date,
+            }) => (date.or(first_date), second_date),
+            _ => panic!("not rewards"),
+        };
+        let some = |d: &str| Some(d.to_string());
+        assert_eq!(days(&["poly", "rewards"]), (None, None));
+        assert_eq!(
+            days(&["poly", "rewards", "2026-12-09", "2026-12-11"]),
+            (some("2026-12-09"), some("2026-12-11"))
+        );
+        // The old flag still names the one day.
+        assert_eq!(
+            days(&["poly", "rewards", "--date", "2026-12-09"]),
+            (some("2026-12-09"), None)
+        );
+        assert!(
+            Cli::try_parse_from(["poly", "rewards", "--date", "2026-12-09", "2026-12-10"]).is_err()
+        );
+    }
+
+    #[test]
+    fn reward_days_run_inclusive_in_either_order() {
+        let d = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let want = ["2026-12-30", "2026-12-31", "2027-01-01"];
+        assert_eq!(
+            reward_days(d("2026-12-30"), Some(d("2027-01-01"))).unwrap(),
+            want
+        );
+        assert_eq!(
+            reward_days(d("2027-01-01"), Some(d("2026-12-30"))).unwrap(),
+            want
+        );
+        assert_eq!(reward_days(d("2026-12-30"), None).unwrap(), ["2026-12-30"]);
+        assert!(reward_days(d("2025-01-01"), Some(d("2026-12-31"))).is_err());
     }
 
     #[test]

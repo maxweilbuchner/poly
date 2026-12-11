@@ -1645,39 +1645,38 @@ async fn test_get_reward_rate_sums_the_pools_of_one_market() {
 #[tokio::test]
 async fn test_get_reward_earnings_lists_the_markets_that_paid_most_first() {
     let server = MockServer::start().await;
-    // The list has every reward market, most of them with nothing earned.
-    let row = |id: &str, earned: &[f64], pct: f64| {
+    // One row per market and asset, trimmed from a live `/rewards/user`
+    // response (2026-12-11).
+    let row = |id: &str, earned: f64| {
         serde_json::json!({
+            "date": "2026-11-11T00:00:00Z",
             "condition_id": id,
-            "question": format!("Question {id}?"),
-            "earning_percentage": pct,
-            "earnings": earned
-                .iter()
-                .map(|e| serde_json::json!({ "asset_address": "0xa", "asset_rate": 1, "earnings": e }))
-                .collect::<Vec<_>>(),
-            "rewards_config": [{ "rate_per_day": 100 }],
+            "asset_address": "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+            "maker_address": "0xa14A6148d09814c9C7549CEDDD8d6cB4b2dfb750",
+            "earnings": earned,
+            "asset_rate": 0.999724,
         })
     };
     Mock::given(method("GET"))
-        .and(path("/rewards/user/markets"))
+        .and(path("/rewards/user"))
         .and(query_param("date", "2026-11-11"))
         .and(query_param("signature_type", "0"))
-        .and(query_param("next_cursor", "NTAw"))
+        .and(query_param("next_cursor", "MTAw"))
         .and(header_exists("POLY_SIGNATURE"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [row("c", &[4.0, 0.5], 12.5), row("d", &[], 0.0)],
+            "data": [row("c", 4.0), row("c", 0.5), row("d", 0.0)],
             "next_cursor": "LTE=",
         })))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/rewards/user/markets"))
+        .and(path("/rewards/user"))
         .and(query_param("date", "2026-11-11"))
         .and(query_param("signature_type", "0"))
         .and(header_exists("POLY_SIGNATURE"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [row("a", &[0.0], 0.0), row("b", &[1.25], 3.0)],
-            "next_cursor": "NTAw",
+            "data": [row("b", 1.25)],
+            "next_cursor": "MTAw",
         })))
         .mount(&server)
         .await;
@@ -1687,12 +1686,43 @@ async fn test_get_reward_earnings_lists_the_markets_that_paid_most_first() {
         .await
         .unwrap();
 
-    let got: Vec<(&str, f64, f64)> = earned
+    let got: Vec<(&str, f64)> = earned
         .iter()
-        .map(|e| (e.condition_id.as_str(), e.usd, e.share_pct))
+        .map(|e| (e.condition_id.as_str(), e.usd))
         .collect();
-    assert_eq!(got, [("c", 4.5, 12.5), ("b", 1.25, 3.0)]);
-    assert_eq!(earned[0].question, "Question c?");
+    // Two assets of one market add up; a market that paid nothing is left out.
+    assert_eq!(got, [("c", 4.5), ("b", 1.25)]);
+}
+
+#[tokio::test]
+async fn test_get_questions_asks_for_closed_markets_only_when_open_ones_miss() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("closed", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            { "conditionId": "a", "question": "Open?" },
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/markets"))
+        .and(query_param("closed", "true"))
+        .and(query_param("condition_ids", "b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            { "conditionId": "b", "question": "Closed?" },
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let c = client(&server.uri(), &server.uri(), &server.uri());
+    let ids = ["a", "b", "z"].map(String::from);
+    let questions = c.get_questions(&ids).await.unwrap();
+
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions["a"], "Open?");
+    assert_eq!(questions["b"], "Closed?");
 }
 
 #[tokio::test]

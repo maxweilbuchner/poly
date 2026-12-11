@@ -327,10 +327,9 @@ pub struct RewardMarket {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RewardEarning {
     pub condition_id: String,
+    /// Empty until looked up: the earnings endpoint has ids only.
     pub question: String,
     pub usd: f64,
-    /// The wallet's share of the market's pool, in percent.
-    pub share_pct: f64,
 }
 
 /// Parameters for placing a single order, passed to `PolyClient::place_order`
