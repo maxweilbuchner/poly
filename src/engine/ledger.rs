@@ -89,6 +89,11 @@ CREATE TABLE IF NOT EXISTS accruals (
     note         TEXT NOT NULL,
     PRIMARY KEY (strategy, mode, condition_id, day)
 );
+CREATE TABLE IF NOT EXISTS upcoming (
+    strategy     TEXT PRIMARY KEY,
+    ts           TEXT NOT NULL,
+    trades       TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS markouts (
     fill_id      INTEGER NOT NULL REFERENCES fills (id),
     horizon      INTEGER NOT NULL,
@@ -757,6 +762,41 @@ pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resul
         params![strategy, mode.as_str()],
         |r| r.get(0),
     )
+}
+
+/// Replaces what `strategy` expects to trade next.
+pub fn set_upcoming(
+    conn: &Connection,
+    strategy: &str,
+    trades: &[crate::engine::strategy::Upcoming],
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    let json = serde_json::to_string(trades)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    conn.execute(
+        "INSERT INTO upcoming (strategy, ts, trades) VALUES (?1, ?2, ?3)
+         ON CONFLICT (strategy) DO UPDATE SET ts = excluded.ts, trades = excluded.trades",
+        params![strategy, now.to_rfc3339(), json],
+    )?;
+    Ok(())
+}
+
+/// What `strategy` last said it expects to trade next, and when it said so.
+pub fn upcoming(
+    conn: &Connection,
+    strategy: &str,
+) -> rusqlite::Result<(Vec<crate::engine::strategy::Upcoming>, Option<String>)> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT ts, trades FROM upcoming WHERE strategy = ?1",
+            params![strategy],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((ts, json)) => (serde_json::from_str(&json).unwrap_or_default(), Some(ts)),
+        None => (Vec::new(), None),
+    })
 }
 
 /// The first UTC day `strategy` accrued anything in `mode`.

@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **The Strategies tab shows a `favourites` strategy's coming games.** "Next" says when it buys next, which team and at what ask; "Coming up" lists its teams' games in local time with their current ask, and marks those it would skip because the ask is outside its band.
 - **The Strategies tab leads a live `rewards` book with real money.** Its panel shows today's estimate against the $1 payout floor and the day target, the rewards the wallet was actually paid next to the estimate, what the live fills made or lost with the worst one, and the net of the two. The paper lines, the tape comparison and the repeated "unverified" notes are gone from it.
 - **`rewards` can stop for the day at a target.** Polymarket pays a day's liquidity rewards only once they reach $1. With `day_target_usd`, the strategy stops quoting for the rest of the UTC day once its estimate reaches that much, and only quotes markets whose share can still bring the day to $1, so it no longer takes fill risk for a day that will not be paid.
 
 ### Changed
+- **A strategy's record reads more plainly.** The Strategies tab shows wins as a count and P&L against the money staked ("7 closed · 7 won · +11.24 USD on $35.00"), leaves out the t-statistic while the trail is too short to judge, and says what it still needs ("too short: 23 more closed, 5 more days").
 - **`rewards` picks the markets that pay it most.** A pass now compares the quotable markets by what its share of each pool is worth and keeps the markets it already quotes, instead of taking the first one in pool order. A market left between passes is replaced at the next tick rather than 30 minutes later.
 - **`rewards` no longer drops a market over a small wobble in its share.** With `min_income_per_day`, it enters a market at that share a day and stays until the share falls under half of it.
 

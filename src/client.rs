@@ -978,6 +978,8 @@ impl PolyClient {
             #[serde(default)]
             slug: String,
             #[serde(default)]
+            title: String,
+            #[serde(default)]
             markets: Vec<Raw>,
         }
         #[derive(Deserialize)]
@@ -992,6 +994,8 @@ impl PolyClient {
             game_start_time: Option<String>,
             #[serde(rename = "sportsMarketType", default)]
             sports_market_type: Option<String>,
+            #[serde(rename = "bestAsk", default)]
+            best_ask: Option<serde_json::Value>,
         }
 
         let mut markets = Vec::new();
@@ -1032,6 +1036,8 @@ impl PolyClient {
                             event_slug: event.slug.clone(),
                             token_id,
                             kickoff: kickoff.timestamp(),
+                            game: event.title.clone(),
+                            ask: parse_value_f64(&m.best_ask).filter(|a| *a > 0.0),
                         });
                     }
                 }

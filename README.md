@@ -275,7 +275,7 @@ STRATEGY              VERDICT       CLOSED   WIN%   DAYS    NET PNL    RET/$    
 rabbit                promising         41     93     62      +9.40    +4.6%   +1.4      47        12
 ```
 
-The verdict is `too short` below 30 closed positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between.
+The verdict is `too short` below 30 closed positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between. On the Strategies tab a trail too short to judge says what it still needs ("too short: 23 more closed, 5 more days"), and its t-statistic is left out until then.
 
 A record waits for markets to resolve, so the engine also notes the price an hour and a day after each fill. The report lists the result below the table, and the Strategies tab as "Markout": the mean move per share since the fill, in the fill's favour when positive, and its sum in dollars. It is a reading of positions that are mostly still open, and is never part of the P&L or the verdict.
 
@@ -335,7 +335,7 @@ copy_exits = false              # sell a held outcome when a wallet sells min_us
 
 Only `wallets` is required; the other values shown are the defaults. Each order is sized to the book's `per_order_usd`.
 
-**`favourites`** buys teams you name to win, shortly before their games. It reads the open games of the leagues in `tags` and, inside `lead_mins` of a game's start, buys the Yes of "Will <team> win on <date>?" once at the ask, if the ask is inside the price band, and holds it to resolution. A game between two of the named teams is left alone, and an ask outside the band is recorded as a skipped order. It has no fair-value model: it does not judge whether the price is a good one.
+**`favourites`** buys teams you name to win, shortly before their games. It reads the open games of the leagues in `tags` and, inside `lead_mins` of a game's start, buys the Yes of "Will <team> win on <date>?" once at the ask, if the ask is inside the price band, and holds it to resolution. A game between two of the named teams is left alone, and an ask outside the band is recorded as a skipped order. It has no fair-value model: it does not judge whether the price is a good one. On the Strategies tab, "Next" says when it buys next and at what ask, and "Coming up" lists its teams' coming games in local time with Gamma's ask as of the last league reading, marking those whose ask is outside the band.
 
 ```toml
 [[strategy]]

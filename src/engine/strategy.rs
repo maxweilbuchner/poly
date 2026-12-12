@@ -143,4 +143,24 @@ pub trait Strategy: Send {
     fn rejections(&mut self) -> Vec<(Intent, String)> {
         Vec::new()
     }
+
+    /// The trades it expects to make next, soonest first, as of `now`. By
+    /// default none.
+    fn upcoming(&self, _now: chrono::DateTime<chrono::Utc>) -> Vec<Upcoming> {
+        Vec::new()
+    }
+}
+
+/// A trade a strategy expects to make: in `game`, which starts at `start`,
+/// it acts on `pick` at `acts_at` (epoch seconds).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Upcoming {
+    pub start: i64,
+    pub acts_at: i64,
+    pub game: String,
+    pub pick: String,
+    /// The price last seen.
+    pub price: Option<f64>,
+    /// Why it would not trade at that price, if it would not.
+    pub skip: Option<String>,
 }

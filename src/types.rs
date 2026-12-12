@@ -303,6 +303,10 @@ pub struct MatchMarket {
     pub token_id: String,
     /// Scheduled start of the game, epoch seconds.
     pub kickoff: i64,
+    /// The game, as Gamma titles its event: "FC Köln vs. RB Leipzig".
+    pub game: String,
+    /// Gamma's best ask for the Yes when the league was read.
+    pub ask: Option<f64>,
 }
 
 /// A market with a liquidity-reward pool, from the CLOB's reward list.

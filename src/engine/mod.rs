@@ -316,6 +316,11 @@ pub async fn run(
             };
             ledger::record_accruals(&conn, &inst.id, mode, &inst.strategy.accruals(), ctx.now)
                 .map_err(|e| format!("ledger: {e}"))?;
+            let upcoming = inst.strategy.upcoming(ctx.now);
+            if !upcoming.is_empty() {
+                ledger::set_upcoming(&conn, &inst.id, &upcoming, ctx.now)
+                    .map_err(|e| format!("ledger: {e}"))?;
+            }
             for note in inst.strategy.notes() {
                 log(&format!("{}: {note}", inst.id));
             }
@@ -1021,6 +1026,10 @@ pub struct StrategyReport {
     pub day_target: Option<f64>,
     /// Its worst closed live position: label and P&L, when it lost.
     pub live_worst: Option<(String, f64)>,
+    /// The trades it last said it expects next, those still to come, and
+    /// when it said so.
+    pub upcoming: Vec<strategy::Upcoming>,
+    pub upcoming_at: Option<String>,
     /// What the exchange filled of its live quotes against what the tape
     /// says paper would have; `None` until it quotes live.
     pub same_quotes: Option<ledger::SameQuotes>,
@@ -1150,6 +1159,7 @@ pub fn report(
             let (resting, committed) = ledger::resting_summary(&conn, &id, book)?;
             let quoted = ledger::quoted_markets(&conn, &id, Mode::Paper)?;
             let live_positions = ledger::positions(&conn, &id, Mode::Live)?;
+            let (upcoming, upcoming_at) = ledger::upcoming(&conn, &id)?;
             let live_worst = live_positions
                 .iter()
                 .filter_map(|p| p.pnl.filter(|v| *v < 0.0).map(|v| (p.label.clone(), v)))
@@ -1174,6 +1184,11 @@ pub fn report(
                 live_since: ledger::first_accrual_day(&conn, &id, Mode::Live)?,
                 day_target: inst.and_then(|i| i.strategy.day_target_usd()),
                 live_worst,
+                upcoming: upcoming
+                    .into_iter()
+                    .filter(|u| u.start > now.timestamp())
+                    .collect(),
+                upcoming_at,
                 same_quotes: ledger::same_quotes(&conn, &id)?,
                 markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
                 quoting: QuotingNet::of(&quoted),

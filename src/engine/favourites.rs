@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use crate::engine::strategy::{BoxFuture, Intent, Strategy, TickContext};
+use crate::engine::strategy::{BoxFuture, Intent, Strategy, TickContext, Upcoming};
 use crate::types::{MatchMarket, OrderType, Side};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,6 +157,16 @@ impl Favourites {
         Ok(())
     }
 
+    /// Why an ask is not bought: it is outside `[min_price, max_price]`.
+    fn outside_band(&self, ask: f64) -> Option<String> {
+        (ask < self.params.min_price - 1e-9 || ask > self.params.max_price + 1e-9).then(|| {
+            format!(
+                "ask {ask:.3} is outside {:.2}–{:.2}",
+                self.params.min_price, self.params.max_price
+            )
+        })
+    }
+
     fn order(&self, ctx: &TickContext, g: &MatchMarket, ask: f64) -> Intent {
         Intent {
             token_id: g.token_id.clone(),
@@ -206,14 +216,9 @@ impl Strategy for Favourites {
                 };
                 self.attempted.insert(g.token_id.clone());
                 let intent = self.order(ctx, &g, ask);
-                if ask < self.params.min_price - 1e-9 || ask > self.params.max_price + 1e-9 {
-                    let reason = format!(
-                        "ask {ask:.3} is outside {:.2}–{:.2}",
-                        self.params.min_price, self.params.max_price
-                    );
-                    self.pending.push((intent, reason));
-                } else {
-                    intents.push(intent);
+                match self.outside_band(ask) {
+                    Some(reason) => self.pending.push((intent, reason)),
+                    None => intents.push(intent),
                 }
             }
             Ok(intents)
@@ -222,6 +227,25 @@ impl Strategy for Favourites {
 
     fn rejections(&mut self) -> Vec<(Intent, String)> {
         std::mem::take(&mut self.pending)
+    }
+
+    fn upcoming(&self, now: DateTime<Utc>) -> Vec<Upcoming> {
+        let lead = self.params.lead_mins * 60;
+        let mut next: Vec<Upcoming> = self
+            .games
+            .iter()
+            .filter(|g| g.kickoff > now.timestamp() && !self.attempted.contains(&g.token_id))
+            .map(|g| Upcoming {
+                start: g.kickoff,
+                acts_at: g.kickoff - lead,
+                game: g.game.clone(),
+                pick: team(&g.question).unwrap_or(&g.question).to_string(),
+                price: g.ask,
+                skip: g.ask.and_then(|ask| self.outside_band(ask)),
+            })
+            .collect();
+        next.sort_by_key(|u| u.start);
+        next
     }
 }
 
@@ -236,6 +260,8 @@ mod tests {
             event_slug: event.into(),
             token_id: question.into(),
             kickoff: 0,
+            game: event.into(),
+            ask: None,
         }
     }
 
@@ -275,6 +301,43 @@ mod tests {
             ["FC Barcelona", "RCD Espanyol de Barcelona"]
         );
         assert_eq!(picked(&["FC Barcelona"]), ["FC Barcelona"]);
+    }
+
+    #[test]
+    fn upcoming_lists_games_still_to_come_soonest_first_with_any_skip() {
+        let now = DateTime::from_timestamp(1_000_000, 0).unwrap();
+        let game = |token: &str, kickoff: i64, ask: f64| MatchMarket {
+            condition_id: token.into(),
+            question: format!("Will {token} win on 2026-12-13?"),
+            event_slug: token.into(),
+            token_id: token.into(),
+            kickoff,
+            game: format!("{token} vs. Someone"),
+            ask: Some(ask),
+        };
+        let mut f = Favourites {
+            params: Params::default(),
+            games: vec![
+                game("Late", 1_090_000, 0.97),
+                game("Soon", 1_003_600, 0.70),
+                game("Played", 999_000, 0.70),
+                game("Tried", 1_050_000, 0.70),
+            ],
+            scanned: None,
+            attempted: HashSet::from(["Tried".to_string()]),
+            pending: Vec::new(),
+        };
+        let next = f.upcoming(now);
+        let picks: Vec<&str> = next.iter().map(|u| u.pick.as_str()).collect();
+        assert_eq!(picks, ["Soon", "Late"]);
+        assert_eq!(next[0].acts_at, 1_000_000);
+        assert_eq!(next[0].skip, None);
+        assert_eq!(
+            next[1].skip.as_deref(),
+            Some("ask 0.970 is outside 0.50–0.95")
+        );
+        f.games.clear();
+        assert!(f.upcoming(now).is_empty());
     }
 
     fn params(toml_text: &str) -> Result<(), String> {
