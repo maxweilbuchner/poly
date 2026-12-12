@@ -84,6 +84,17 @@ pub(super) fn handle_event(
                 app.strategies.refreshed_at = Some(Instant::now());
             }
 
+            // Strategies tab: payouts land once a day; re-read them every 5 min.
+            if app.active_tab == Tab::Strategies
+                && app
+                    .strategies
+                    .rewards_paid_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(300))
+            {
+                tasks::spawn_load_rewards_paid(Arc::clone(&client), tx.clone());
+                app.strategies.rewards_paid_at = Some(Instant::now());
+            }
+
             // Auto-refresh `app.markets` on a slow timer so prices don't go
             // stale across long-lived sessions. Skipped while a load is already
             // in-flight or while a modal screen is up.
@@ -680,6 +691,10 @@ pub(super) fn handle_event(
 
         AppEvent::NetWorthHistoryLoaded(history) => {
             app.net_worth_history = history;
+        }
+
+        AppEvent::RewardsPaidLoaded(paid) => {
+            app.strategies.rewards_paid = Some(paid);
         }
 
         AppEvent::StrategiesLoaded {

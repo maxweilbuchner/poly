@@ -1567,3 +1567,36 @@ async fn the_guard_takes_a_bid_off_when_a_trade_runs_at_it() {
         "{intents:?}"
     );
 }
+
+#[test]
+fn a_position_sold_out_is_closed_at_what_its_sells_brought_before_its_market_resolves() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+    let now = chrono::Utc::now();
+    let fill = |i: &Intent, price: f64, size: f64| {
+        let id = ledger::record_intent(
+            &conn,
+            "s",
+            Mode::Live,
+            i,
+            now,
+            ledger::IntentStatus::Filled,
+            None,
+        )
+        .unwrap();
+        ledger::record_fill(&conn, id, "s", Mode::Live, i, now, price, size, 0.0).unwrap();
+    };
+    // Bought 20 at 0.58, sold all but rounding dust at 0.38: closed, -4.00.
+    fill(&intent("t1", "Yes", Side::Buy, 20.0, 0.58), 0.58, 20.0);
+    fill(&intent("t1", "Yes", Side::Sell, 19.996, 0.38), 0.38, 19.996);
+    // Bought 20, sold 10: still held.
+    fill(&intent("t2", "No", Side::Buy, 20.0, 0.40), 0.40, 20.0);
+    fill(&intent("t2", "No", Side::Sell, 10.0, 0.45), 0.45, 10.0);
+
+    let positions = ledger::positions(&conn, "s", Mode::Live).unwrap();
+    let pnl = |t: &str| positions.iter().find(|p| p.token_id == t).unwrap().pnl;
+    assert!(close(pnl("t1").unwrap(), 0.38 * 19.996 - 0.58 * 20.0));
+    assert_eq!(pnl("t2"), None);
+    let st = engine::stats::compute(&positions, now);
+    assert_eq!((st.resolved, st.open), (1, 1));
+}

@@ -1817,6 +1817,59 @@ impl PolyClient {
         Ok(positions)
     }
 
+    /// Liquidity rewards actually paid to the authenticated wallet, in pUSD:
+    /// the sum of its `REWARD` rows in Data API v2 `/v2/activity`. Days that
+    /// earned under the $1 payout floor have no row.
+    pub async fn get_rewards_paid(&self) -> Result<f64> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            data: Option<Vec<Row>>,
+            #[serde(default)]
+            pagination: Option<Pagination>,
+        }
+        #[derive(Deserialize)]
+        struct Pagination {
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default)]
+            usdc_size: Option<serde_json::Value>,
+        }
+        const MAX_PAGES: usize = 10;
+        let (_auth, wallet) = self.require_auth()?;
+        let address = format!("{:#x}", self.funder_address.unwrap_or(wallet.address()));
+        let mut paid = 0.0;
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut params = vec![
+                ("user", address.clone()),
+                ("type", "REWARD".to_string()),
+                ("limit", "500".to_string()),
+            ];
+            if let Some(c) = cursor.take() {
+                params.push(("cursor", c));
+            }
+            let url =
+                reqwest::Url::parse_with_params(&format!("{}/v2/activity", self.data_url), &params)
+                    .map_err(AppError::other)?;
+            let page: Page = self.api_get(url.as_str()).await?;
+            paid += page
+                .data
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|r| parse_value_f64(&r.usdc_size))
+                .sum::<f64>();
+            cursor = page.pagination.and_then(|p| p.next_cursor);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(paid)
+    }
+
     // ── Trade history ─────────────────────────────────────────────────────────
 
     /// Most recent fills of the authenticated user, newest first.

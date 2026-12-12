@@ -1014,6 +1014,13 @@ pub struct StrategyReport {
     /// The same estimate for its live quotes: what the exchange's real
     /// payouts (`poly rewards`) check it against.
     pub live_accrued: f64,
+    /// The live estimate for today (UTC), and the first day it has one.
+    pub live_today: f64,
+    pub live_since: Option<String>,
+    /// Where it stops for the UTC day (`day_target_usd`), if it does.
+    pub day_target: Option<f64>,
+    /// Its worst closed live position: label and P&L, when it lost.
+    pub live_worst: Option<(String, f64)>,
     /// What the exchange filled of its live quotes against what the tape
     /// says paper would have; `None` until it quotes live.
     pub same_quotes: Option<ledger::SameQuotes>,
@@ -1142,20 +1149,31 @@ pub fn report(
             };
             let (resting, committed) = ledger::resting_summary(&conn, &id, book)?;
             let quoted = ledger::quoted_markets(&conn, &id, Mode::Paper)?;
-            let trail = |mode| -> rusqlite::Result<stats::Stats> {
-                Ok(stats::compute(&ledger::positions(&conn, &id, mode)?, now))
-            };
+            let live_positions = ledger::positions(&conn, &id, Mode::Live)?;
+            let live_worst = live_positions
+                .iter()
+                .filter_map(|p| p.pnl.filter(|v| *v < 0.0).map(|v| (p.label.clone(), v)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
             Ok(StrategyReport {
                 mode,
                 kind: inst.map(|i| i.kind.clone()),
                 risk: inst.map(|i| i.risk.clone()),
-                stats: trail(Mode::Paper)?,
-                live: trail(Mode::Live)?,
+                stats: stats::compute(&ledger::positions(&conn, &id, Mode::Paper)?, now),
+                live: stats::compute(&live_positions, now),
                 recent: ledger::recent_intents(&conn, &id, RECENT_INTENTS)?,
                 resting,
                 committed,
                 accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
                 live_accrued: ledger::accrued(&conn, &id, Mode::Live)?,
+                live_today: ledger::accrued_on(
+                    &conn,
+                    &id,
+                    Mode::Live,
+                    &now.format("%Y-%m-%d").to_string(),
+                )?,
+                live_since: ledger::first_accrual_day(&conn, &id, Mode::Live)?,
+                day_target: inst.and_then(|i| i.strategy.day_target_usd()),
+                live_worst,
                 same_quotes: ledger::same_quotes(&conn, &id)?,
                 markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
                 quoting: QuotingNet::of(&quoted),

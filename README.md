@@ -132,7 +132,7 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 
 **Strategies**
 - `↑↓` / `jk` select a strategy; the pane below shows its paper and live record, its limits and the latest orders it asked for, with the reason for each one that was refused
-- `m` changes the selected strategy's mode: off → paper → live → off. Off and paper apply at once. Live — real orders — asks first, showing the paper trail and the limits; when the trail is shorter than 30 resolved positions or 14 days, or has not made money, the dialog says so in red, and only `y` confirms it (`Enter` does nothing). Live needs credentials
+- `m` changes the selected strategy's mode: off → paper → live → off. Off and paper apply at once. Live — real orders — asks first, showing the paper trail and the limits; when the trail is shorter than 30 closed positions or 14 days, or has not made money, the dialog says so in red, and only `y` confirms it (`Enter` does nothing). Live needs credentials
 - `K` stops live trading: every live strategy goes back to paper, without asking
 - `o` shows or hides strategies that are off. They are hidden by default, and the panel title counts them ("· 3 off hidden"); a strategy switched off with `m` leaves the list
 - `r` refresh (the tab also refreshes every 5 seconds)
@@ -268,14 +268,14 @@ The engine can run the same way, so live strategies keep trading while the TUI i
 
 ### Trading strategies
 
-The strategy engine runs trading strategies: each one proposes orders, a risk check approves or rejects them, and approved orders fill on paper against the live order book at the market's real taker fee. Nothing reaches the exchange unless a strategy has been set live on the Strategies tab. Fills settle when their market resolves, and `poly engine report` shows each strategy's paper record:
+The strategy engine runs trading strategies: each one proposes orders, a risk check approves or rejects them, and approved orders fill on paper against the live order book at the market's real taker fee. Nothing reaches the exchange unless a strategy has been set live on the Strategies tab. A position closes when its market resolves or when its shares are all sold, and `poly engine report` shows each strategy's paper record:
 
 ```
-STRATEGY              VERDICT     RESOLVED   WIN%   DAYS    NET PNL    RET/$      T  FILLED  REJECTED
+STRATEGY              VERDICT       CLOSED   WIN%   DAYS    NET PNL    RET/$      T  FILLED  REJECTED
 rabbit                promising         41     93     62      +9.40    +4.6%   +1.4      47        12
 ```
 
-The verdict is `too short` below 30 resolved positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between.
+The verdict is `too short` below 30 closed positions or 14 days, `negative` when the record lost money or broke even, `proven` when it is profitable with a t-statistic of at least 2 (positions in one event count as one piece of evidence), and `promising` in between.
 
 A record waits for markets to resolve, so the engine also notes the price an hour and a day after each fill. The report lists the result below the table, and the Strategies tab as "Markout": the mean move per share since the fill, in the fill's favour when positive, and its sum in dollars. It is a reading of positions that are mostly still open, and is never part of the P&L or the verdict.
 
@@ -388,9 +388,11 @@ max_event_exposure_usd = 60
 max_total_exposure_usd = 2000
 ```
 
-Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The quoted markets' pools are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Set live, it quotes on the exchange. `poly engine report` then lists LIVE QUOTES, and the Strategies tab shows "Payout" and "Fills" lines:
-- the reward estimate for the live quotes;
-- the shares the exchange filled, next to the shares the tape would have filled on paper.
+Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate from the published scoring formula: it is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. The quoted markets' pools are read again every 15 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Set live, it quotes on the exchange. `poly engine report` then lists LIVE QUOTES, the shares the exchange filled next to the shares the tape would have filled on paper. The Strategies tab leads with the live money instead:
+- **Today**: the estimate for the UTC day so far, against the $1 a day Polymarket pays from and the `day_target_usd` it stops at;
+- **Rewards**: what the wallet has actually been paid (its `REWARD` activity, read every five minutes) next to the estimate since the first live day;
+- **Fills**: the live positions closed and what they made or lost, the worst one, and what is still held;
+- **Net**: rewards paid plus closed fills.
 
 `poly rewards <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
 

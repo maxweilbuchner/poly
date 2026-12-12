@@ -108,6 +108,7 @@ src/
 **Data API v2** (`https://data-api.polymarket.com/v2`, v1 retired 2026-11-02) — public, no auth. Every response is `{data, pagination}` with snake_case fields; follow `pagination.next_cursor` (`offset` is rejected):
 - `GET /v2/positions?user=<address>` — held positions (`current_size` is the holding; `total_size` is lifetime buys; `status=CLOSED` lists positions no longer held, each with its cumulative `realized_pnl`)
 - `GET /v2/tokens?token_id=<ids>` — per-token resolution (`resolved`, `final_price`, `module`; ≤50 ids)
+- `GET /v2/activity?user=<address>&type=REWARD` — liquidity rewards paid to the wallet, one row per payout (`usdc_size`, `timestamp`); days under $1 have none
 - `GET /v2/trades?user=<address>&taker_only=false` — the wallet's fills, newest first (`taker_only` defaults to `true`, which hides fills of its resting orders)
 - `GET /v2/prices-history?token_id=<id>&interval=<i>&bucket_seconds=<s>` — price history (token ids only; `as_of=<unix>` returns the last price at or before that time; `interval` is one of `1h`, `6h`, `1d`, `1w`, `1m`, `all`/`max`, `bucket_seconds` 60–86400)
 - `GET /v2/trades?condition=<cid>&limit=<n>` — recent public trades, newest first, one row per fill on its taker side (no token filter: rows cover every outcome of the market; unknown query params are ignored, not rejected)

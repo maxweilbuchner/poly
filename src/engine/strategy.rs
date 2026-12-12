@@ -124,6 +124,12 @@ pub trait Strategy: Send {
         false
     }
 
+    /// The estimated income at which it stops for the UTC day, if it has
+    /// one. By default none.
+    fn day_target_usd(&self) -> Option<f64> {
+        None
+    }
+
     /// What the strategy estimates it earned outside its trades since the
     /// last call. Asked after every successful `evaluate`.
     fn accruals(&mut self) -> Vec<Accrual> {

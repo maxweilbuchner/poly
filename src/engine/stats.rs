@@ -15,7 +15,7 @@ pub const MIN_DAYS: f64 = 14.0;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
-    /// Fewer than [`MIN_RESOLVED`] resolved positions or under [`MIN_DAYS`].
+    /// Fewer than [`MIN_RESOLVED`] closed positions or under [`MIN_DAYS`].
     TooShort,
     /// Long enough, and it lost money or broke even.
     Negative,
@@ -38,17 +38,17 @@ impl Verdict {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Stats {
-    /// Positions whose market has resolved.
+    /// Positions closed: their market resolved or their shares were sold.
     pub resolved: usize,
     pub open: usize,
     pub wins: usize,
     /// Days since the first fill.
     pub days_active: f64,
-    /// Cash paid for the resolved positions, fees included.
+    /// Cash paid for the closed positions, fees included.
     pub staked: f64,
-    /// Net PnL of the resolved positions, after fees.
+    /// Net PnL of the closed positions, after fees.
     pub pnl: f64,
-    /// Mean return per dollar over the resolved positions.
+    /// Mean return per dollar over the closed positions.
     pub return_per_usd: Option<f64>,
     /// t-statistic of that mean, clustered by event: positions in one event
     /// resolve together and count as one piece of evidence.
@@ -66,7 +66,7 @@ impl Stats {
         let mut problems = Vec::new();
         if self.resolved < MIN_RESOLVED {
             problems.push(format!(
-                "Only {} resolved position{} ({MIN_RESOLVED} needed)",
+                "Only {} closed position{} ({MIN_RESOLVED} needed)",
                 self.resolved,
                 if self.resolved == 1 { "" } else { "s" }
             ));
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(
             compute(&trail(12, 6, 12, 0.0), now()).trail_problems(),
             [
-                "Only 12 resolved positions (30 needed)",
+                "Only 12 closed positions (30 needed)",
                 "Only 6 days of history (14 needed)"
             ]
         );
@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(
             compute(&[], now()).trail_problems(),
             [
-                "Only 0 resolved positions (30 needed)",
+                "Only 0 closed positions (30 needed)",
                 "Only 0 days of history (14 needed)"
             ]
         );

@@ -749,6 +749,9 @@ pub struct StrategiesState {
     pub confirm: Option<String>,
     /// List strategies that are off too. Off by default: they trade nothing.
     pub show_off: bool,
+    /// Liquidity rewards the wallet has actually been paid, once read.
+    pub rewards_paid: Option<f64>,
+    pub rewards_paid_at: Option<Instant>,
 }
 
 impl StrategiesState {
@@ -2079,4 +2082,6 @@ pub enum AppEvent {
     },
     /// The engine this TUI was running stopped with an error.
     EngineStopped(String),
+    /// Liquidity rewards the wallet has been paid, in pUSD.
+    RewardsPaidLoaded(f64),
 }

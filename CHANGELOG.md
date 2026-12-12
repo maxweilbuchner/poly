@@ -8,11 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **The Strategies tab leads a live `rewards` book with real money.** Its panel shows today's estimate against the $1 payout floor and the day target, the rewards the wallet was actually paid next to the estimate, what the live fills made or lost with the worst one, and the net of the two. The paper lines, the tape comparison and the repeated "unverified" notes are gone from it.
 - **`rewards` can stop for the day at a target.** Polymarket pays a day's liquidity rewards only once they reach $1. With `day_target_usd`, the strategy stops quoting for the rest of the UTC day once its estimate reaches that much, and only quotes markets whose share can still bring the day to $1, so it no longer takes fill risk for a day that will not be paid.
 
 ### Changed
 - **`rewards` picks the markets that pay it most.** A pass now compares the quotable markets by what its share of each pool is worth and keeps the markets it already quotes, instead of taking the first one in pool order. A market left between passes is replaced at the next tick rather than 30 minutes later.
 - **`rewards` no longer drops a market over a small wobble in its share.** With `min_income_per_day`, it enters a market at that share a day and stays until the share falls under half of it.
+
+### Fixed
+- **A position whose shares were all sold counts as closed.** Track records counted a position as open until its market resolved, so a live book that bought and sold showed "+0.20 USD, 4 open" where its fills had lost about $5. Such a position now closes at what its sells brought in, and "resolved" reads "closed" in the report and the Strategies tab.
 
 ## [0.12.0] - 2026-12-11
 

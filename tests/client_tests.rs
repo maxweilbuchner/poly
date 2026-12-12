@@ -1768,3 +1768,29 @@ async fn test_open_orders_read_the_numeric_created_at_the_clob_sends() {
         assert_eq!(orders[0].created_at, "2026-12-09T14:25:05+00:00");
     }
 }
+
+#[tokio::test]
+async fn rewards_paid_sums_the_wallets_reward_payouts_across_pages() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/activity"))
+        .and(query_param("type", "REWARD"))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "type": "REWARD", "usdc_size": 1.2071 }],
+            "pagination": { "next_cursor": "p2" }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/activity"))
+        .and(query_param("cursor", "p2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "type": "REWARD", "usdc_size": "2.5" }],
+            "pagination": { "next_cursor": null }
+        })))
+        .mount(&server)
+        .await;
+    let paid = authed_client(&server).get_rewards_paid().await.unwrap();
+    assert!((paid - 3.7071).abs() < 1e-9, "{paid}");
+}

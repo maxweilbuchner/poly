@@ -759,6 +759,19 @@ pub fn accrued(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resul
     )
 }
 
+/// The first UTC day `strategy` accrued anything in `mode`.
+pub fn first_accrual_day(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT MIN(day) FROM accruals WHERE strategy = ?1 AND mode = ?2",
+        params![strategy, mode.as_str()],
+        |r| r.get(0),
+    )
+}
+
 /// What `strategy` has accrued in `mode` on UTC day `day` (YYYY-MM-DD).
 pub fn accrued_on(
     conn: &Connection,
@@ -1114,20 +1127,30 @@ pub struct Position {
     /// Cash still tied up while open.
     pub exposure: f64,
     pub opened_at: String,
-    /// `None` while any fill is unsettled.
+    /// `None` while it is held: some fill is unsettled and its shares are
+    /// not all sold.
     pub pnl: Option<f64>,
 }
+
+/// Shares below this left after the sells are rounding, not a holding.
+const SOLD_OUT_SHARES: f64 = 0.01;
 
 pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Result<Vec<Position>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT token_id, event_slug, MIN(label),
                 SUM(CASE side WHEN 'BUY' THEN price * size + fee ELSE 0 END),
-                SUM({CASH_OUT}), MIN(ts), SUM(pnl), SUM(settled_at IS NULL)
+                SUM({CASH_OUT}), MIN(ts), SUM(pnl), SUM(settled_at IS NULL),
+                SUM(CASE side WHEN 'BUY' THEN size ELSE -size END)
          FROM fills WHERE strategy = ?1 AND mode = ?2
          GROUP BY token_id ORDER BY MIN(ts)"
     ))?;
     let rows = stmt.query_map(params![strategy, mode.as_str()], |r| {
-        let open: i64 = r.get(7)?;
+        let unsettled: i64 = r.get(7)?;
+        let held: f64 = r.get(8)?;
+        // Sold out, a position is closed at what its sells brought in,
+        // whether or not its market has resolved.
+        let sold_out = unsettled > 0 && held < SOLD_OUT_SHARES;
+        let open = if sold_out { 0 } else { unsettled };
         Ok(Position {
             token_id: r.get(0)?,
             event_slug: r.get(1)?,
@@ -1139,7 +1162,13 @@ pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Res
                 0.0
             },
             opened_at: r.get(5)?,
-            pnl: if open > 0 { None } else { r.get(6)? },
+            pnl: if open > 0 {
+                None
+            } else if sold_out {
+                Some(-r.get::<_, f64>(4)?)
+            } else {
+                r.get(6)?
+            },
         })
     })?;
     rows.collect()

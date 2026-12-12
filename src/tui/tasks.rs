@@ -33,6 +33,19 @@ pub fn spawn_load_strategies(tx: UnboundedSender<AppEvent>, paths: crate::engine
     });
 }
 
+/// Reads what the wallet has been paid in liquidity rewards. Silent on
+/// failure: the Strategies tab then shows the engine's estimate alone.
+pub fn spawn_load_rewards_paid(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
+    tokio::spawn(async move {
+        match client.get_rewards_paid().await {
+            Ok(paid) => {
+                let _ = tx.send(AppEvent::RewardsPaidLoaded(paid));
+            }
+            Err(e) => tracing::info!("rewards paid: {e}"),
+        }
+    });
+}
+
 /// Runs the strategy engine for as long as the TUI is open. Does nothing
 /// when no strategy is configured or another engine already holds the lock;
 /// the Strategies tab says which.

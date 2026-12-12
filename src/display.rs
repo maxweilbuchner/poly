@@ -715,7 +715,7 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
         "{:<20}  {:<10}  {:>8}  {:>5}  {:>5}  {:>9}  {:>7}  {:>5}  {:>6}  {:>8}  {:>11}",
         "STRATEGY".bold(),
         "VERDICT".bold(),
-        "RESOLVED".bold(),
+        "CLOSED".bold(),
         "WIN%".bold(),
         "DAYS".bold(),
         "NET PNL".bold(),
@@ -764,7 +764,7 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
     println!(
         "{}",
         format!(
-            "A trail is too short below {} resolved positions or {:.0} days; proven at t ≥ 2.",
+            "A trail is too short below {} closed positions or {:.0} days; proven at t ≥ 2.",
             crate::engine::stats::MIN_RESOLVED,
             crate::engine::stats::MIN_DAYS
         )
@@ -786,7 +786,7 @@ pub fn print_engine_report(reports: &[crate::engine::StrategyReport]) {
         println!("{}", "LIVE RECORD".bold());
         for r in traded {
             println!(
-                "{:<20}  {} open (${:.2} at cost)  ·  {} resolved, {:+.2}",
+                "{:<20}  {} open (${:.2} at cost)  ·  {} closed, {:+.2}",
                 truncate(&r.id, 20),
                 r.live.open,
                 r.live.exposure,

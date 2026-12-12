@@ -139,7 +139,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    // Name, mode, verdict, resolved, paper P&L and open exposure always
+    // Name, mode, verdict, closed, paper P&L and open exposure always
     // show (63 columns). The rest join in this order while they fit.
     let mut spare = (inner.width as usize).saturating_sub(63);
     let mut fits = |cols: usize| {
@@ -160,7 +160,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
     if kind {
         head += &format!("{:<10}  ", "KIND");
     }
-    head += &format!("{:<5}  {:<9}  {:>8}  ", "MODE", "VERDICT", "RESOLVED");
+    head += &format!("{:<5}  {:<9}  {:>8}  ", "MODE", "VERDICT", "CLOSED");
     if win {
         head += &format!("{:>4}  ", "WIN%");
     }
@@ -268,12 +268,12 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// A trail in short clauses: "41 resolved", "93% won", "+9.40 USD", ….
+/// A trail in short clauses: "41 closed", "93% won", "+9.40 USD", ….
 fn trail_parts(st: &Stats) -> Vec<String> {
     if st.resolved + st.open == 0 {
         return vec!["nothing yet".into()];
     }
-    let mut parts = vec![format!("{} resolved", st.resolved)];
+    let mut parts = vec![format!("{} closed", st.resolved)];
     if st.resolved > 0 {
         parts.push(format!(
             "{:.0}% won",
@@ -352,6 +352,11 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
 
     let text = Style::default().fg(theme::TEXT);
     let width = inner.width as usize;
+    if earns_live(r) {
+        let mut lines = live_income_lines(r, app.strategies.rewards_paid, width);
+        finish_detail(f, inner, r, width, &mut lines);
+        return;
+    }
     let mut paper = trail_parts(&r.stats);
     paper.push(r.stats.verdict.label().into());
     let verdict_at = paper.len() - 1;
@@ -441,6 +446,17 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             }
         }));
     }
+    finish_detail(f, inner, r, width, &mut lines);
+}
+
+/// The latest orders under the record, as many as the pane has room for.
+fn finish_detail(
+    f: &mut Frame,
+    inner: Rect,
+    r: &StrategyReport,
+    width: usize,
+    lines: &mut Vec<Line<'static>>,
+) {
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),
@@ -454,7 +470,127 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     for row in latest_rows(&r.recent, room) {
         lines.push(latest_line(&row, width));
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(Paragraph::new(std::mem::take(lines)), inner);
+}
+
+/// Polymarket pays a day's liquidity rewards only from this much.
+const PAYOUT_FLOOR_USD: f64 = 1.0;
+
+/// Whether the strategy quotes live for income it estimates (liquidity
+/// rewards): its panel then leads with what was paid and what fills cost.
+fn earns_live(r: &StrategyReport) -> bool {
+    r.mode == Mode::Live && (r.live_accrued > 0.0 || r.day_target.is_some())
+}
+
+/// The record of a strategy quoting live for rewards: today against the
+/// payout floor, rewards paid against estimated, what its fills cost, and
+/// the two together. Its paper trail only when it has one.
+fn live_income_lines(r: &StrategyReport, paid: Option<f64>, width: usize) -> Vec<Line<'static>> {
+    let text = Style::default().fg(theme::TEXT);
+    let quiet = Style::default().fg(theme::DIM);
+    let signed = |v: f64| {
+        Style::default().fg(if v > 0.0 {
+            theme::GREEN
+        } else if v < 0.0 {
+            theme::RED
+        } else {
+            theme::TEXT
+        })
+    };
+    let mut lines = Vec::new();
+    if r.stats.resolved + r.stats.open > 0 {
+        let mut paper = trail_parts(&r.stats);
+        paper.push(r.stats.verdict.label().into());
+        lines.extend(labelled("Paper", &paper, width, |_| text));
+    }
+    if r.resting > 0 {
+        let resting = [
+            format!(
+                "{} order{}",
+                r.resting,
+                if r.resting == 1 { "" } else { "s" }
+            ),
+            format!("${:.2} committed", r.committed),
+        ];
+        lines.extend(labelled("Resting", &resting, width, |_| text));
+    }
+
+    let mut today = vec![
+        format!("${:.2} estimated", r.live_today),
+        format!("paid from ${PAYOUT_FLOOR_USD:.2}"),
+    ];
+    if let Some(target) = r.day_target {
+        today.push(format!("stops at ${target:.2}"));
+    }
+    let reached = r.live_today >= PAYOUT_FLOOR_USD;
+    lines.extend(labelled("Today", &today, width, |i| match i {
+        0 if reached => Style::default().fg(theme::GREEN),
+        0 => text,
+        _ => quiet,
+    }));
+
+    let mut rewards = vec![match paid {
+        Some(p) => format!("${p:.2} paid"),
+        None => "paid: reading…".into(),
+    }];
+    rewards.push(match &r.live_since {
+        Some(day) => format!("${:.2} estimated since {day}", r.live_accrued),
+        None => format!("${:.2} estimated", r.live_accrued),
+    });
+    lines.extend(labelled("Rewards", &rewards, width, |i| {
+        if i == 0 {
+            text
+        } else {
+            quiet
+        }
+    }));
+
+    let live = &r.live;
+    let fills = if live.resolved + live.open == 0 {
+        vec!["none yet".to_string()]
+    } else {
+        let mut parts = vec![
+            format!("{} closed", live.resolved),
+            format!("{:+.2} USD", live.pnl),
+        ];
+        if let Some((label, pnl)) = &r.live_worst {
+            parts.push(format!("worst {pnl:+.2} {}", truncate(label, 36)));
+        }
+        parts.push(if live.open > 0 {
+            format!("{} held (${:.2} at cost)", live.open, live.exposure)
+        } else {
+            "nothing held".into()
+        });
+        parts
+    };
+    let fill_pnl = live.pnl;
+    lines.extend(labelled("Fills", &fills, width, |i| {
+        if i == 1 {
+            signed(fill_pnl)
+        } else {
+            text
+        }
+    }));
+
+    if let Some(p) = paid {
+        let net = p + live.pnl;
+        let mut parts = vec![
+            format!("{net:+.2} USD"),
+            "rewards paid and closed fills".to_string(),
+        ];
+        if live.open > 0 {
+            parts.push("held positions not counted".into());
+        }
+        lines.extend(labelled("Net", &parts, width, |i| {
+            if i == 0 {
+                signed(net)
+            } else {
+                quiet
+            }
+        }));
+    }
+    lines.extend(labelled("Limits", &limits_parts(r), width, |_| quiet));
+    lines
 }
 
 /// Longest outcome name a merged quote spells out.
@@ -723,6 +859,10 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         committed: 0.0,
         accrued: 0.0,
         live_accrued: 0.0,
+        live_today: 0.0,
+        live_since: None,
+        day_target: None,
+        live_worst: None,
         same_quotes: None,
         markouts: Vec::new(),
         quoted: Vec::new(),
@@ -811,7 +951,7 @@ mod tests {
             assert!(row.contains(cell), "{cell} missing from {row}");
         }
         // The detail pane is the selected strategy's.
-        assert!(text.contains("40 resolved · 98% won · +34.00 USD"));
+        assert!(text.contains("40 closed · 98% won · +34.00 USD"));
         assert!(text.contains("$5 per order · 20 orders/day"));
         // Off strategies are hidden until asked for.
         assert!(!text.contains("cohort"), "{text}");
@@ -842,7 +982,7 @@ mod tests {
         for w in [80, 100, 140] {
             let text = terminal_text(&mut app, w, 24);
             let head = text.lines().find(|l| l.contains("STRATEGY")).unwrap();
-            for col in ["MODE", "VERDICT", "RESOLVED", "PAPER P&L", "OPEN"] {
+            for col in ["MODE", "VERDICT", "CLOSED", "PAPER P&L", "OPEN"] {
                 assert!(head.contains(col), "{w}: {col} missing from {head}");
             }
             let row = text.lines().find(|l| l.contains("▸ a-rather")).unwrap();
@@ -1100,15 +1240,50 @@ mod tests {
     }
 
     #[test]
-    fn the_live_quotes_estimate_points_at_what_was_paid() {
+    fn a_live_rewards_strategy_leads_with_paid_rewards_and_what_fills_cost() {
         let mut r = test_report("quotes", Mode::Live);
-        r.live_accrued = 3.2;
+        r.live_accrued = 2.03;
+        r.live_today = 0.18;
+        r.live_since = Some("2026-12-09".into());
+        r.day_target = Some(1.6);
+        let closed = |label: &str, pnl: f64| Position {
+            token_id: label.into(),
+            event_slug: label.into(),
+            label: label.into(),
+            cost: 11.6,
+            exposure: 0.0,
+            opened_at: "2026-12-09T10:00:00+00:00".into(),
+            pnl: Some(pnl),
+        };
+        r.live = crate::engine::stats::compute(
+            &[closed("Sandbox — Yes", -4.0), closed("GPT — No", 0.6)],
+            chrono::Utc::now(),
+        );
+        r.live_worst = Some(("Sandbox — Yes".into(), -4.0));
+        // Paper notes that live quoting makes beside the point stay out.
+        r.accrued = 1.0;
+
         let mut app = app_with(vec![r]);
         let text = terminal_text(&mut app, 140, 30);
+        for line in [
+            "Today   $0.18 estimated · paid from $1.00 · stops at $1.60",
+            "Rewards paid: reading… · $2.03 estimated since 2026-12-09",
+            "Fills   2 closed · -3.40 USD · worst -4.00 Sandbox — Yes · nothing held",
+        ] {
+            assert!(text.contains(line), "{line}\n{text}");
+        }
+        for gone in ["Paper", "Payout", "Net ", "its own estimate"] {
+            assert!(!text.contains(gone), "{gone}\n{text}");
+        }
+
+        app.strategies.rewards_paid = Some(1.21);
+        let text = terminal_text(&mut app, 140, 30);
         assert!(
-            text.contains(
-                "Payout  +3.20 USD estimated · for the live quotes · `poly rewards` shows what was paid"
-            ),
+            text.contains("Rewards $1.21 paid · $2.03 estimated"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Net     -2.19 USD · rewards paid and closed fills"),
             "{text}"
         );
     }
@@ -1200,7 +1375,7 @@ mod tests {
             short.contains("The paper trail does not support this:"),
             "{short}"
         );
-        assert!(short.contains("• Only 12 resolved positions (30 needed)"));
+        assert!(short.contains("• Only 12 closed positions (30 needed)"));
         assert!(short.contains("• Only 6 days of history (14 needed)"));
         assert!(short.contains("y go live anyway"));
         assert!(!short.contains("y/Enter"));

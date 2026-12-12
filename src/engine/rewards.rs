@@ -1154,6 +1154,10 @@ impl Strategy for Rewards {
         true
     }
 
+    fn day_target_usd(&self) -> Option<f64> {
+        self.params.day_target_usd
+    }
+
     fn accruals(&mut self) -> Vec<Accrual> {
         std::mem::take(&mut self.pending)
     }
