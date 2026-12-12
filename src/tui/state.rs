@@ -554,6 +554,9 @@ pub struct App {
     pub net_worth_in_progress: bool,
     /// How far back the Balance chart looks.
     pub net_worth_range: ChartRange,
+    /// Best bid per held token at the last net worth log: the Balance
+    /// summary values positions at it, as the logged history does.
+    pub position_bids: HashMap<String, f64>,
 
     // Flash message — (text, shown_at, is_error). Errors stay 5s; others 3s.
     pub flash: Option<(String, Instant, bool)>,
@@ -899,6 +902,7 @@ impl App {
             net_worth_last_at: None,
             net_worth_in_progress: false,
             net_worth_range: ChartRange::default(),
+            position_bids: HashMap::new(),
 
             flash: None,
 
@@ -2063,8 +2067,9 @@ pub enum AppEvent {
     /// List price feed down — list prices stay at the last reload until it reconnects.
     ListWsDisconnected,
 
-    /// Net worth logged: (balance, positions_value, net_worth, full_history).
-    NetWorthLogged(f64, f64, f64, Vec<(f64, f64)>),
+    /// Net worth logged: (balance, best bid per open position's token,
+    /// full_history). Tokens whose book could not be read are missing.
+    NetWorthLogged(f64, HashMap<String, f64>, Vec<(f64, f64)>),
     /// Net worth log attempt skipped (API error, e.g. network down). Clears the
     /// in-progress flag so the next Tick can retry.
     NetWorthLogSkipped,

@@ -199,6 +199,18 @@ impl Position {
     pub fn auto_redeems(&self) -> bool {
         self.protocol_v2 && self.won == Some(true)
     }
+
+    /// What the holding would sell for now: its size at the best bid (0 with
+    /// no bids). `current_price` jumps to a far ask whenever a thin book
+    /// briefly empties, so it is used only for a closed market (no book; it
+    /// settles at 0 or 1) or when the book could not be read (`best_bid`
+    /// `None`).
+    pub fn value_at(&self, best_bid: Option<f64>) -> f64 {
+        if self.market_closed {
+            return self.size * self.current_price;
+        }
+        self.size * best_bid.unwrap_or(self.current_price)
+    }
 }
 
 /// One executed trade of a wallet, from Data API v2 `/v2/trades`.
@@ -385,5 +397,34 @@ mod tests {
         assert_eq!(price_decimals(0.98), Some(2));
         assert_eq!(price_decimals(0.995), Some(3));
         assert_eq!(price_decimals(0.9975), Some(4));
+    }
+
+    #[test]
+    fn position_is_valued_at_the_best_bid_while_its_market_is_open() {
+        let mut p = Position {
+            market_id: "c".into(),
+            market_question: "q".into(),
+            outcome: "Yes".into(),
+            token_id: "t".into(),
+            size: 20.0,
+            avg_price: 0.069,
+            current_price: 0.459, // a far ask while the book was briefly empty
+            realized_pnl: 0.0,
+            unrealized_pnl: 0.0,
+            end_date: None,
+            neg_risk: false,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+            protocol_v2: false,
+        };
+        assert!((p.value_at(Some(0.006)) - 0.12).abs() < 1e-9);
+        assert_eq!(p.value_at(Some(0.0)), 0.0);
+        // Book unreadable: fall back to the Data API's price.
+        assert!((p.value_at(None) - 9.18).abs() < 1e-9);
+        // Closed: no book; it settles at its current price whatever bid is passed.
+        p.market_closed = true;
+        p.current_price = 1.0;
+        assert_eq!(p.value_at(Some(0.5)), 20.0);
     }
 }

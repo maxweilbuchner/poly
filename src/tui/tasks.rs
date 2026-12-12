@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -501,7 +501,28 @@ pub fn spawn_log_net_worth(
                 return;
             }
         };
-        let positions_value: f64 = positions.iter().map(|p| p.size * p.current_price).sum();
+        // Value open positions at the best bid, not the Data API's
+        // `current_price`: that one jumps to a far ask whenever a thin book
+        // briefly empties, which drew one-tick spikes into the chart.
+        let open: Vec<&str> = positions
+            .iter()
+            .filter(|p| !p.market_closed && p.size > 0.0)
+            .map(|p| p.token_id.as_str())
+            .collect();
+        let books =
+            futures_util::future::join_all(open.iter().map(|t| client.get_order_book(t))).await;
+        let bids: HashMap<String, f64> = open
+            .iter()
+            .zip(books)
+            .filter_map(|(t, b)| {
+                let bid = b.ok()?.bids.first().map(|l| l.price).unwrap_or(0.0);
+                Some((t.to_string(), bid))
+            })
+            .collect();
+        let positions_value: f64 = positions
+            .iter()
+            .map(|p| p.value_at(bids.get(&p.token_id).copied()))
+            .sum();
         let net_worth = balance + positions_value;
 
         // Insert into DB and load history.
@@ -518,12 +539,7 @@ pub fn spawn_log_net_worth(
         .await
         .unwrap_or_default();
 
-        let _ = tx.send(AppEvent::NetWorthLogged(
-            balance,
-            positions_value,
-            net_worth,
-            history,
-        ));
+        let _ = tx.send(AppEvent::NetWorthLogged(balance, bids, history));
     });
 }
 

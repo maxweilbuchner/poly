@@ -62,7 +62,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 |---|---|---|
 | Markets | `1` | Browse, search, filter, and star markets |
 | Positions | `2` | View open positions, orders and trade history with realized P&L, close/cancel/redeem |
-| Balance | `3` | Cash, positions, net worth and its change over 1d/7d/30d, plus a net-worth chart (1d/1w/1m/all) |
+| Balance | `3` | Cash, positions (at the best bid), net worth and its change over 1d/7d/30d, plus a net-worth chart (1d/1w/1m/all) |
 | Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
 | Strategies | `6` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders |

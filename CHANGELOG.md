@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`rewards` no longer drops a market over a small wobble in its share.** With `min_income_per_day`, it enters a market at that share a day and stays until the share falls under half of it.
 
 ### Fixed
+- **Net worth values open positions at what they would sell for.** The Balance tab and its chart now price each held position at its best bid instead of Polymarket's displayed price, which jumped to a far ask whenever a thin book briefly emptied and drew one-tick spikes, such as a $33 peak from shares worth under a cent. Points logged before this change keep their old values.
 - **A position whose shares were all sold counts as closed.** Track records counted a position as open until its market resolved, so a live book that bought and sold showed "+0.20 USD, 4 open" where its fills had lost about $5. Such a position now closes at what its sells brought in, and "resolved" reads "closed" in the report and the Strategies tab.
 
 ## [0.12.0] - 2026-12-11

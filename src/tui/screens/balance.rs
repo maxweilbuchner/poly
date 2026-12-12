@@ -90,7 +90,13 @@ fn render_summary_panel(f: &mut Frame, area: Rect, app: &App) {
 
     let low_allowance = app.allowance.map(|a| a < 10.0).unwrap_or(false);
 
-    let positions_value: f64 = app.positions.iter().map(|p| p.size * p.current_price).sum();
+    // At the best bid, as the logged history is, so the change windows
+    // compare like with like.
+    let positions_value: f64 = app
+        .positions
+        .iter()
+        .map(|p| p.value_at(app.position_bids.get(&p.token_id).copied()))
+        .sum();
     let total_shares: f64 = app.positions.iter().map(|p| p.size).sum();
     let net_worth = cents(bal + positions_value);
     let max_payout = cents(bal + total_shares);

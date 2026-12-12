@@ -385,6 +385,7 @@ pub fn test_app() -> App {
         net_worth_last_at: None,
         net_worth_in_progress: false,
         net_worth_range: ChartRange::default(),
+        position_bids: std::collections::HashMap::new(),
         flash: None,
         order_form: OrderForm::default(),
         filtered_indices: Vec::new(),

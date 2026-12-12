@@ -677,8 +677,9 @@ pub(super) fn handle_event(
             app.user_ws_connected = false;
         }
 
-        AppEvent::NetWorthLogged(balance, _positions_value, _net_worth, history) => {
+        AppEvent::NetWorthLogged(balance, bids, history) => {
             app.net_worth_in_progress = false;
+            app.position_bids = bids;
             app.net_worth_last_at = Some(chrono::Utc::now());
             app.net_worth_history = history;
             // Also update the live balance display as a side effect.
