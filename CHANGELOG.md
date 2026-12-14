@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-14
+
 ### Added
 - **The Strategies tab shows a `favourites` strategy's coming games.** "Next" says when it buys next, which team and at what ask; "Coming up" lists its teams' games in local time with their current ask, and marks those it would skip because the ask is outside its band.
 - **The Strategies tab leads a live `rewards` book with real money.** Its panel shows today's estimate against the $1 payout floor and the day target, the rewards the wallet was actually paid next to the estimate, what the live fills made or lost with the worst one, and the net of the two. The paper lines, the tape comparison and the repeated "unverified" notes are gone from it.
@@ -490,7 +492,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...HEAD
+[0.13.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...v0.13.0
 [0.12.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...v0.12.0
 [0.11.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...v0.11.1
 [0.11.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...v0.11.0
