@@ -604,13 +604,25 @@ impl Rewards {
 
     /// The least a market's share must be worth a day to enter it, or half
     /// that to stay: `min_income_per_day` in a market others quote too, and
-    /// with `day_target_usd` the rate the rest of the UTC day needs to reach
-    /// the payout floor.
+    /// with `day_target_usd`, while the UTC day is short of the payout
+    /// floor, what each of `max_markets` must earn for the rest of it to
+    /// reach the floor. That is at least `min_income_per_day`, unless the
+    /// payout is in reach: once all the markets quoted until midnight cost
+    /// less than it, at `min_income_per_day` a day each (about what fills
+    /// cost), a day that would otherwise pay nothing is rescued by quoting
+    /// under it.
     fn floor(&self, ctx: &TickContext, staying: bool) -> f64 {
-        let mut floor = self.params.min_income_per_day.unwrap_or(0.0);
-        if self.params.day_target_usd.is_some() {
+        let base = self.params.min_income_per_day.unwrap_or(0.0);
+        let mut floor = base;
+        if self.params.day_target_usd.is_some() && ctx.accrued_today < PAYOUT_MIN_USD {
             let left = (next_midnight(ctx.now) - ctx.now).num_seconds().max(60) as f64 / 86_400.0;
-            floor = floor.max((PAYOUT_MIN_USD - ctx.accrued_today).max(0.0) / left);
+            let markets = self.params.max_markets as f64;
+            let need = (PAYOUT_MIN_USD - ctx.accrued_today) / (left * markets);
+            floor = if base * left * markets < PAYOUT_MIN_USD {
+                need
+            } else {
+                base.max(need)
+            };
         }
         if staying {
             floor * STAY_FRAC
@@ -1805,12 +1817,46 @@ mod tests {
 
         // $0.20 in by noon: the other half day needs $0.80, $1.60 a day.
         at.accrued_today = 0.2;
-        let target = rewards_with("min_income_per_day = 0.75\nday_target_usd = 1.25");
+        let target =
+            rewards_with("max_markets = 1\nmin_income_per_day = 0.75\nday_target_usd = 1.25");
         assert!(close(target.floor(&at, false), 1.6));
         assert!(close(target.floor(&at, true), 0.8));
         // Past the payout floor only the configured minimum is left.
         at.accrued_today = 1.1;
         assert!(close(target.floor(&at, false), 0.75));
+    }
+
+    #[tokio::test]
+    async fn short_of_the_payout_a_late_day_quotes_under_the_floor_split_across_its_markets() {
+        let server = server().await;
+        let at = |time: &str, accrued: f64| {
+            let mut at = ctx(&server, time.parse::<DateTime<Utc>>().unwrap());
+            at.accrued_today = accrued;
+            at
+        };
+        let two = rewards_with("max_markets = 2\nmin_income_per_day = 1.0\nday_target_usd = 1.6");
+
+        // 16:00 with $0.73 in: two markets until midnight cost $0.67 at
+        // $1 a day each, less than the $1 payout they rescue, so each needs
+        // only its half of the $0.27 still missing, $0.41 a day.
+        let evening = at("2026-12-14T16:00:00Z", 0.73);
+        assert!(close(two.floor(&evening, false), 0.27 / (2.0 / 3.0)));
+        assert!(close(two.floor(&evening, true), 0.27 / (2.0 / 3.0) / 2.0));
+
+        // At 01:00 the rest of the day costs more than it rescues: the
+        // floor stays.
+        assert!(close(
+            two.floor(&at("2026-12-14T01:00:00Z", 0.0), false),
+            1.0
+        ));
+
+        // At 22:00 with $0.20 in, the $0.80 missing needs $4.80 a day from
+        // each market, and nothing less is worth quoting for a day that
+        // would not be paid.
+        assert!(close(
+            two.floor(&at("2026-12-14T22:00:00Z", 0.2), false),
+            4.8
+        ));
     }
 
     #[tokio::test]
