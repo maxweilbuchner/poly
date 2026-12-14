@@ -14,8 +14,11 @@
 //! A fill means someone knew better: the market is dropped and the
 //! position held to resolution.
 //!
-//! What the quotes would earn is an *estimate* from the published formula,
-//! reported through [`Strategy::accruals`] and kept out of the track record.
+//! What the quotes would earn is an *estimate*, reported through
+//! [`Strategy::accruals`] and kept out of the track record: live, at the
+//! share of each pool the exchange reports for the wallet's orders
+//! (`/rewards/user/percentages`); on paper, or when that can't be read, from
+//! the published formula.
 //! It is conservative for a lone quoter — one sampled minute alone is the
 //! whole day's pool by the formula, where this accrues a minute's worth —
 //! and unverified either way: only a real payout can confirm it.
@@ -858,8 +861,17 @@ impl Rewards {
         Ok(())
     }
 
-    /// What the quotes resting in `q` earned over the last `minutes`.
-    fn accrue(&mut self, ctx: &TickContext, q: &Quoted, book: &OrderBook, minutes: f64) {
+    /// What the quotes resting in `q` earned over the last `minutes`: at the
+    /// share the exchange reports for them (`live_share`, 0–1) when it has
+    /// one, else at the formula's.
+    fn accrue(
+        &mut self,
+        ctx: &TickContext,
+        q: &Quoted,
+        book: &OrderBook,
+        minutes: f64,
+        live_share: Option<f64>,
+    ) {
         let m = &q.market;
         let resting = |token: &str, side: Side| {
             ctx.resting
@@ -876,20 +888,46 @@ impl Rewards {
             resting(first, Side::Buy).or_else(|| resting(second, Side::Sell).map(|p| 1.0 - p));
         let ask =
             resting(first, Side::Sell).or_else(|| resting(second, Side::Buy).map(|p| 1.0 - p));
-        let (Some(bid), Some(ask)) = (bid, ask) else {
-            return;
+        let formula = match (bid, ask) {
+            (Some(bid), Some(ask)) => {
+                let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
+                Some(share(ours, others))
+            }
+            _ => None,
         };
-        let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
-        let share = share(ours, others);
+        let (share, note) = match (live_share, formula) {
+            (Some(live), Some(f)) => (
+                live,
+                format!(
+                    "exchange: {:.1}% of a ${:.0}/day pool (formula {:.1}%)",
+                    live * 100.0,
+                    m.rate_per_day,
+                    f * 100.0
+                ),
+            ),
+            (Some(live), None) => (
+                live,
+                format!(
+                    "exchange: {:.1}% of a ${:.0}/day pool",
+                    live * 100.0,
+                    m.rate_per_day
+                ),
+            ),
+            (None, Some(f)) => (
+                f,
+                format!(
+                    "estimate: {:.0}% of a ${:.0}/day pool",
+                    f * 100.0,
+                    m.rate_per_day
+                ),
+            ),
+            (None, None) => return,
+        };
         if share > 0.0 && minutes > 0.0 {
             self.pending.push(Accrual {
                 condition_id: m.condition_id.clone(),
                 usd: m.rate_per_day / 1440.0 * share * minutes,
-                note: format!(
-                    "estimate: {:.0}% of a ${:.0}/day pool",
-                    share * 100.0,
-                    m.rate_per_day
-                ),
+                note,
             });
         }
     }
@@ -1012,6 +1050,19 @@ impl Strategy for Rewards {
             let mut kept = Vec::new();
             let mut watching = Vec::new();
             let mut markets = std::mem::take(&mut self.markets);
+            // Live, the exchange says what share its live orders have; the
+            // formula stands in for paper quotes and when it can't be read.
+            let exchange = if ctx.resting.iter().any(|o| o.mode == Mode::Live) {
+                match ctx.client.get_reward_percentages().await {
+                    Ok(shares) => Some(shares),
+                    Err(e) => {
+                        tracing::warn!("rewards: reward shares unreadable: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             // Every market's book and tape, read together — unless the
             // pass that chose it, or the engine, has read them this tick.
             let seen: Vec<_> = markets.iter_mut().map(|q| q.seen.take()).collect();
@@ -1040,7 +1091,10 @@ impl Strategy for Rewards {
                     continue;
                 };
                 let book = without_own(book, &q.first().0, &q.second().0, &ctx.resting);
-                self.accrue(ctx, &q, &book, minutes);
+                let live_share = exchange
+                    .as_ref()
+                    .map(|s| s.get(&m.condition_id).copied().unwrap_or(0.0) / 100.0);
+                self.accrue(ctx, &q, &book, minutes, live_share);
                 // Follow the midpoint, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
                 // A tape that cannot be read leaves the anchor where it is.
@@ -2057,6 +2111,65 @@ mod tests {
         assert_eq!(accrued.len(), 1);
         // Alone in a $100/day pool: all of one minute's share of it.
         assert!(close(accrued[0].usd, 100.0 / 1440.0), "{}", accrued[0].usd);
+    }
+
+    #[tokio::test]
+    async fn live_quotes_accrue_at_the_share_the_exchange_reports() {
+        use base64::Engine;
+        let server = server().await;
+        Mock::given(method("GET"))
+            .and(path("/rewards/user/percentages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "m1": 25.0 })),
+            )
+            .mount(&server)
+            .await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let uri = server.uri();
+        let authed = Arc::new(crate::client::PolyClient::new_test_with_auth(
+            &uri,
+            &uri,
+            &uri,
+            "0x4c0883a69102937d6231471b5dbb6204fe512961708279e36e9a7e9b1b5a2d4e",
+            crate::auth::ClobAuth::new(
+                "key".into(),
+                base64::engine::general_purpose::URL_SAFE
+                    .encode(b"supersecret_32bytes_for_testing!"),
+                "pass".into(),
+            ),
+        ));
+        let mut rewards = strategy();
+        let mut first = ctx(&server, now);
+        first.client = Arc::clone(&authed);
+        let quotes = rewards.evaluate(&first).await.unwrap();
+
+        let mut next = ctx(&server, now + chrono::Duration::minutes(1));
+        next.client = authed;
+        next.resting = resting(&quotes)
+            .into_iter()
+            .map(|mut o| {
+                o.mode = crate::engine::Mode::Live;
+                o
+            })
+            .collect();
+        rewards.evaluate(&next).await.unwrap();
+
+        let accrued = rewards.accruals();
+        assert_eq!(accrued.len(), 1);
+        // Alone by the formula, but the exchange says a quarter: a quarter.
+        assert!(
+            close(accrued[0].usd, 100.0 / 1440.0 * 0.25),
+            "{}",
+            accrued[0].usd
+        );
+        assert!(
+            accrued[0]
+                .note
+                .starts_with("exchange: 25.0% of a $100/day pool (formula 100.0%)"),
+            "{}",
+            accrued[0].note
+        );
     }
 
     #[tokio::test]

@@ -57,7 +57,7 @@ src/
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap; every intent passes `approve`
 │   ├── favourites.rs `favourites` kind: buy named teams' "win" markets at the ask shortly before kick-off, hold to resolution; no fair-value model; reports its coming games (`Strategy::upcoming`, `upcoming` table) for the Strategies tab
 │   ├── follow.rs     `follow` kind: copy chosen wallets' large buys once, at the ask or (`rest_mins`) with a bid resting at the wallet's price, hold to resolution or (`copy_exits`) sell when the wallet sells
-│   ├── rewards.rs    `rewards` kind: two-sided quotes in liquidity-reward markets (unquoted ones, or contested with `min_income_per_day`); `recycle_fills` offers filled shares back as one side; `day_target_usd` stops for the UTC day at a target and quotes only what can still reach the $1 payout floor; reward income is an unverified estimate (`accruals`)
+│   ├── rewards.rs    `rewards` kind: two-sided quotes in liquidity-reward markets (unquoted ones, or contested with `min_income_per_day`); `recycle_fills` offers filled shares back as one side; `day_target_usd` stops for the UTC day at a target and quotes only what can still reach the $1 payout floor; reward income is an estimate (`accruals`): live at the exchange's reported share (`/rewards/user/percentages`), on paper by the formula
 │   ├── guard.rs      Quote guard: watches quoted markets on the market WebSocket and wakes the run loop to pull buys when the price runs at them (`Strategy::watches`)
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; resting (GTC) orders fill from the trade tape (`tape_fill`) on paper; live orders via `place_order`, live resting ones as GTD orders that expire after an hour, read back each tick (`engine::sync_live`)
 │   ├── ledger.rs     `engine.db`: intents, fills, resting orders, accruals, settlement (cashflow accounting)
@@ -103,6 +103,7 @@ src/
 - `GET /data/order/<id>` — single order status (HMAC auth headers)
 - `GET /rewards/markets/multi?order_by=rate_per_day&position=DESC&page_size=500` — markets with a liquidity-reward pool (public; `next_cursor` paging, two dozen pages); `GET /rewards/markets/<condition_id>` — one market's pool (public)
 - `GET /rewards/user?date=<YYYY-MM-DD>&signature_type=<0|1>` — the wallet's earnings that day, one row per market and asset it earned in (`condition_id`, `earnings`; no question; 100 a page, `next_cursor`) (HMAC auth headers; `signature_type` is required on all `/rewards/user…` endpoints)
+- `GET /rewards/user/percentages?signature_type=<0|1>` — the wallet's share of each reward market's pool right now, in percent, by condition id (`{"0x…": 5.42}`); only markets it has scoring orders in (HMAC auth headers)
 - `GET /rewards/user/markets?date=<YYYY-MM-DD>&signature_type=<0|1>` — every current reward market (~9,000, 100 a page) with the wallet's `earnings[]` and `earning_percentage`; markets whose pool has ended are missing, so their earnings are too — use `/rewards/user` for what was paid
 
 **Data API v2** (`https://data-api.polymarket.com/v2`, v1 retired 2026-11-02) — public, no auth. Every response is `{data, pagination}` with snake_case fields; follow `pagination.next_cursor` (`offset` is rejected):

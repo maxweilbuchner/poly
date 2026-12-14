@@ -892,6 +892,30 @@ impl PolyClient {
         Ok(earned)
     }
 
+    /// The wallet's share of each reward market's pool right now, in percent,
+    /// by condition id, as the exchange computes it from its live orders.
+    pub async fn get_reward_percentages(&self) -> Result<std::collections::HashMap<String, f64>> {
+        let (auth, wallet) = self.require_auth()?;
+        let signer = wallet.address();
+        let path = "/rewards/user/percentages";
+        let signature_type =
+            u8::from(self.funder_address.is_some() && self.funder_address != Some(signer));
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}{path}", self.clob_url),
+            &[("signature_type", signature_type.to_string())],
+        )
+        .map_err(AppError::other)?;
+        let headers = auth.headers("GET", path, None, &format!("{signer:#x}"))?;
+        let resp = self
+            .throttled_send(|| self.http.get(url.clone()).headers(headers.clone()))
+            .await
+            .map_err(net_err)?;
+        if !resp.status().is_success() {
+            return Err(api_err(resp).await);
+        }
+        Ok(resp.json().await?)
+    }
+
     /// The question of each of `condition_ids`, open or closed, in one Gamma
     /// request for each (two when some are closed). Ids Gamma doesn't know
     /// are left out.
