@@ -639,10 +639,14 @@ impl Rewards {
     /// Looks at one candidate: its book, last trade and tick, and what our
     /// share of its pool would be worth a day. `Ok(None)` when it cannot be
     /// quoted, `Err` when a request failed and nothing is known about it.
+    /// A market `quoted` already, by a run before a restart, is looked at
+    /// only for where to quote it: what it pays is judged at the tick, with
+    /// the hysteresis of a market staying.
     async fn probe(
         &self,
         ctx: &TickContext,
         mut market: RewardMarket,
+        quoted: bool,
     ) -> Result<Option<(Quoted, f64)>, String> {
         // The list can still show a pool that has been cut: asked alone,
         // the exchange says what it pays now.
@@ -688,8 +692,13 @@ impl Rewards {
             tick,
             seen: None,
         };
-        let Ok((_, _, income)) = self.quotes(&q, &others, ctx, false, None) else {
-            return Ok(None);
+        let income = if quoted {
+            f64::INFINITY
+        } else {
+            match self.quotes(&q, &others, ctx, false, None) {
+                Ok((_, _, income)) => income,
+                Err(_) => return Ok(None),
+            }
         };
         // The list's end date is its event's: a market of the event can end
         // tonight. Its own end is what counts, from here on too.
@@ -707,10 +716,10 @@ impl Rewards {
                 .iter()
                 .any(|s| s.eq_ignore_ascii_case(t))
         });
-        if skipped || !self.ends_in_time(end.as_deref(), ctx.now) {
+        if (skipped && !quoted) || !self.ends_in_time(end.as_deref(), ctx.now) {
             return Ok(None);
         }
-        if let Some(frac) = self.params.max_move_frac {
+        if let Some(frac) = self.params.max_move_frac.filter(|_| !quoted) {
             let history = ctx
                 .client
                 .get_price_history(&first, "1w", 60)
@@ -742,12 +751,25 @@ impl Rewards {
         // and looked at first; otherwise any market it ever entered is done.
         let own =
             |m: &RewardMarket| recycle && m.tokens.iter().any(|(t, _)| ctx.held.contains_key(t));
+        // After a restart the strategy knows of no market it quotes, but
+        // its live quotes still rest: the first pass takes their markets as
+        // quoted now.
+        let first_pass = self.rates_at.is_none();
+        let resumed = |m: &RewardMarket| {
+            first_pass
+                && ctx
+                    .resting
+                    .iter()
+                    .any(|o| o.mode == Mode::Live && m.tokens.iter().any(|(t, _)| *t == o.token_id))
+        };
         // A market quoted now is kept over a new one paying more: leaving
         // is for when it stops paying enough.
         let current = |m: &RewardMarket| {
-            self.markets
-                .iter()
-                .any(|q| q.market.condition_id == m.condition_id)
+            resumed(m)
+                || self
+                    .markets
+                    .iter()
+                    .any(|q| q.market.condition_id == m.condition_id)
         };
         // An event the strategy holds a position in is taken already.
         let mut events: HashSet<String> = list
@@ -781,10 +803,11 @@ impl Rewards {
                     .markets
                     .iter()
                     .find(|q| q.market.condition_id == market.condition_id);
+                let resume = current.is_none() && resumed(market);
                 let probe = current.is_none()
                     && checks > 0
                     && (own(market) || !events.contains(&event_key(market)));
-                if probe {
+                if probe && !resume {
                     checks -= 1;
                 }
                 async move {
@@ -802,7 +825,7 @@ impl Rewards {
                                 };
                                 (q, f64::INFINITY)
                             })),
-                        None if probe => this.probe(ctx, market.clone()).await,
+                        None if probe || resume => this.probe(ctx, market.clone(), resume).await,
                         None => Ok(None),
                     }
                 }
@@ -1812,6 +1835,49 @@ mod tests {
         later.resting = resting(&quotes);
         assert_eq!(rewards.evaluate(&later).await.unwrap().len(), 2);
         assert!(rewards.notes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_markets_with_live_quotes_are_kept_as_quoted() {
+        // Our quotes sit at 0.47 and 0.53. With them taken out of the
+        // book an equal pair of others' orders is left: $50 a day, under
+        // the $60 to enter, over the $30 to stay.
+        let alone = server().await;
+        let shared = server_with_book(&[(0.47, 40.0)], &[(0.53, 40.0)]).await;
+        let now = Utc::now();
+        tape(&alone, now, 0.50, 3600, u64::MAX).await;
+        tape(&shared, now, 0.50, 3600, u64::MAX).await;
+        let params = "min_income_per_day = 60.0";
+        let quotes = strategy_with(params)
+            .evaluate(&ctx(&alone, now))
+            .await
+            .unwrap();
+        assert_eq!(quotes.len(), 2);
+
+        // A fresh run, as after a restart, finds the earlier run's quotes
+        // resting: live ones keep the market, paper ones never did.
+        let restarted = |mode| {
+            let mut at = ctx(&shared, now + chrono::Duration::minutes(1));
+            at.resting = resting(&quotes)
+                .into_iter()
+                .map(|mut o| {
+                    o.mode = mode;
+                    o
+                })
+                .collect();
+            at
+        };
+        let live = restarted(crate::engine::Mode::Live);
+        assert_eq!(
+            strategy_with(params).evaluate(&live).await.unwrap().len(),
+            2
+        );
+        let paper = restarted(crate::engine::Mode::Paper);
+        assert!(strategy_with(params)
+            .evaluate(&paper)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
