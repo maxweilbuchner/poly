@@ -59,6 +59,19 @@ struct Harness {
 impl Harness {
     async fn start(list: Vec<serde_json::Value>) -> Self {
         let server = MockServer::start().await;
+        // Asked alone, each market has the pool the list gives it.
+        for row in &list {
+            let id = row["condition_id"].as_str().unwrap();
+            Mock::given(method("GET"))
+                .and(path(format!("/rewards/markets/{id}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
+                )
+                .with_priority(10)
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("GET"))
             .and(path("/rewards/markets/multi"))
             .respond_with(

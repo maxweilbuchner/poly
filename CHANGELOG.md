@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`rewards` no longer drops a market over a small wobble in its share.** With `min_income_per_day`, it enters a market at that share a day and stays until the share falls under half of it.
 
 ### Fixed
+- **A live `rewards` book stays in or leaves a market by the share the exchange reports.** It used to judge a market it was already quoting by its own formula, which could be off by half either way (6.5% against the exchange's 11.2% on one market), so it left markets that paid well and kept ones that didn't. Entering a new market still uses the formula, since the exchange reports nothing before the quotes rest.
+- **`rewards` no longer enters a pool that has already been cut.** The reward list can show a pool's old size for a while after Polymarket cuts it (one listed at $55 a day was paying $1). Each candidate's pool is now read on its own before the strategy quotes it, and the quoted markets' pools are read again every 5 minutes instead of 15.
 - **Net worth values open positions at what they would sell for.** The Balance tab and its chart now price each held position at its best bid instead of Polymarket's displayed price, which jumped to a far ask whenever a thin book briefly emptied and drew one-tick spikes, such as a $33 peak from shares worth under a cent. Points logged before this change keep their old values.
 - **A position whose shares were all sold counts as closed.** Track records counted a position as open until its market resolved, so a live book that bought and sold showed "+0.20 USD, 4 open" where its fills had lost about $5. Such a position now closes at what its sells brought in, and "resolved" reads "closed" in the report and the Strategies tab.
 

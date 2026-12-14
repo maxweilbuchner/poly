@@ -491,8 +491,9 @@ const PROBE_BATCH: usize = 8;
 /// is tried again.
 const RETRY_MINS: i64 = 10;
 /// How often the quoted markets' pools are read again between passes: a
-/// pool that ends or shrinks must not keep accruing at its old rate.
-const REFRESH_MINS: i64 = 15;
+/// pool that ends or shrinks must not keep accruing at its old rate. Pools
+/// are cut during the day ($55 to $1 on 2026-12-14), so not long.
+const REFRESH_MINS: i64 = 5;
 /// How soon a pass that found nothing to quote looks again, rather than at
 /// the next pass. A market dropped between passes is replaced at once.
 const REFILL_MINS: i64 = 30;
@@ -541,12 +542,16 @@ impl Rewards {
     /// the tick, they would cross the book, they don't score, or others'
     /// orders leave too little of the pool — any at all unless
     /// `min_income_per_day` is set; see [`Self::floor`] for how little.
+    /// The share is the formula's, or `live_share` (0–1) when the exchange
+    /// reports one for quotes already resting: the formula can be off by
+    /// half either way, and what the exchange reports is what it pays.
     fn quotes(
         &self,
         q: &Quoted,
         book: &OrderBook,
         ctx: &TickContext,
         staying: bool,
+        live_share: Option<f64>,
     ) -> Result<(f64, f64, f64), String> {
         let m = &q.market;
         let (mut bid, mut ask) =
@@ -581,15 +586,18 @@ impl Rewards {
         if ours <= 0.0 {
             return Err("the quotes would not score".into());
         }
-        let income = share(ours, others) * m.rate_per_day;
+        let income = live_share.unwrap_or_else(|| share(ours, others)) * m.rate_per_day;
         if others > 0.0 && self.params.min_income_per_day.is_none() {
             return Err("others quote it too".into());
         }
         let floor = self.floor(ctx, staying);
         if income < floor {
-            return Err(format!(
-                "our share is ${income:.2}/day, under ${floor:.2}/day"
-            ));
+            let whose = if live_share.is_some() {
+                "the exchange puts our share at"
+            } else {
+                "our share is"
+            };
+            return Err(format!("{whose} ${income:.2}/day, under ${floor:.2}/day"));
         }
         Ok((bid, ask, income))
     }
@@ -634,8 +642,18 @@ impl Rewards {
     async fn probe(
         &self,
         ctx: &TickContext,
-        market: RewardMarket,
+        mut market: RewardMarket,
     ) -> Result<Option<(Quoted, f64)>, String> {
+        // The list can still show a pool that has been cut: asked alone,
+        // the exchange says what it pays now.
+        market.rate_per_day = ctx
+            .client
+            .get_reward_rate(&market.condition_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if market.rate_per_day < self.params.min_rate_per_day {
+            return Ok(None);
+        }
         let (first, second) = (market.tokens[0].0.clone(), market.tokens[1].0.clone());
         let book = ctx
             .client
@@ -670,7 +688,7 @@ impl Rewards {
             tick,
             seen: None,
         };
-        let Ok((_, _, income)) = self.quotes(&q, &others, ctx, false) else {
+        let Ok((_, _, income)) = self.quotes(&q, &others, ctx, false, None) else {
             return Ok(None);
         };
         // The list's end date is its event's: a market of the event can end
@@ -1091,9 +1109,13 @@ impl Strategy for Rewards {
                     continue;
                 };
                 let book = without_own(book, &q.first().0, &q.second().0, &ctx.resting);
-                let live_share = exchange
+                // Listed only while our orders score; absent, they earn
+                // nothing — but a market just entered may not be listed
+                // yet, so only a share it does list judges the market.
+                let reported = exchange
                     .as_ref()
-                    .map(|s| s.get(&m.condition_id).copied().unwrap_or(0.0) / 100.0);
+                    .and_then(|s| s.get(&m.condition_id).map(|p| p / 100.0));
+                let live_share = exchange.as_ref().map(|_| reported.unwrap_or(0.0));
                 self.accrue(ctx, &q, &book, minutes, live_share);
                 // Follow the midpoint, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
@@ -1120,7 +1142,7 @@ impl Strategy for Rewards {
                         q.anchor = latest;
                     }
                 }
-                let (bid, ask) = match self.quotes(&q, &book, ctx, true) {
+                let (bid, ask) = match self.quotes(&q, &book, ctx, true, reported) {
                     Ok((bid, ask, _)) => (bid, ask),
                     Err(reason) => {
                         // Out until the next pass.
@@ -1419,6 +1441,16 @@ mod tests {
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
             )
+            .mount(&server)
+            .await;
+        // Asked alone, the same pool; tests change it at a higher priority.
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/m1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
+            )
+            .with_priority(10)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -1837,6 +1869,19 @@ mod tests {
             )
             .mount(&server)
             .await;
+        for row in &rows {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/rewards/markets/{}",
+                    row["condition_id"].as_str().unwrap()
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
+                )
+                .mount(&server)
+                .await;
+        }
         Mock::given(method("GET"))
             .and(path("/markets"))
             .respond_with(
@@ -2172,18 +2217,148 @@ mod tests {
         );
     }
 
+    /// A client for `server` that can read the wallet's reward shares.
+    fn authed(server: &MockServer) -> Arc<crate::client::PolyClient> {
+        use base64::Engine;
+        let uri = server.uri();
+        Arc::new(crate::client::PolyClient::new_test_with_auth(
+            &uri,
+            &uri,
+            &uri,
+            "0x4c0883a69102937d6231471b5dbb6204fe512961708279e36e9a7e9b1b5a2d4e",
+            crate::auth::ClobAuth::new(
+                "key".into(),
+                base64::engine::general_purpose::URL_SAFE
+                    .encode(b"supersecret_32bytes_for_testing!"),
+                "pass".into(),
+            ),
+        ))
+    }
+
+    /// The exchange reporting `percent` of `m1`'s pool as the wallet's.
+    async fn share_of_m1(server: &MockServer, percent: f64) {
+        Mock::given(method("GET"))
+            .and(path("/rewards/user/percentages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "m1": percent })),
+            )
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
-    async fn a_pool_that_ends_stops_accruing_at_the_next_refresh() {
+    async fn a_quoted_market_is_judged_by_the_share_the_exchange_reports() {
+        let params = "min_income_per_day = 60.0";
+        let now = Utc::now();
+        async fn enter(server: &MockServer, rewards: &mut Box<dyn Strategy>) -> Vec<Intent> {
+            let mut first = ctx(server, Utc::now());
+            first.client = authed(server);
+            rewards.evaluate(&first).await.unwrap()
+        }
+        fn next(server: &MockServer, quotes: &[Intent]) -> TickContext {
+            let mut next = ctx(server, Utc::now() + chrono::Duration::minutes(1));
+            next.client = authed(server);
+            next.resting = resting(quotes)
+                .into_iter()
+                .map(|mut o| {
+                    o.mode = crate::engine::Mode::Live;
+                    o
+                })
+                .collect();
+            next
+        }
+
+        // Alone by the formula, $100 a day; the exchange says a quarter,
+        // $25, under the $30 it takes to stay.
+        let alone = server().await;
+        tape(&alone, now, 0.50, 3600, u64::MAX).await;
+        share_of_m1(&alone, 25.0).await;
+        let mut rewards = strategy_with(params);
+        let quotes = enter(&alone, &mut rewards).await;
+        assert_eq!(quotes.len(), 2);
+        assert!(rewards
+            .evaluate(&next(&alone, &quotes))
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            rewards.notes(),
+            ["leaving Question?: the exchange puts our share at $25.00/day, under $30.00/day"]
+        );
+
+        // Behind 2,000 shares the formula gives about $1 a day; the
+        // exchange says half, $50, and the quotes stay.
+        let deep = server_with_book(&[(0.47, 2000.0)], &[(0.53, 2000.0)]).await;
+        tape(&deep, now, 0.50, 3600, u64::MAX).await;
+        share_of_m1(&deep, 50.0).await;
+        let mut rewards = strategy_with(params);
+        let quotes = enter(&alone, &mut rewards).await;
+        assert_eq!(
+            rewards.evaluate(&next(&deep, &quotes)).await.unwrap().len(),
+            2
+        );
+        assert!(rewards.notes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pool_cut_since_the_list_was_read_is_not_entered() {
+        // The list still says $100 a day; asked alone, the pool is $1.
         let server = server().await;
-        // Asked about `m1` alone, the exchange has no pool for it any more.
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/m1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{ "rewards_config": [{ "rate_per_day": 1.0 }] }],
+                "next_cursor": "LTE=",
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy_with("min_rate_per_day = 20");
+        assert!(rewards
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// `m1`'s pool, asked alone, as listed for the first `reads` reads; the
+    /// mocks after it at a lower priority answer the rest.
+    async fn listed_for(server: &MockServer, reads: u64) {
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/m1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{ "rewards_config": [{ "rate_per_day": 100.0 }] }],
+                "next_cursor": "LTE=",
+            })))
+            .up_to_n_times(reads)
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+
+    /// `m1`'s pool, asked alone, as listed for the first `reads` reads and
+    /// ended after them.
+    async fn pool_ends_after(server: &MockServer, reads: u64) {
+        listed_for(server, reads).await;
         Mock::given(method("GET"))
             .and(path("/rewards/markets/m1"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "data": [], "next_cursor": "LTE=" })),
             )
-            .mount(&server)
+            .with_priority(3)
+            .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    async fn a_pool_that_ends_stops_accruing_at_the_next_refresh() {
+        let server = server().await;
+        // Asked about `m1` alone after the pass that chose it, the exchange
+        // has no pool for it any more.
+        pool_ends_after(&server, 1).await;
         let now = Utc::now();
         tape(&server, now, 0.50, 3600, u64::MAX).await;
         let mut rewards = strategy();
@@ -2200,14 +2375,17 @@ mod tests {
     #[tokio::test]
     async fn a_market_whose_pool_ends_is_replaced_at_the_next_tick() {
         let server = server().await;
-        // Asked alone, `m1` has no pool; the list still has it, so the
-        // pass after the refresh quotes it again.
+        // Asked alone at the refresh, `m1` has no pool; at the pass after
+        // it, the pool is back and the market is quoted again.
+        listed_for(&server, 1).await;
         Mock::given(method("GET"))
             .and(path("/rewards/markets/m1"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "data": [], "next_cursor": "LTE=" })),
             )
+            .up_to_n_times(1)
+            .with_priority(2)
             .mount(&server)
             .await;
         let now = Utc::now();
@@ -2224,8 +2402,16 @@ mod tests {
 
     #[tokio::test]
     async fn pool_sizes_that_cannot_be_refreshed_stop_accruing() {
-        // The server answers for the list, not for one market's pool.
+        // After the pass that chose it, the server answers for the list,
+        // not for one market's pool.
         let server = server().await;
+        listed_for(&server, 1).await;
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/m1"))
+            .respond_with(ResponseTemplate::new(404))
+            .with_priority(2)
+            .mount(&server)
+            .await;
         let now = Utc::now();
         tape(&server, now, 0.50, 3600, u64::MAX).await;
         let mut rewards = strategy();
@@ -2236,7 +2422,7 @@ mod tests {
             next
         };
 
-        // One failed refresh: the sizes are 16 minutes old and still used.
+        // One failed refresh: the sizes are a few minutes old and still used.
         assert_eq!(
             rewards.evaluate(&at(REFRESH_MINS + 1)).await.unwrap().len(),
             2
