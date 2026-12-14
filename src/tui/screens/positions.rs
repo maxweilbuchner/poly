@@ -12,10 +12,15 @@ use crate::tui::{is_auth_error, theme, App};
 use crate::types::{Fill, Order, OrderStatus, Position, Side};
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
+    let (top, bottom) = split_panels(
+        area.height.saturating_sub(5),
+        positions_need(app),
+        bottom_need(app),
+    );
     let chunks = Layout::vertical([
         Constraint::Length(5),
-        Constraint::Min(0),
-        Constraint::Percentage(25),
+        Constraint::Length(top),
+        Constraint::Length(bottom),
     ])
     .split(area);
 
@@ -25,6 +30,64 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         render_history(f, chunks[2], app);
     } else {
         render_orders(f, chunks[2], app);
+    }
+}
+
+// ── Panel sizing ────────────────────────────────────────────────────────────
+
+/// Splits `h` rows between the Positions panel and the bottom panel by the
+/// rows each needs to show everything: 50/50 when both fit in half, otherwise
+/// the panel needing fewer rows gets them (at most half) and the other the rest.
+fn split_panels(h: u16, top_need: u16, bottom_need: u16) -> (u16, u16) {
+    let half = h / 2;
+    let bottom = if top_need.max(bottom_need) <= half {
+        half
+    } else if bottom_need <= top_need {
+        bottom_need.min(half)
+    } else {
+        h - top_need.min(half)
+    };
+    (h - bottom, bottom)
+}
+
+/// Rows, borders included, for `n` lines inside a bordered panel.
+fn panel_rows(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX).saturating_add(2)
+}
+
+/// Rows the empty Positions/Orders panel needs: its one-line message, or the
+/// auth error paragraph (a blank line, then one line per error line).
+fn empty_panel_need(app: &App) -> u16 {
+    match &app.last_error {
+        Some(err) if !app.loading && is_auth_error(err) => {
+            panel_rows(1 + err.to_string().lines().count())
+        }
+        _ => panel_rows(1),
+    }
+}
+
+/// Rows the Positions panel needs to show every visible position.
+fn positions_need(app: &App) -> u16 {
+    if app.positions.is_empty() {
+        return empty_panel_need(app);
+    }
+    match app.visible_positions().len() {
+        0 => panel_rows(1),
+        n => panel_rows(1 + n), // column header + one line each
+    }
+}
+
+/// Rows the bottom panel (Open Orders, or History) needs to show everything.
+fn bottom_need(app: &App) -> u16 {
+    if app.positions_show_history {
+        match app.fills.len() {
+            0 => panel_rows(1),
+            n => panel_rows(1 + n), // column header + one line each
+        }
+    } else if app.orders.is_empty() {
+        empty_panel_need(app)
+    } else {
+        panel_rows(2 * app.orders.len()) // two lines each, no header
     }
 }
 
@@ -1648,5 +1711,174 @@ mod tests {
                 "{w}x{h}:\n{text}"
             );
         }
+    }
+
+    // protects: the documented split for each rule; fails_when: either panel
+    // gets a different height; no_claim: render wiring (the tests below).
+    #[test]
+    fn split_panels_follows_the_documented_cases() {
+        let cases = [
+            ((15, 3, 3), (8, 7)),   // both loading: 50/50
+            ((15, 5, 8), (5, 10)),  // Positions fitted, Orders the rest
+            ((15, 15, 3), (12, 3)), // empty Orders shrinks to its message
+            ((15, 15, 8), (8, 7)),  // both overflow: odd row to the fuller
+            ((15, 8, 15), (7, 8)),
+            ((15, 6, 6), (8, 7)),
+            ((15, 4, 203), (4, 11)),
+            ((15, 9, 9), (8, 7)), // tie that overflows: odd row to Positions
+            ((7, 10, 3), (4, 3)),
+            ((1, 5, 5), (1, 0)),
+            ((0, 5, 5), (0, 0)),
+        ];
+        for ((h, a, b), want) in cases {
+            assert_eq!(split_panels(h, a, b), want, "h={h} a={a} b={b}");
+        }
+    }
+
+    // protects: no row is lost or invented, the 6-row floor from 12 rows up,
+    // and the fuller panel's share; fails_when: any (h, needs) breaks one;
+    // no_claim: needs outside 3..=60 (all needs are at least 3).
+    #[test]
+    fn split_panels_invariants_hold_for_every_size() {
+        for h in 0..=60u16 {
+            for a in 3..=60u16 {
+                for b in 3..=60u16 {
+                    let (top, bottom) = split_panels(h, a, b);
+                    assert_eq!(top + bottom, h, "h={h} a={a} b={b}");
+                    if h >= 12 {
+                        assert!(top >= a.min(6) && bottom >= b.min(6), "h={h} a={a} b={b}");
+                    }
+                    let fuller = if a >= b { top } else { bottom };
+                    assert!(fuller >= h / 2, "h={h} a={a} b={b}");
+                    if a.max(b) > h / 2 {
+                        assert!(fuller >= h - h / 2, "h={h} a={a} b={b}");
+                    }
+                }
+            }
+        }
+    }
+
+    // protects: each need matches what its render branch draws; fails_when:
+    // a state's need drifts from its drawn height; no_claim: wrapped text.
+    #[test]
+    fn panel_needs_match_what_each_state_draws() {
+        let mut app = crate::tui::test_app();
+        assert_eq!((positions_need(&app), bottom_need(&app)), (3, 3));
+        app.loading = true;
+        assert_eq!((positions_need(&app), bottom_need(&app)), (3, 3));
+
+        // "missing key" + the hint line, under a blank line: 3 inner rows.
+        app.loading = false;
+        app.last_error = Some(crate::error::AppError::Auth("missing key".into()));
+        assert_eq!((positions_need(&app), bottom_need(&app)), (5, 5));
+        app.last_error = Some(crate::error::AppError::Network("down".into()));
+        assert_eq!((positions_need(&app), bottom_need(&app)), (3, 3));
+
+        let mut app = app_with_positions();
+        app.orders = (0..3)
+            .map(|i| order(&format!("Order market {i}")))
+            .collect();
+        assert_eq!((positions_need(&app), bottom_need(&app)), (5, 8));
+
+        app.positions = vec![settled_loss("a"), settled_loss("b")];
+        assert_eq!(positions_need(&app), 3);
+
+        let mut app = app_with_history();
+        assert_eq!(bottom_need(&app), 5);
+        app.fills.clear();
+        assert_eq!(bottom_need(&app), 3);
+    }
+
+    fn order(market: &str) -> Order {
+        Order {
+            id: market.to_string(),
+            asset_id: String::new(),
+            side: Side::Buy,
+            price: 0.5,
+            original_size: 10.0,
+            size_matched: 0.0,
+            status: OrderStatus::Live,
+            outcome: "Yes".to_string(),
+            market: market.to_string(),
+            created_at: String::new(),
+        }
+    }
+
+    // At 80×24 the tab spans rows 2-21: summary 2-6, panels from row 7 on.
+
+    // protects: every open order is visible when Positions has few rows;
+    // fails_when: Orders keeps a fixed slot that hides the 2nd and 3rd order;
+    // no_claim: other terminal sizes.
+    #[test]
+    fn few_positions_leave_room_for_every_order() {
+        let mut app = app_with_positions();
+        app.orders = (1..=3)
+            .map(|i| order(&format!("Order market {i}")))
+            .collect();
+        let rows = window_rows(&mut app, 80, 24);
+        let text = rows.join("\n");
+        assert!(rows[12].contains("Open Orders"), "{text}");
+        for cell in [
+            "Order market 1",
+            "Order market 2",
+            "Order market 3",
+            "Brisbane 3",
+            "ground beef",
+        ] {
+            assert!(text.contains(cell), "missing {cell}:\n{text}");
+        }
+    }
+
+    // protects: an empty Orders panel shrinks to its message and Positions
+    // gets the rest; fails_when: the empty panel keeps blank rows or vanishes;
+    // no_claim: the loading and error messages (same height, tested above).
+    #[test]
+    fn empty_orders_panel_shrinks_to_its_message() {
+        let mut app = app_with_positions();
+        let first = app.positions[0].clone();
+        app.positions = (1..=12)
+            .map(|i| Position {
+                market_question: format!("Position market {i:02}"),
+                ..first.clone()
+            })
+            .collect();
+        let rows = window_rows(&mut app, 80, 24);
+        let text = rows.join("\n");
+        assert!(rows[19].contains("Open Orders"), "{text}");
+        assert!(rows[20].contains("No open orders."), "{text}");
+        let listed = rows
+            .iter()
+            .filter(|r| r.contains("Position market"))
+            .count();
+        assert_eq!(listed, 9, "{text}");
+    }
+
+    // protects: History is sized by the same rule; fails_when: one position
+    // keeps more than its 4 rows while 200 fills wait; no_claim: Orders.
+    #[test]
+    fn long_history_takes_what_positions_does_not_need() {
+        let mut app = app_with_history();
+        app.positions.truncate(1);
+        let one = app.fills[0].clone();
+        app.fills = vec![one; 200];
+        let rows = window_rows(&mut app, 80, 24);
+        let text = rows.join("\n");
+        assert!(rows[7].contains("Positions"), "{text}");
+        assert!(rows[9].contains("Brisbane 3"), "{text}");
+        assert!(rows[11].contains("History"), "{text}");
+    }
+
+    // protects: while loading both panels show it, split 50/50; fails_when:
+    // either message is hidden or the split is uneven; no_claim: real fetches.
+    #[test]
+    fn loading_splits_the_panels_evenly() {
+        let mut app = crate::tui::test_app();
+        app.loading = true;
+        let rows = window_rows(&mut app, 80, 24);
+        let text = rows.join("\n");
+        assert!(rows[7].contains("Positions"), "{text}");
+        assert!(rows[8].contains("Loading…"), "{text}");
+        assert!(rows[15].contains("Open Orders"), "{text}");
+        assert!(rows[16].contains("Loading…"), "{text}");
     }
 }
