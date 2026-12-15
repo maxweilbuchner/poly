@@ -30,10 +30,13 @@ pub struct Watch {
 
 impl Watch {
     /// Why `price` (a trade, or the midpoint) is a danger to the quotes:
-    /// it is more than halfway from the anchor to either of them.
+    /// it is more than halfway from the anchor to the quote on its side.
+    /// A queue can push one quote further out than the other, so each side
+    /// has its own halfway mark.
     fn danger(&self, what: &str, price: f64) -> Option<String> {
-        let limit = (self.ask - self.bid) / 4.0;
-        ((price - self.anchor).abs() > limit + 1e-9)
+        let low = (self.anchor + self.bid) / 2.0;
+        let high = (self.anchor + self.ask) / 2.0;
+        (price < low - 1e-9 || price > high + 1e-9)
             .then(|| format!("{what} at {price:.3}, quoted around {:.3}", self.anchor))
     }
 
@@ -354,6 +357,23 @@ mod tests {
         let g = guard();
         g.handle(&trade("no", 0.45), now);
         assert_eq!(g.take_trips().len(), 1);
+    }
+
+    #[test]
+    fn each_side_trips_halfway_to_its_own_quote() {
+        // A queue pushed the bid out: 4¢ under the anchor, the ask 1¢ over.
+        let g = Guard::default();
+        g.set(vec![Watch {
+            anchor: 0.84,
+            bid: 0.80,
+            ask: 0.85,
+            ..watch()
+        }]);
+        for (price, trips) in [(0.825, false), (0.815, true), (0.844, false), (0.846, true)] {
+            g.state.lock().unwrap().quiet.clear();
+            g.handle(&trade("yes", price), Utc::now());
+            assert_eq!(!g.take_trips().is_empty(), trips, "a trade at {price}");
+        }
     }
 
     #[test]

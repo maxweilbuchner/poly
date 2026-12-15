@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The `rewards` quote guard no longer pulls quotes over a price moving away from them.** When `min_queue_ahead` pushed one quote further out than the other, the guard measured both sides against the narrower one, so a midpoint drifting towards the far quote tripped it every two minutes and kept the market almost unquoted. Each side now trips halfway to its own quote.
+
 ## [0.13.0] - 2026-12-14
 
 ### Added
