@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **An idle `rewards` book says what a market must pay to enter.** When a pass finds nothing to quote, the engine log now gives the entry floor it applied, as in "no market qualifies (entry floor $1.00/day)", so a quiet morning before the late-day rescue reads as a choice rather than a stall.
+
 ### Fixed
 - **The `rewards` quote guard no longer pulls quotes over a price moving away from them.** When `min_queue_ahead` pushed one quote further out than the other, the guard measured both sides against the narrower one, so a midpoint drifting towards the far quote tripped it every two minutes and kept the market almost unquoted. Each side now trips halfway to its own quote.
 

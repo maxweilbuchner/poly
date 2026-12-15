@@ -1050,8 +1050,14 @@ impl Strategy for Rewards {
                 // Otherwise a book with nothing to quote is silent until it
                 // looks again.
                 if let Some(at) = self.next_select.filter(|_| none) {
+                    let floor = self.floor(ctx, false);
+                    let floor = if floor > 0.0 {
+                        format!(" (entry floor ${floor:.2}/day)")
+                    } else {
+                        String::new()
+                    };
                     self.notes.push(format!(
-                        "no market qualifies; looking again at {}",
+                        "no market qualifies{floor}; looking again at {}",
                         at.with_timezone(&chrono::Local).format("%H:%M")
                     ));
                 }
@@ -2208,6 +2214,14 @@ mod tests {
             .await
             .unwrap();
         assert!(rewards.notes().is_empty());
+        // With an entry floor, it says which.
+        let mut rewards = strategy_with("min_income_per_day = 1.0");
+        rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        let notes = rewards.notes();
+        assert!(
+            notes[0].starts_with("no market qualifies (entry floor $1.00/day); looking again at "),
+            "{notes:?}"
+        );
     }
 
     #[tokio::test]
