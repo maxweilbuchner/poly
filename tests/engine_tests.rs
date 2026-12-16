@@ -1176,6 +1176,28 @@ async fn a_cancel_the_exchange_refuses_leaves_a_live_order_open() {
 }
 
 #[tokio::test]
+async fn an_order_the_exchange_invalidated_is_closed_at_once() {
+    // The exchange voided a resting order on 2026-12-16 (likely as the
+    // wallet's cash fell short): its status read INVALID and a cancel
+    // found no order.
+    let h = Harness::quoting_live().await;
+    h.order_reads("INVALID", 0.0, 1, None).await;
+    h.cancels_answer(serde_json::json!({
+        "canceled": [],
+        "not_canceled": { "0xlive": "order can't be found - already canceled or matched" }
+    }))
+    .await;
+    let s = Scripted::new(vec![Ok(vec![])]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert!(h.live_resting("a").is_empty());
+    assert!(h.logged("a: Yes BUY closed on the exchange"));
+    assert!(!h.logged("could not cancel"));
+}
+
+#[tokio::test]
 async fn a_live_quote_of_unknown_fate_takes_the_strategy_off_live() {
     let h = Harness::start(None).await;
     h.exchange_answers(200, serde_json::json!({ "success": true }))

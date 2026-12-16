@@ -3023,7 +3023,9 @@ fn parse_order_status(s: Option<&str>) -> OrderStatus {
     match s {
         Some("LIVE" | "OPEN") => OrderStatus::Live,
         Some("MATCHED" | "FILLED") => OrderStatus::Filled,
-        Some("CANCELED" | "CANCELLED") => OrderStatus::Cancelled,
+        // INVALID: the exchange voided it (seen when the wallet's cash fell
+        // short); it is as gone as a cancelled one.
+        Some("CANCELED" | "CANCELLED" | "INVALID") => OrderStatus::Cancelled,
         _ => OrderStatus::Unknown,
     }
 }
