@@ -362,13 +362,15 @@ fn sellable(shares: f64, price: f64) -> Option<f64> {
 }
 
 /// Where to offer shares bought at `bought_at` into `book` (others' orders
-/// only): at the best ask, the market's own price, and once they have been
-/// held `EXIT_AFTER_HOURS`, at the best bid when that is within
+/// only): at the best bid when it is at most `EXIT_NOW_SPREAD` under the
+/// ask, a cent a share at most, which frees the cash at once; otherwise at the best ask, the market's own price, and once they have
+/// been held `EXIT_AFTER_HOURS`, at the best bid when that is within
 /// `EXIT_MAX_DISCOUNT` of the midpoint. `None` when nobody else offers.
 fn exit_price(book: &OrderBook, bought_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<f64> {
     let ask = book.asks.first()?.price;
     let held_long = now - bought_at >= chrono::Duration::hours(EXIT_AFTER_HOURS);
     match book.bids.first() {
+        Some(bid) if ask - bid.price <= EXIT_NOW_SPREAD + 1e-9 => Some(bid.price),
         Some(bid) if held_long && (ask - bid.price) / 2.0 <= EXIT_MAX_DISCOUNT + 1e-9 => {
             Some(bid.price)
         }
@@ -517,6 +519,8 @@ const MOVE_WINDOW_HOURS: i64 = 72;
 const EXIT_AFTER_HOURS: i64 = 24;
 /// How far under the midpoint the bid may be for them to go at it.
 const EXIT_MAX_DISCOUNT: f64 = 0.03;
+/// A spread this narrow sends them to the bid at once: a cent a share.
+const EXIT_NOW_SPREAD: f64 = 0.01;
 /// The exchange's smallest order, in shares and in USD: holdings below
 /// either are not offered back.
 const MIN_ORDER_SHARES: f64 = 5.0;
@@ -2110,6 +2114,9 @@ mod tests {
         assert_eq!(exit_price(&wide, old, now), Some(0.50));
         // Nobody offers: no price to go by.
         assert_eq!(exit_price(&book(&[(0.48, 100.0)], &[]), old, now), None);
+        // A cent apart, the bid costs at most a cent a share: at once.
+        let cent = book(&[(0.37, 900.0)], &[(0.38, 600.0)]);
+        assert_eq!(exit_price(&cent, fresh, now), Some(0.37));
     }
 
     fn holding(token: &str, condition_id: &str, shares: f64, hours: i64) -> Holding {
