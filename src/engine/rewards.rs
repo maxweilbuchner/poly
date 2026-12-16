@@ -618,7 +618,14 @@ impl Rewards {
         let (mut bid, mut ask) =
             quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
                 .ok_or("no quote fits the tick")?;
-        if let Some(times) = self.params.min_queue_ahead {
+        // The queue guards buys against a sweep. While shares are offered
+        // back the market has no buy, and the sell is meant to fill.
+        let held = |token: &str, price: f64| {
+            let shares = ctx.held.get(token).copied().unwrap_or(0.0);
+            sellable(shares, price).filter(|_| self.params.recycle_fills)
+        };
+        let selling = held(&q.first().0, ask).is_some() || held(&q.second().0, 1.0 - bid).is_some();
+        if let Some(times) = self.params.min_queue_ahead.filter(|_| !selling) {
             let burst = |down| {
                 self.params.queue_burst_hours.map_or(0.0, |hours| {
                     let since = ctx.now.timestamp() - (hours * 3600.0) as i64;
@@ -2359,11 +2366,11 @@ mod tests {
         let server = server_with_book(&[(0.47, 100.0)], &[(0.49, 100.0)]).await;
         let now = Utc::now();
         tape(&server, now, 0.51, 3600, u64::MAX).await;
-        let quotes = |token: &str| {
+        let quotes = |token: &str, params: &'static str| {
             let mut at = ctx(&server, now);
             at.held = [(token.to_string(), 20.0)].into();
             async move {
-                strategy_with("min_income_per_day = 0.01\nrecycle_fills = true")
+                strategy_with(params)
                     .evaluate(&at)
                     .await
                     .unwrap()
@@ -2372,17 +2379,26 @@ mod tests {
                     .collect::<Vec<_>>()
             }
         };
-        // Holding Yes: its ask is the sell, and no Yes buy goes on below it
-        // to add to the position while the price falls.
-        assert_eq!(
-            quotes("m1-yes").await,
-            [("m1-yes".to_string(), Side::Sell, 0.51)]
-        );
-        // Holding No: likewise, the sell sits at one minus the bid.
-        assert_eq!(
-            quotes("m1-no").await,
-            [("m1-no".to_string(), Side::Sell, 0.55)]
-        );
+        // A queue of 1,000 wanted ahead, which neither 100-share side holds:
+        // it guards buys, and a sell is meant to fill, so it does not apply.
+        for params in [
+            "min_income_per_day = 0.01\nrecycle_fills = true",
+            "min_income_per_day = 0.01\nrecycle_fills = true\nmin_queue_ahead = 50",
+        ] {
+            // Holding Yes: its ask is the sell, and no Yes buy goes on below
+            // it to add to the position while the price falls.
+            assert_eq!(
+                quotes("m1-yes", params).await,
+                [("m1-yes".to_string(), Side::Sell, 0.51)],
+                "{params}"
+            );
+            // Holding No: likewise, the sell sits at one minus the bid.
+            assert_eq!(
+                quotes("m1-no", params).await,
+                [("m1-no".to_string(), Side::Sell, 0.55)],
+                "{params}"
+            );
+        }
     }
 
     #[tokio::test]
