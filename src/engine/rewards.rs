@@ -79,6 +79,10 @@ struct Params {
     /// orders at its price or better, moving it further out where needed: a
     /// sweep fills them first. Unset: no check.
     min_queue_ahead: Option<f64>,
+    /// With `min_queue_ahead`, also sit each quote behind the largest burst
+    /// of trades that hit its side of the book in this many hours: one
+    /// that size again would otherwise reach it. Unset: no check.
+    queue_burst_hours: Option<f64>,
     /// Never quote a market again, nor any of its event, once one of its
     /// fills stood this many USD a share against us an hour later: the
     /// fill was someone who knew better. Unset: no check.
@@ -107,6 +111,7 @@ impl Default for Params {
             guard: false,
             max_move_frac: None,
             min_queue_ahead: None,
+            queue_burst_hours: None,
             max_markout_loss: None,
             day_target_usd: None,
         }
@@ -137,6 +142,7 @@ impl Params {
             ("max_move_frac", self.max_move_frac),
             ("day_target_usd", self.day_target_usd),
             ("min_queue_ahead", self.min_queue_ahead),
+            ("queue_burst_hours", self.queue_burst_hours),
             ("max_markout_loss", self.max_markout_loss),
         ];
         for (name, v) in optional {
@@ -257,6 +263,36 @@ fn behind(levels: &[PriceLevel], need: f64) -> Option<f64> {
         ahead += l.size;
         (ahead >= need - 1e-9).then_some(l.price)
     })
+}
+
+/// The largest burst of trades that hit one side of the book since `since`
+/// (epoch seconds): on the bids (`down`: sales of `first`, or buys of the
+/// other outcome, matched against a bid for `first`) or on the asks, trades
+/// less than `BURST_SECS` apart added up — one taker sweeping the book, or
+/// several, faster than a quote can be taken off.
+fn largest_burst(trades: &[Trade], first: &str, down: bool, since: u64) -> f64 {
+    let mut hits: Vec<(u64, f64)> = trades
+        .iter()
+        .filter(|t| t.timestamp >= since)
+        .filter_map(|t| {
+            let hits_bids = matches!(
+                (t.token_id == first, t.side?),
+                (true, Side::Sell) | (false, Side::Buy)
+            );
+            (hits_bids == down).then_some((t.timestamp, t.size))
+        })
+        .collect();
+    hits.sort_by_key(|&(ts, _)| ts);
+    let (mut largest, mut run, mut last) = (0.0_f64, 0.0, None);
+    for (ts, size) in hits {
+        if last.is_some_and(|last| ts - last > BURST_SECS) {
+            run = 0.0;
+        }
+        run += size;
+        last = Some(ts);
+        largest = largest.max(run);
+    }
+    largest
 }
 
 /// The market's last traded price in terms of `first_token`, if a trade
@@ -534,6 +570,8 @@ const MOVE_WINDOW_HOURS: i64 = 72;
 const EXIT_AFTER_HOURS: i64 = 24;
 /// How far under the midpoint the bid may be for them to go at it.
 const EXIT_MAX_DISCOUNT: f64 = 0.03;
+/// Trades closer together than this make one burst (`largest_burst`).
+const BURST_SECS: u64 = 2;
 /// What the spread and the taker fee may cost a share for them to go at
 /// the bid at once: a cent's spread at a fee of up to about 2%.
 const EXIT_NOW_COST: f64 = 0.015;
@@ -571,6 +609,7 @@ impl Rewards {
         &self,
         q: &Quoted,
         book: &OrderBook,
+        trades: &[Trade],
         ctx: &TickContext,
         staying: bool,
         live_share: Option<f64>,
@@ -580,10 +619,17 @@ impl Rewards {
             quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
                 .ok_or("no quote fits the tick")?;
         if let Some(times) = self.params.min_queue_ahead {
+            let burst = |down| {
+                self.params.queue_burst_hours.map_or(0.0, |hours| {
+                    let since = ctx.now.timestamp() - (hours * 3600.0) as i64;
+                    largest_burst(trades, &q.first().0, down, since.max(0) as u64)
+                })
+            };
             let need = times * m.min_size;
-            let shallow = || format!("less than {need:.0} shares ahead of a quote");
-            bid = bid.min(behind(&book.bids, need).ok_or_else(shallow)?);
-            ask = ask.max(behind(&book.asks, need).ok_or_else(shallow)?);
+            let (need_bid, need_ask) = (need.max(burst(true)), need.max(burst(false)));
+            let shallow = |need: f64| format!("less than {need:.0} shares ahead of a quote");
+            bid = bid.min(behind(&book.bids, need_bid).ok_or_else(|| shallow(need_bid))?);
+            ask = ask.max(behind(&book.asks, need_ask).ok_or_else(|| shallow(need_ask))?);
         }
         let crosses = book.asks.first().is_some_and(|l| l.price <= bid)
             || book.bids.first().is_some_and(|l| l.price >= ask);
@@ -729,7 +775,7 @@ impl Rewards {
         let income = if quoted {
             f64::INFINITY
         } else {
-            match self.quotes(&q, &others, ctx, false, None) {
+            match self.quotes(&q, &others, &trades, ctx, false, None) {
                 Ok((_, _, income)) => income,
                 Err(_) => return Ok(None),
             }
@@ -1183,9 +1229,9 @@ impl Strategy for Rewards {
                 // Follow the midpoint, but not every wiggle: requote only
                 // once it has moved half the quoting distance.
                 // A tape that cannot be read leaves the anchor where it is.
-                if let Some(trades) = trades {
+                if let Some(trades) = &trades {
                     let Some(last) = fair_value(
-                        &trades,
+                        trades,
                         &q.first().0,
                         ctx.now.timestamp(),
                         self.params.max_anchor_age_days,
@@ -1205,7 +1251,14 @@ impl Strategy for Rewards {
                         q.anchor = latest;
                     }
                 }
-                let (bid, ask) = match self.quotes(&q, &book, ctx, true, reported) {
+                let (bid, ask) = match self.quotes(
+                    &q,
+                    &book,
+                    trades.as_deref().unwrap_or(&[]),
+                    ctx,
+                    true,
+                    reported,
+                ) {
                     Ok((bid, ask, _)) => (bid, ask),
                     Err(reason) => {
                         // Out until the next pass.
@@ -1822,6 +1875,83 @@ mod tests {
                 .unwrap();
             assert!(quotes.is_empty(), "{asks:?}");
         }
+    }
+
+    fn print(token: &str, side: Side, size: f64, timestamp: u64) -> Trade {
+        Trade {
+            token_id: token.into(),
+            timestamp,
+            price: 0.5,
+            size,
+            side: Some(side),
+        }
+    }
+
+    #[test]
+    fn a_burst_is_one_sides_trades_seconds_apart_added_up() {
+        let trades = [
+            // Hitting the bids: Yes sold, and No bought (a Yes bid matched).
+            print("y", Side::Sell, 60.0, 1000),
+            print("n", Side::Buy, 40.0, 1001),
+            print("y", Side::Sell, 7.0, 1002),
+            // An ask taken in between belongs to the other side's bursts.
+            print("y", Side::Buy, 500.0, 1001),
+            // Three seconds on: a new burst.
+            print("y", Side::Sell, 100.0, 1005),
+            // Before the window.
+            print("y", Side::Sell, 900.0, 10),
+        ];
+        assert_eq!(largest_burst(&trades, "y", true, 100), 107.0);
+        assert_eq!(largest_burst(&trades, "y", true, 0), 900.0);
+        assert_eq!(largest_burst(&trades, "y", false, 100), 500.0);
+        assert_eq!(largest_burst(&[], "y", true, 0), 0.0);
+    }
+
+    #[tokio::test]
+    async fn a_quote_sits_behind_the_largest_recent_burst_on_its_side() {
+        let bids = [(0.47, 500.0), (0.46, 400.0), (0.44, 500.0)];
+        let server = server_with_book(&bids, &[(0.49, 1000.0)]).await;
+        let now = Utc::now();
+        let at = |ago: i64| (now.timestamp() - ago) as u64;
+        let prints = |trades: &[(&str, &str, f64, f64, u64)]| {
+            trades
+                .iter()
+                .map(|&(token, side, price, size, timestamp)| {
+                    serde_json::json!({ "side": side, "token_id": token, "condition_id": "m1",
+                        "price": price, "size": size, "timestamp": timestamp })
+                })
+                .collect::<Vec<_>>()
+        };
+        // Newest first: a small print at 0.48, a 1,100-share sale of Yes ten
+        // minutes ago, and a bigger one two days ago, out of the window.
+        let tape = prints(&[
+            ("m1-yes", "BUY", 0.48, 5.0, at(60)),
+            ("m1-yes", "SELL", 0.46, 400.0, at(599)),
+            ("m1-yes", "SELL", 0.47, 700.0, at(600)),
+            ("m1-yes", "SELL", 0.40, 5000.0, at(2 * 86_400)),
+        ]);
+        Mock::given(method("GET"))
+            .and(path("/v2/trades"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": tape })),
+            )
+            .mount(&server)
+            .await;
+        let prices = |quotes: Vec<Intent>| quotes.iter().map(|q| q.limit_price).collect::<Vec<_>>();
+        let base = "min_queue_ahead = 5\nmin_income_per_day = 0.01";
+        // 100 shares ahead are enough at 0.47 already.
+        let plain = strategy_with(base)
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap();
+        assert!(prices(plain)[0] > 0.44);
+        // Behind 1,100: 900 down to 0.46, so out to 0.44. Nothing that size
+        // took the asks: that side keeps its 100.
+        let quotes = strategy_with(&format!("{base}\nqueue_burst_hours = 24"))
+            .evaluate(&ctx(&server, now))
+            .await
+            .unwrap();
+        assert_eq!(prices(quotes), [0.44, 0.49]);
     }
 
     fn rewards_with(params: &str) -> Rewards {

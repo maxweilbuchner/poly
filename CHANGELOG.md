@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`rewards` can sit behind the largest recent sweep.** With `queue_burst_hours` (alongside `min_queue_ahead`), each quote also rests behind as many shares as the largest burst of trades that hit its side of the book in that many hours, so a market whose book gets swept in big chunks is quoted further out, or left. On three days of trades across the 278 markets the pilot could quote, 24 hours cut fills by about two thirds for the same income per quoted market, and it would have kept the pilot out of all three of its losing fills since the queue rule.
+
 ### Changed
 - **A recycling `rewards` book no longer buys more of what it is already offering back.** While filled shares rest as one side of the quote, the other side's buy stays off, so a price sliding through the quotes fills one side once rather than again at each lower level. The market scores at a third of a two-sided quote until the shares are sold.
 - **A `rewards` book sells shares from a dropped market at once when that is cheap.** Where the spread plus the market's taker fee on a sale at the bid cost at most 1.5¢ a share, it sells at the bid straight away instead of waiting 24 hours at the ask, so a fill no longer ties up the cash a second market needs for a day. Wider or high-fee books keep the old rule.
