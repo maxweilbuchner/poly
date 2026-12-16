@@ -421,6 +421,8 @@ pub struct Holding {
     pub outcome: String,
     pub label: String,
     pub shares: f64,
+    /// What a share cost on average, over the buys still held to settle.
+    pub cost: f64,
     /// The strategy's latest buy of the token.
     pub bought_at: DateTime<Utc>,
 }
@@ -430,7 +432,9 @@ pub fn holdings(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resu
     let mut stmt = conn.prepare(
         "SELECT token_id, MAX(condition_id), MAX(event_slug), MAX(outcome), MAX(label),
                 SUM(CASE side WHEN 'BUY' THEN size ELSE -size END) AS held,
-                MAX(CASE side WHEN 'BUY' THEN ts END)
+                MAX(CASE side WHEN 'BUY' THEN ts END),
+                SUM(CASE side WHEN 'BUY' THEN price * size END)
+                    / SUM(CASE side WHEN 'BUY' THEN size END)
          FROM fills
          WHERE strategy = ?1 AND mode = ?2 AND settled_at IS NULL
          GROUP BY token_id HAVING held > 1e-9",
@@ -444,6 +448,7 @@ pub fn holdings(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Resu
             outcome: r.get(3)?,
             label: r.get(4)?,
             shares: r.get(5)?,
+            cost: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
             bought_at: bought
                 .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
                 .map_or(DateTime::UNIX_EPOCH, |ts| ts.with_timezone(&Utc)),

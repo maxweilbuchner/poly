@@ -1326,7 +1326,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
         let now = Utc::now();
-        let fill = |token: &str, side, size: f64, hours_ago: i64| {
+        let fill = |token: &str, side, size: f64, price: f64, hours_ago: i64| {
             let intent = Intent {
                 token_id: token.into(),
                 condition_id: "c".into(),
@@ -1350,14 +1350,14 @@ mod tests {
                 None,
             )
             .unwrap();
-            ledger::record_fill(&conn, id, "book", Mode::Live, &intent, at, 0.5, size, 0.0)
+            ledger::record_fill(&conn, id, "book", Mode::Live, &intent, at, price, size, 0.0)
                 .unwrap();
         };
-        fill("held", Side::Buy, 20.0, 30);
-        fill("held", Side::Buy, 10.0, 5);
-        fill("held", Side::Sell, 12.0, 2);
-        fill("flat", Side::Buy, 20.0, 3);
-        fill("flat", Side::Sell, 20.0, 1);
+        fill("held", Side::Buy, 20.0, 0.50, 30);
+        fill("held", Side::Buy, 10.0, 0.80, 5);
+        fill("held", Side::Sell, 12.0, 0.70, 2);
+        fill("flat", Side::Buy, 20.0, 0.50, 3);
+        fill("flat", Side::Sell, 20.0, 0.50, 1);
 
         let held = ledger::holdings(&conn, "book", Mode::Live).unwrap();
         assert_eq!(held.len(), 1);
@@ -1371,6 +1371,8 @@ mod tests {
             ("held", "c", "Question? — Yes")
         );
         assert!((h.shares - 18.0).abs() < 1e-9);
+        // The buys' average price: (20 × 0.50 + 10 × 0.80) / 30.
+        assert!((h.cost - 0.60).abs() < 1e-9, "{}", h.cost);
         let since = (now - h.bought_at).num_minutes();
         assert!((5 * 60 - 1..=5 * 60 + 1).contains(&since), "{since}");
         assert!(ledger::holdings(&conn, "book", Mode::Paper)

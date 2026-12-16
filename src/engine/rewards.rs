@@ -397,27 +397,66 @@ fn sellable(shares: f64, price: f64) -> Option<f64> {
     (shares >= MIN_ORDER_SHARES && shares * price >= MIN_ORDER_USD).then_some(shares)
 }
 
-/// Where to offer shares bought at `bought_at` into `book` (others' orders
-/// only): at the best bid when the spread and the taker fee at `fee_rate`
-/// together cost at most `EXIT_NOW_COST` a share, which frees the cash at
-/// once; otherwise at the best ask, the market's own price, and once they
-/// have been held `EXIT_AFTER_HOURS`, at the best bid when that is within
-/// `EXIT_MAX_DISCOUNT` of the midpoint. `None` when nobody else offers.
-fn exit_price(
+/// Where to offer held shares that cost `cost` a share on average, the
+/// latest bought at `bought_at`, into `book`: others' orders, in the held
+/// outcome's own prices.
+///
+/// The offer starts at cost, not at the market: a sweep that filled us
+/// usually overshoots, and the price tends to come back, so an offer that
+/// follows the price down sells at the dip (2026-12-16 replay of 116 fills:
+/// about 30¢ a fill better). From `EXIT_HOLD_HOURS` it comes down
+/// `EXIT_DECAY_PER_HOUR`, so the cash is not locked for good. It is never
+/// under the market's own offer — `market` where given (a quoted market's
+/// fair price plus a little), else the best ask — nor on or under the best
+/// bid.
+///
+/// The best bid is taken at once, as a taker at `fee_rate`, when it is
+/// within `EXIT_MAX_DISCOUNT` of the midpoint and clears the floor after
+/// the fee, or, however low, once the shares have been held
+/// `EXIT_STOP_HOURS`. `None` when there is no price to go by.
+fn offer_price(
     book: &OrderBook,
-    fee_rate: f64,
+    tick: f64,
+    cost: f64,
     bought_at: DateTime<Utc>,
     now: DateTime<Utc>,
+    fee_rate: f64,
+    market: Option<f64>,
 ) -> Option<f64> {
-    let ask = book.asks.first()?.price;
-    let held_long = now - bought_at >= chrono::Duration::hours(EXIT_AFTER_HOURS);
-    let cost = |bid: f64| ask - bid + fee_rate * bid * (1.0 - bid);
-    match book.bids.first() {
-        Some(bid) if cost(bid.price) <= EXIT_NOW_COST + 1e-9 => Some(bid.price),
-        Some(bid) if held_long && (ask - bid.price) / 2.0 <= EXIT_MAX_DISCOUNT + 1e-9 => {
-            Some(bid.price)
+    let hours = (now - bought_at).num_seconds() as f64 / 3600.0;
+    let floor = cost - EXIT_DECAY_PER_HOUR * (hours - EXIT_HOLD_HOURS).max(0.0);
+    let (bid, ask) = (
+        book.bids.first().map(|l| l.price),
+        book.asks.first().map(|l| l.price),
+    );
+    if let (Some(bid), Some(ask)) = (bid, ask) {
+        let fee = fee_rate * bid * (1.0 - bid);
+        let close = (ask - bid) / 2.0 <= EXIT_MAX_DISCOUNT + 1e-9;
+        if close && (bid - fee >= floor - 1e-9 || hours >= EXIT_STOP_HOURS) {
+            return Some(bid);
         }
-        _ => Some(ask),
+    }
+    let market = market.or(ask)?;
+    let price = market.max(floor).max(bid.map_or(0.0, |bid| bid + tick));
+    let on_tick = ((price / tick - 1e-9).ceil() * tick * 1e6).round() / 1e6;
+    (on_tick < 1.0).then_some(on_tick)
+}
+
+/// `book` in the other outcome's prices: its bids are this one's asks.
+fn flipped(book: &OrderBook) -> OrderBook {
+    let flip = |levels: &[PriceLevel]| {
+        levels
+            .iter()
+            .map(|l| PriceLevel {
+                price: ((1.0 - l.price) * 1e6).round() / 1e6,
+                size: l.size,
+            })
+            .collect()
+    };
+    OrderBook {
+        token_id: String::new(),
+        bids: flip(&book.asks),
+        asks: flip(&book.bids),
     }
 }
 
@@ -445,7 +484,8 @@ async fn exits(ctx: &TickContext, quoted: &HashSet<&str>) -> Vec<Intent> {
             let book = without_own(book.ok()?, &h.token_id, "", &ctx.resting);
             // An unknown fee is taken high, so the bid is not taken blind.
             let fee_rate = fee.ok().flatten().unwrap_or(EXIT_UNKNOWN_FEE_RATE);
-            let price = exit_price(&book, fee_rate, h.bought_at, ctx.now)?;
+            // The tick is unknown here: a cent is on every market's grid.
+            let price = offer_price(&book, 0.01, h.cost, h.bought_at, ctx.now, fee_rate, None)?;
             Some(Intent {
                 token_id: h.token_id.clone(),
                 condition_id: h.condition_id.clone(),
@@ -565,16 +605,20 @@ const MAX_RATE_AGE_MINS: i64 = 30;
 const MAX_ACCRUAL_MINS: f64 = 2.0;
 /// How far back `max_move_frac` looks at the hourly price.
 const MOVE_WINDOW_HOURS: i64 = 72;
-/// How long shares in a market no longer quoted are offered at the ask
-/// before they go at the bid.
-const EXIT_AFTER_HOURS: i64 = 24;
-/// How far under the midpoint the bid may be for them to go at it.
+/// How long held shares are offered at no less than their cost.
+const EXIT_HOLD_HOURS: f64 = 12.0;
+/// How fast the offer comes down after that, a share an hour.
+const EXIT_DECAY_PER_HOUR: f64 = 0.01;
+/// After this long held shares go at a close bid, whatever they cost.
+const EXIT_STOP_HOURS: f64 = 48.0;
+/// How far over its fair price (the quote's anchor) a quoted market offers
+/// held shares, as a share of its max spread: inside the quote's own ask,
+/// to score more.
+const EXIT_INSIDE_FRAC: f64 = 0.2;
+/// How far under the midpoint the bid may be for held shares to go at it.
 const EXIT_MAX_DISCOUNT: f64 = 0.03;
 /// Trades closer together than this make one burst (`largest_burst`).
 const BURST_SECS: u64 = 2;
-/// What the spread and the taker fee may cost a share for them to go at
-/// the bid at once: a cent's spread at a fee of up to about 2%.
-const EXIT_NOW_COST: f64 = 0.015;
 /// The fee rate assumed where the market's is unknown, as the broker does.
 const EXIT_UNKNOWN_FEE_RATE: f64 = 0.05;
 /// The exchange's smallest order, in shares and in USD: holdings below
@@ -1279,26 +1323,54 @@ impl Strategy for Rewards {
                     "rate_per_day": m.rate_per_day,
                 });
                 // Each side is a buy, or — recycling — a sell of the shares
-                // held of the other outcome, which sits on the book at the
-                // same price: the bid on the first is a sell of the second
-                // at 1 − bid, the ask on it a sell of the first.
+                // held of the other outcome: the bid on the first is a sell
+                // of the second, the ask on it a sell of the first, offered
+                // from what they cost (`offer_price`; shares the ledger has
+                // no cost for go at the quote's own price, 1 − bid or ask).
                 // Holdings too small for an order of their own stay held.
                 // While shares are offered back, the other side's buy stays
                 // off: it would add to them, lower each time the price falls.
-                let held = |token: &str, price: f64| {
-                    let shares = ctx.held.get(token).copied().unwrap_or(0.0);
-                    sellable(shares, price).filter(|_| self.params.recycle_fills)
-                };
                 let (first, second) = (&m.tokens[0], &m.tokens[1]);
-                let (held_second, held_first) = (held(&second.0, 1.0 - bid), held(&first.0, ask));
+                let holding = |token: &str| {
+                    ctx.held
+                        .get(token)
+                        .filter(|_| self.params.recycle_fills)
+                        .map(|&shares| (shares, ctx.holdings.iter().find(|h| h.token_id == token)))
+                };
+                let fee_rate = if holding(&first.0).or(holding(&second.0)).is_some() {
+                    let fee = ctx.client.get_taker_fee_rate(&m.condition_id).await;
+                    fee.ok().flatten().unwrap_or(EXIT_UNKNOWN_FEE_RATE)
+                } else {
+                    EXIT_UNKNOWN_FEE_RATE
+                };
+                let offer = |token: &str, book: &OrderBook, fair: f64, quoted: f64| {
+                    let (shares, h) = holding(token)?;
+                    let price = match h {
+                        Some(h) => offer_price(
+                            book,
+                            q.tick,
+                            h.cost,
+                            h.bought_at,
+                            ctx.now,
+                            fee_rate,
+                            Some(fair + EXIT_INSIDE_FRAC * m.max_spread),
+                        )?,
+                        None => quoted,
+                    };
+                    sellable(shares, price).map(|shares| (price, shares))
+                };
+                let (held_second, held_first) = (
+                    offer(&second.0, &flipped(&book), 1.0 - q.anchor, 1.0 - bid),
+                    offer(&first.0, &book, q.anchor, ask),
+                );
                 let sides = [
                     match (held_second, held_first) {
-                        (Some(shares), _) => Some((second, Side::Sell, 1.0 - bid, shares)),
+                        (Some((price, shares)), _) => Some((second, Side::Sell, price, shares)),
                         (None, Some(_)) => None,
                         (None, None) => Some((first, Side::Buy, bid, m.min_size)),
                     },
                     match (held_first, held_second) {
-                        (Some(shares), _) => Some((first, Side::Sell, ask, shares)),
+                        (Some((price, shares)), _) => Some((first, Side::Sell, price, shares)),
                         (None, Some(_)) => None,
                         (None, None) => Some((second, Side::Buy, 1.0 - ask, m.min_size)),
                     },
@@ -2262,30 +2334,44 @@ mod tests {
     }
 
     #[test]
-    fn held_shares_go_at_the_ask_then_at_a_close_bid() {
+    fn held_shares_wait_for_their_cost_then_come_down_slowly() {
         let now = Utc::now();
-        let fresh = now - chrono::Duration::hours(1);
-        let old = now - chrono::Duration::hours(EXIT_AFTER_HOURS);
-        let tight = book(&[(0.48, 100.0)], &[(0.50, 100.0)]);
-        assert_eq!(exit_price(&tight, 0.01, fresh, now), Some(0.50));
-        assert_eq!(exit_price(&tight, 0.01, old, now), Some(0.48));
-        // 5¢ under the midpoint is too far: still the ask.
-        let wide = book(&[(0.40, 100.0)], &[(0.50, 100.0)]);
-        assert_eq!(exit_price(&wide, 0.01, old, now), Some(0.50));
-        // Nobody offers: no price to go by.
-        assert_eq!(
-            exit_price(&book(&[(0.48, 100.0)], &[]), 0.01, old, now),
-            None
-        );
-        // A cent apart at a 1% fee, the bid costs 1.2¢ a share: at once.
+        let ago = |hours: i64| now - chrono::Duration::hours(hours);
+        let offer = |book: &OrderBook, cost: f64, hours: i64, market: Option<f64>| {
+            offer_price(book, 0.01, cost, ago(hours), now, 0.01, market)
+        };
+        // Bought at 0.475, the price now 0.39/0.40: offered at cost, not
+        // dragged down with the price.
+        let fallen = book(&[(0.39, 900.0)], &[(0.40, 800.0)]);
+        assert_eq!(offer(&fallen, 0.475, 2, None), Some(0.48));
+        assert_eq!(offer(&fallen, 0.475, 2, Some(0.405)), Some(0.48));
+        // From 12 hours held it comes down a cent an hour.
+        assert_eq!(offer(&fallen, 0.475, 17, None), Some(0.43));
+        // Bought under a close bid, after its fee: the bid at once.
+        assert_eq!(offer(&fallen, 0.30, 2, None), Some(0.39));
+        // Never under the market's own offer: the ask, or the price given
+        // for it, and one tick over the bid at least.
+        let wide = book(&[(0.40, 900.0)], &[(0.50, 800.0)]);
+        assert_eq!(offer(&wide, 0.30, 2, None), Some(0.50));
+        assert_eq!(offer(&wide, 0.30, 2, Some(0.455)), Some(0.46));
+        assert_eq!(offer(&wide, 0.30, 2, Some(0.25)), Some(0.41));
+        // A bid that clears the floor after the fee is taken at once...
         let cent = book(&[(0.37, 900.0)], &[(0.38, 600.0)]);
-        assert_eq!(exit_price(&cent, 0.01, fresh, now), Some(0.37));
-        // At a 5% fee the same cent costs 2.2¢ a share: still the ask.
-        assert_eq!(exit_price(&cent, 0.05, fresh, now), Some(0.38));
+        assert_eq!(offer(&cent, 0.36, 2, None), Some(0.37));
+        // ...one under it is not, until the floor has come down to it.
+        assert_eq!(offer(&cent, 0.38, 2, None), Some(0.38));
+        assert_eq!(offer(&cent, 0.38, 14, None), Some(0.37));
+        // After two days the bid is taken whatever the floor, if close.
+        assert_eq!(offer(&cent, 0.60, 49, None), Some(0.37));
+        // A wide one is not: its floor has come down to the ask by then.
+        assert_eq!(offer(&wide, 0.60, 49, None), Some(0.50));
+        // Nobody offers and no midpoint: no price to go by.
+        assert_eq!(offer(&book(&[(0.48, 100.0)], &[]), 0.40, 2, None), None);
     }
 
-    fn holding(token: &str, condition_id: &str, shares: f64, hours: i64) -> Holding {
+    fn holding(token: &str, condition_id: &str, shares: f64, cost: f64, hours: i64) -> Holding {
         Holding {
+            cost,
             token_id: token.into(),
             condition_id: condition_id.into(),
             event_slug: "e9".into(),
@@ -2310,10 +2396,12 @@ mod tests {
         };
         let mut at = ctx(&tight, now);
         at.holdings = vec![
-            holding("x-yes", "x", 20.456, 1),
-            holding("y-yes", "y", 30.0, EXIT_AFTER_HOURS + 6),
+            // Bought over the bid after its fee: offered at the ask.
+            holding("x-yes", "x", 20.456, 0.49, 1),
+            // Held past the stop: the close bid, under cost.
+            holding("y-yes", "y", 30.0, 0.60, EXIT_STOP_HOURS as i64 + 6),
             // Under the exchange's minimum order.
-            holding("z-yes", "z", 4.0, 1),
+            holding("z-yes", "z", 4.0, 0.49, 1),
         ];
 
         let mut rewards = strategy_with("recycle_fills = true");
@@ -2331,7 +2419,7 @@ mod tests {
         let wide = server().await;
         tape(&wide, now, 0.50, 3600, u64::MAX).await;
         let mut at = ctx(&wide, now);
-        at.holdings = vec![holding("m1-yes", "m1", 20.0, 1)];
+        at.holdings = vec![holding("m1-yes", "m1", 20.0, 0.49, 1)];
         let quotes = strategy_with("recycle_fills = true")
             .evaluate(&at)
             .await
@@ -2399,6 +2487,42 @@ mod tests {
                 "{params}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_quoted_market_offers_held_shares_from_their_cost() {
+        let server = server_with_book(&[(0.47, 100.0)], &[(0.49, 100.0)]).await;
+        let now = Utc::now();
+        tape(&server, now, 0.51, 3600, u64::MAX).await;
+        let quotes = |h: Holding| {
+            let mut at = ctx(&server, now);
+            at.held = [(h.token_id.clone(), h.shares)].into();
+            at.holdings = vec![h];
+            async move {
+                strategy_with("min_income_per_day = 0.01\nrecycle_fills = true")
+                    .evaluate(&at)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|q| (q.token_id, q.side, q.limit_price))
+                    .collect::<Vec<_>>()
+            }
+        };
+        // Bought at 0.60: offered there, not at the quote's own 0.51.
+        assert_eq!(
+            quotes(holding("m1-yes", "m1", 20.0, 0.60, 1)).await,
+            [("m1-yes".to_string(), Side::Sell, 0.60)]
+        );
+        // No bought at 0.60 likewise, in its own prices (0.51/0.53).
+        assert_eq!(
+            quotes(holding("m1-no", "m1", 20.0, 0.60, 1)).await,
+            [("m1-no".to_string(), Side::Sell, 0.60)]
+        );
+        // Bought well under the bid: the bid, at once.
+        assert_eq!(
+            quotes(holding("m1-yes", "m1", 20.0, 0.40, 1)).await,
+            [("m1-yes".to_string(), Side::Sell, 0.47)]
+        );
     }
 
     #[tokio::test]
