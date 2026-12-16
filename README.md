@@ -26,7 +26,8 @@ cargo install --git https://gitlab.com/maxweilbuchner/poly-v2.git
 
 # Or clone and build locally
 git clone https://gitlab.com/maxweilbuchner/poly-v2.git
-cd poly-v2 && cargo install --path .
+cd poly-v2 && cargo install --path . --locked --target-dir target
+# (--target-dir reuses target/, so later reinstalls recompile only poly itself)
 
 # Interactive setup — walks you through credentials step by step
 poly setup
