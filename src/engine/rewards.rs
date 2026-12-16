@@ -1205,19 +1205,24 @@ impl Strategy for Rewards {
                 // same price: the bid on the first is a sell of the second
                 // at 1 − bid, the ask on it a sell of the first.
                 // Holdings too small for an order of their own stay held.
+                // While shares are offered back, the other side's buy stays
+                // off: it would add to them, lower each time the price falls.
                 let held = |token: &str, price: f64| {
                     let shares = ctx.held.get(token).copied().unwrap_or(0.0);
                     sellable(shares, price).filter(|_| self.params.recycle_fills)
                 };
                 let (first, second) = (&m.tokens[0], &m.tokens[1]);
+                let (held_second, held_first) = (held(&second.0, 1.0 - bid), held(&first.0, ask));
                 let sides = [
-                    match held(&second.0, 1.0 - bid) {
-                        Some(shares) => (second, Side::Sell, 1.0 - bid, shares),
-                        None => (first, Side::Buy, bid, m.min_size),
+                    match (held_second, held_first) {
+                        (Some(shares), _) => Some((second, Side::Sell, 1.0 - bid, shares)),
+                        (None, Some(_)) => None,
+                        (None, None) => Some((first, Side::Buy, bid, m.min_size)),
                     },
-                    match held(&first.0, ask) {
-                        Some(shares) => (first, Side::Sell, ask, shares),
-                        None => (second, Side::Buy, 1.0 - ask, m.min_size),
+                    match (held_first, held_second) {
+                        (Some(shares), _) => Some((first, Side::Sell, ask, shares)),
+                        (None, Some(_)) => None,
+                        (None, None) => Some((second, Side::Buy, 1.0 - ask, m.min_size)),
                     },
                 ];
                 watching.push(Watch {
@@ -1228,7 +1233,7 @@ impl Strategy for Rewards {
                     bid,
                     ask,
                 });
-                for ((token, outcome), side, price, size) in sides {
+                for ((token, outcome), side, price, size) in sides.into_iter().flatten() {
                     intents.push(Intent {
                         token_id: token.clone(),
                         condition_id: m.condition_id.clone(),
@@ -2194,6 +2199,37 @@ mod tests {
         // 3.6¢ out from 0.48 on a 1¢ tick: a 0.45 bid and a 0.51 ask, the
         // ask a buy of the second outcome at 0.49.
         assert_eq!(prices, [("m1-yes", 0.45), ("m1-no", 0.49)]);
+    }
+
+    #[tokio::test]
+    async fn held_shares_are_offered_back_with_no_buy_beside_them() {
+        let server = server_with_book(&[(0.47, 100.0)], &[(0.49, 100.0)]).await;
+        let now = Utc::now();
+        tape(&server, now, 0.51, 3600, u64::MAX).await;
+        let quotes = |token: &str| {
+            let mut at = ctx(&server, now);
+            at.held = [(token.to_string(), 20.0)].into();
+            async move {
+                strategy_with("min_income_per_day = 0.01\nrecycle_fills = true")
+                    .evaluate(&at)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|q| (q.token_id, q.side, q.limit_price))
+                    .collect::<Vec<_>>()
+            }
+        };
+        // Holding Yes: its ask is the sell, and no Yes buy goes on below it
+        // to add to the position while the price falls.
+        assert_eq!(
+            quotes("m1-yes").await,
+            [("m1-yes".to_string(), Side::Sell, 0.51)]
+        );
+        // Holding No: likewise, the sell sits at one minus the bid.
+        assert_eq!(
+            quotes("m1-no").await,
+            [("m1-no".to_string(), Side::Sell, 0.55)]
+        );
     }
 
     #[tokio::test]

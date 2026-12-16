@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **A recycling `rewards` book no longer buys more of what it is already offering back.** While filled shares rest as one side of the quote, the other side's buy stays off, so a price sliding through the quotes fills one side once rather than again at each lower level. The market scores at a third of a two-sided quote until the shares are sold.
 - **A `rewards` book sells shares from a dropped market at once when the spread is a cent.** Where the best bid is at most 1¢ under the ask, it sells at the bid straight away instead of waiting 24 hours at the ask, so a fill no longer ties up the cash a second market needs for a day. Wider books keep the old rule.
 - **An idle `rewards` book says what a market must pay to enter.** When a pass finds nothing to quote, the engine log now gives the entry floor it applied, as in "no market qualifies (entry floor $1.00/day)", so a quiet morning before the late-day rescue reads as a choice rather than a stall.
 

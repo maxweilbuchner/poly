@@ -441,14 +441,11 @@ async fn recycling_offers_a_fill_back_and_keeps_quoting_the_market() {
         .map(|o| (o.token_id, o.side, o.price, o.size))
         .collect();
     quotes.sort_by(|a, b| a.2.total_cmp(&b.2));
-    // Around 0.40: the bid is a buy of Yes at 0.37, the ask the 20 Yes
-    // held, offered at 0.43 — no buy of No.
+    // Around 0.40: the ask is the 20 Yes held, offered at 0.43 — no buy of
+    // No, and no buy of Yes below it to add to them.
     assert_eq!(
         quotes,
-        vec![
-            ("m1-yes".to_string(), poly::types::Side::Buy, 0.37, 20.0),
-            ("m1-yes".to_string(), poly::types::Side::Sell, 0.43, 20.0),
-        ]
+        vec![("m1-yes".to_string(), poly::types::Side::Sell, 0.43, 20.0)]
     );
 }
 
