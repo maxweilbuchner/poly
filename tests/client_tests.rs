@@ -1,5 +1,7 @@
 use poly::client::PolyClient;
-use wiremock::matchers::{header_exists, method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{
+    header_exists, header_regex, method, path, query_param, query_param_is_missing,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -497,6 +499,25 @@ async fn test_get_order_book_empty() {
 }
 
 // ── error detection ───────────────────────────────────────────────────────────
+
+/// Compression is a Cargo feature of reqwest: without it the client works the
+/// same and downloads several times as much.
+#[tokio::test]
+async fn test_requests_ask_for_gzip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/book"))
+        .and(header_regex("accept-encoding", "gzip"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "bids": [], "asks": [] })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = PolyClient::new_test(&server.uri(), &server.uri(), &server.uri());
+    client.get_order_book("tok1").await.unwrap();
+}
 
 #[tokio::test]
 async fn test_api_401_returns_api_error() {
