@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An idle `rewards` book says what a market must pay to enter.** When a pass finds nothing to quote, the engine log now gives the entry floor it applied, as in "no market qualifies (entry floor $1.00/day)", so a quiet morning before the late-day rescue reads as a choice rather than a stall.
 
 ### Fixed
+- **A `rewards` book with a place still empty looks for a market every 30 minutes.** A pass that found one market for a book of two waited for the next six-hourly pass before looking for the second; only a book quoting nothing looked again sooner. A book that stays short of `max_markets` therefore reads the reward list every 30 minutes instead of every six hours.
 - **An order the exchange voided no longer holds the engine's cap for an hour.** The exchange can void a resting order and report it as INVALID (likely when the wallet's cash drops below what its open orders need); the engine now closes it at once instead of waiting for its expiry, so the next market can be quoted straight away.
 - **The `rewards` quote guard no longer pulls quotes over a price moving away from them.** When `min_queue_ahead` pushed one quote further out than the other, the guard measured both sides against the narrower one, so a midpoint drifting towards the far quote tripped it every two minutes and kept the market almost unquoted. Each side now trips halfway to its own quote.
 

@@ -587,8 +587,9 @@ const RETRY_MINS: i64 = 10;
 /// pool that ends or shrinks must not keep accruing at its old rate. Pools
 /// are cut during the day ($55 to $1 on 2026-12-14), so not long.
 const REFRESH_MINS: i64 = 5;
-/// How soon a pass that found nothing to quote looks again, rather than at
-/// the next pass. A market dropped between passes is replaced at once.
+/// How soon a pass that found fewer markets than it may quote looks again,
+/// rather than at the next pass. A market dropped between passes is replaced
+/// at once.
 const REFILL_MINS: i64 = 30;
 /// Quotable candidates compared per market wanted: the pass takes those
 /// paying the most, not the first in pool order.
@@ -1139,6 +1140,7 @@ impl Strategy for Rewards {
                 let first_pass = self.next_select.is_none();
                 let selected = self.select(ctx).await;
                 let none = selected.is_ok() && self.markets.is_empty();
+                let short = self.markets.len() < self.params.max_markets;
                 match selected {
                     // Short of markets because requests failed: the pass
                     // says little about what can be quoted.
@@ -1149,9 +1151,10 @@ impl Strategy for Rewards {
                              choosing again in {RETRY_MINS} minutes"
                         );
                     }
-                    // A book with nothing to quote looks again as soon as
-                    // one that lost a market does.
-                    Ok(_) if none => {
+                    // A book short of markets looks again soon, as one that
+                    // lost a market does: an empty place earns nothing until
+                    // the next pass, hours away.
+                    Ok(_) if short => {
                         self.next_select = Some(ctx.now + chrono::Duration::minutes(REFILL_MINS));
                     }
                     Ok(_) => {
@@ -2320,7 +2323,7 @@ mod tests {
         let server = server().await;
         let now = Utc::now();
         tape(&server, now, 0.50, 3600, u64::MAX).await;
-        let mut rewards = strategy_with("max_markout_loss = 0.10");
+        let mut rewards = strategy_with("max_markets = 1\nmax_markout_loss = 0.10");
         assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
 
         let mut later = ctx(&server, now + chrono::Duration::minutes(61));
@@ -2581,6 +2584,32 @@ mod tests {
             rewards.evaluate(&at(REFILL_MINS + 1)).await.unwrap().len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_comes_up_short_looks_again_at_the_next_refill() {
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let at = |mins: i64| ctx(&server, now + chrono::Duration::minutes(mins));
+        let passes = || async {
+            let requests = server.received_requests().await.unwrap();
+            let list = |r: &&wiremock::Request| r.url.path() == "/rewards/markets/multi";
+            requests.iter().filter(list).count()
+        };
+        // One market listed. A book that may quote one is full: the next
+        // pass is hours away.
+        let mut full = strategy_with("max_markets = 1");
+        assert_eq!(full.evaluate(&at(0)).await.unwrap().len(), 2);
+        full.evaluate(&at(REFILL_MINS + 1)).await.unwrap();
+        assert_eq!(passes().await, 1);
+        // One that may quote two has a place empty, and looks again.
+        let mut short = strategy_with("max_markets = 2");
+        assert_eq!(short.evaluate(&at(0)).await.unwrap().len(), 2);
+        short.evaluate(&at(REFILL_MINS - 1)).await.unwrap();
+        assert_eq!(passes().await, 2);
+        short.evaluate(&at(REFILL_MINS + 1)).await.unwrap();
+        assert_eq!(passes().await, 3);
     }
 
     #[tokio::test]
@@ -2876,7 +2905,8 @@ mod tests {
             .await;
         let now = Utc::now();
         tape(&server, now, 0.50, 3600, u64::MAX).await;
-        let mut rewards = strategy();
+        // A full book: no pass re-reads the list in the meantime.
+        let mut rewards = strategy_with("max_markets = 1");
         let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
         let at = |mins: i64| {
             let mut next = ctx(&server, now + chrono::Duration::minutes(mins));
