@@ -590,7 +590,7 @@ const REFRESH_MINS: i64 = 5;
 /// How soon a pass that found fewer markets than it may quote looks again,
 /// rather than at the next pass. A market dropped between passes is replaced
 /// at once.
-const REFILL_MINS: i64 = 30;
+const REFILL_MINS: i64 = 10;
 /// Quotable candidates compared per market wanted: the pass takes those
 /// paying the most, not the first in pool order.
 const RANK_DEPTH: usize = 5;
