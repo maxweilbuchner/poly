@@ -7,8 +7,10 @@ set -euo pipefail
 repo=$(git rev-parse --show-toplevel)
 zero=0000000000000000000000000000000000000000
 checked=""
-while read -r local_ref local_sha _remote_ref _remote_sha; do
-  case "$local_ref" in refs/heads/*) ;; *) continue ;; esac
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+  # The ref being updated decides: the local side is whatever was typed, such
+  # as plain `HEAD` for `git push origin HEAD:main`.
+  case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
   [ "$local_sha" = "$zero" ] && continue
   case " $checked " in *" $local_sha "*) continue ;; esac
   checked="$checked $local_sha"
