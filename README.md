@@ -460,7 +460,7 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 # funder_address = "0x..."
 
 [tui]
-# refresh_interval_secs = 30
+# refresh_interval_secs = 30  # positions; the market list reloads at twice this, while the Markets tab is open or a price alert waits
 # max_markets = 2500
 # default_dry_run = false
 # market_max_slippage = 0.02  # how far past the best price a market order may reach (0.02 = 2¢)

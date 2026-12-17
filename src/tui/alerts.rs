@@ -678,6 +678,25 @@ mod tests {
         assert!(app.alerts.items[0].triggered_at.is_some());
     }
 
+    #[tokio::test]
+    async fn the_list_reloads_off_the_markets_tab_only_for_a_waiting_alert() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = app_with_listed_alert();
+        app.refresh_interval_secs = 0;
+        let reloads = |app: &mut App, tab| {
+            app.active_tab = tab;
+            app.loading = false;
+            app.markets_refreshed_at = Some(std::time::Instant::now());
+            handle_event(app, AppEvent::Tick, client(), &tx);
+            app.loading
+        };
+        assert!(reloads(&mut app, Tab::Markets));
+        assert!(reloads(&mut app, Tab::Strategies), "an alert is waiting");
+        app.alerts.items[0].triggered_at = Some(5);
+        assert!(!reloads(&mut app, Tab::Strategies));
+        assert!(reloads(&mut app, Tab::Markets), "stale on coming back");
+    }
+
     #[test]
     fn feed_covers_untriggered_alert_tokens_ahead_of_listed_rows() {
         use crate::tui::LIST_FEED_MAX_ASSETS;

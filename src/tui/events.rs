@@ -116,11 +116,16 @@ pub(super) fn handle_event(
 
             // Auto-refresh `app.markets` on a slow timer so prices don't go
             // stale across long-lived sessions. Skipped while a load is already
-            // in-flight or while a modal screen is up.
+            // in-flight or while a modal screen is up, and on other tabs, where
+            // it would download megabytes a minute for a list nobody sees —
+            // unless a price alert is waiting, which falls back on its prices.
+            let list_wanted = app.active_tab == Tab::Markets
+                || app.alerts.items.iter().any(|a| a.triggered_at.is_none());
             let markets_stale = app
                 .markets_refreshed_at
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(app.refresh_interval_secs * 2));
             if markets_stale
+                && list_wanted
                 && !app.loading
                 && !app.markets_loading_more
                 && !matches!(
