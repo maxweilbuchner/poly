@@ -66,7 +66,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Balance | `3` | Cash, positions (at the best bid), net worth and its change over 1d/7d/30d, plus a net-worth chart (1d/1w/1m/all) |
 | Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
 | Viewer | `5` | Browse any wallet's portfolio by address |
-| Strategies | `6` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders |
+| Strategies | `6` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders; for a live `rewards` strategy, what it quotes now and how each day went |
 
 Prices on the Markets rows around the selection, on starred markets and on held positions update live from Polymarket's market feed; a list sorted by probability re-orders every couple of seconds as they move (not while you are moving the selection), keeping the cursor on its market. The tab bar shows `● list live` while it is connected and `● list stale` when it is down — the list then shows prices from its last reload (about once a minute) until the feed reconnects.
 
@@ -132,11 +132,11 @@ Prices on the Markets rows around the selection, on starred markets and on held 
 - `r` refresh
 
 **Strategies**
-- `↑↓` / `jk` select a strategy; the pane below shows its paper and live record, its limits and the latest orders it asked for, with the reason for each one that was refused
+- `↑↓` / `jk` select a strategy; the pane below shows its paper and live record, its limits and the latest orders it asked for, with the reason for each one that was refused. A live `rewards` strategy has a row and a pane of its own (see [Trading strategies](#trading-strategies))
 - `m` changes the selected strategy's mode: off → paper → live → off. Off and paper apply at once. Live — real orders — asks first, showing the paper trail and the limits; when the trail is shorter than 30 closed positions or 14 days, or has not made money, the dialog says so in red, and only `y` confirms it (`Enter` does nothing). Live needs credentials
 - `K` stops live trading: every live strategy goes back to paper, without asking
 - `o` shows or hides strategies that are off. They are hidden by default, and the panel title counts them ("· 3 off hidden"); a strategy switched off with `m` leaves the list
-- `r` refresh (the tab also refreshes every 5 seconds)
+- `r` refresh (the tab also refreshes every 5 seconds), reading the rewards paid and what held shares would sell for again too
 
 ## CLI Commands
 
@@ -390,11 +390,15 @@ max_event_exposure_usd = 60
 max_total_exposure_usd = 2000
 ```
 
-Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate: live, the share of each pool the exchange reports for the wallet's orders, read every tick; on paper, or when the exchange can't be read, the share by the published scoring formula. It is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. Each candidate's pool is read on its own before it is quoted, since the list can lag a cut, and the quoted markets' pools are read again every 5 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Set live, it quotes on the exchange. `poly engine report` then lists LIVE QUOTES, the shares the exchange filled next to the shares the tape would have filled on paper. The Strategies tab leads with the live money instead:
-- **Today**: the estimate for the UTC day so far, against the $1 a day Polymarket pays from and the `day_target_usd` it stops at;
-- **Rewards**: what the wallet has actually been paid (its `REWARD` activity, read every five minutes) next to the estimate since the first live day;
-- **Fills**: the live positions closed and what they made or lost, the worst one, and what is still held;
-- **Net**: rewards paid plus closed fills.
+Its fills — the cost of quoting — make up its track record like any other strategy's. What the quotes would earn is only an estimate: live, the share of each pool the exchange reports for the wallet's orders, read every tick; on paper, or when the exchange can't be read, the share by the published scoring formula. It is shown as `EST REWARDS` in `poly engine report` and as "Rewards" on the Strategies tab, marked unverified, and is never part of the P&L or the verdict. Each candidate's pool is read on its own before it is quoted, since the list can lag a cut, and the quoted markets' pools are read again every 5 minutes: a market whose pool has ended is dropped, and nothing is estimated while they have not been readable for half an hour. Set live, it quotes on the exchange. `poly engine report` then lists LIVE QUOTES, the shares the exchange filled next to the shares the tape would have filled on paper. On the Strategies tab its row then says what it is doing (`quoting 2`, `holding 1`, `idle`, `done` or `stopped`) and what today has earned towards the $1 a day Polymarket pays from; LIVE P&L is rewards paid plus closed fills, OPEN the cash in its quotes and shares. The pane below answers whether it quotes and whether today will pay, then compares the days. Clock times are local, days are UTC days:
+- **Now**: each market it quotes, with what that earns a day and the share of which pool it is — or since when it quotes nothing, why, and when it looks or quotes again. Shares offered back count as a quote while their market still earns on them. While it quotes, an order refused in the last hour is named too, until that market takes one;
+- **Held**: shares it has not sold, what they cost, the price they are offered at, and what selling them into the book would come to now, after the fee (read every 30 seconds);
+- **Today**: the estimate so far and when it passes $1 at the current rate, or what it would have to earn a day to still get there;
+- **A row per UTC day**: the part of it a buy was on the book, what it had earned by this time of day, its estimate, what was paid, the fills, what shares sold or settled that day made or lost, and the net. PAID is the wallet's `REWARD` activity (read every five minutes). A day estimated at $1 or more is `due` until an hour after it ends, then `not paid` if nothing came; one under $1 is `forfeited` and counts as $0;
+- **Fills**: what a fill comes to on average, next to what a paid day brings, and the worst one;
+- **Cap**: how much of `max_total_exposure_usd` is taken, and by what. Losses on shares already sold count until their market resolves, so they can keep a second market out.
+
+`poly --json engine report` has what the ledger knows of this under a strategy's `live_rewards`.
 
 `poly rewards <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
 
@@ -438,7 +442,7 @@ max_event_exposure_usd = 30
 
 Running a pilot:
 - **Go live** with `m` on the Strategies tab; the CLI only sets `off` or `paper` (`poly engine mode rewards-pilot paper` stops it and cancels its quotes on the exchange).
-- **Watch it** with `poly engine status` (its LIVE column: open positions and the cash in them), `poly engine report` (LIVE QUOTES, the record of its real orders) and `poly orders`. The engine log says what it placed, cancelled, left and why, and what tripped the guard.
+- **Watch it** on the Strategies tab, or with `poly engine status` (its LIVE column: open positions and the cash in them), `poly engine report` (LIVE QUOTES, the record of its real orders) and `poly orders`. The engine log says what it placed, cancelled, left and why, and what tripped the guard.
 - **Check the money** the day after: `poly rewards <yesterday>` shows what each market paid next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
 - **Don't trade its positions by hand** while it runs. The engine's ledger only knows its own orders: shares you sell yourself still count as held, and a recycling book keeps offering them (the exchange refuses, and the market is paused for 30 minutes). Set the strategy to paper first, and expect the ledger to show the position as still open.
 

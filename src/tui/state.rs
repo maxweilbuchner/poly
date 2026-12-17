@@ -733,6 +733,13 @@ pub struct App {
     pub strategies: StrategiesState,
 }
 
+/// Liquidity rewards paid, by the UTC day they were earned on.
+pub struct RewardsPaid {
+    pub by_day: std::collections::BTreeMap<chrono::NaiveDate, f64>,
+    /// When they were read: a payout missing then may have come since.
+    pub read_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// What the Strategies tab shows and acts on.
 #[derive(Default)]
 pub struct StrategiesState {
@@ -752,9 +759,16 @@ pub struct StrategiesState {
     pub confirm: Option<String>,
     /// List strategies that are off too. Off by default: they trade nothing.
     pub show_off: bool,
-    /// Liquidity rewards the wallet has actually been paid, once read.
-    pub rewards_paid: Option<f64>,
+    /// Liquidity rewards the wallet has actually been paid, once read, and
+    /// when they were last asked for.
+    pub rewards_paid: Option<RewardsPaid>,
     pub rewards_paid_at: Option<Instant>,
+    /// Whether the last attempt to read them failed.
+    pub rewards_paid_failed: bool,
+    /// What the shares a live rewards strategy holds would sell for now, by
+    /// token — `None` where nobody bids — and when that was last asked for.
+    pub exits: HashMap<String, Option<crate::engine::broker::Fill>>,
+    pub exits_at: Option<Instant>,
 }
 
 impl StrategiesState {
@@ -2087,6 +2101,9 @@ pub enum AppEvent {
     },
     /// The engine this TUI was running stopped with an error.
     EngineStopped(String),
-    /// Liquidity rewards the wallet has been paid, in pUSD.
-    RewardsPaidLoaded(f64),
+    /// Liquidity rewards the wallet has been paid; `None` when they could
+    /// not be read.
+    RewardsPaidLoaded(Option<RewardsPaid>),
+    /// What held shares would sell for now, by token (`StrategiesState::exits`).
+    ExitsLoaded(HashMap<String, Option<crate::engine::broker::Fill>>),
 }

@@ -2,9 +2,11 @@ use alloy::primitives::{keccak256, Address, B256, U256};
 use alloy::signers::local::PrivateKeySigner;
 use alloy::signers::SignerSync;
 use alloy::sol;
+use chrono::{DateTime, NaiveDate};
 use rand::Rng;
 use reqwest::Client;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -1847,10 +1849,11 @@ impl PolyClient {
         Ok(positions)
     }
 
-    /// Liquidity rewards actually paid to the authenticated wallet, in pUSD:
-    /// the sum of its `REWARD` rows in Data API v2 `/v2/activity`. Days that
-    /// earned under the $1 payout floor have no row.
-    pub async fn get_rewards_paid(&self) -> Result<f64> {
+    /// Liquidity rewards actually paid to the authenticated wallet, in pUSD
+    /// per UTC day they were earned on: its `REWARD` rows in Data API v2
+    /// `/v2/activity`, which arrive within minutes of that day's end. Days
+    /// that earned under the $1 payout floor have no row.
+    pub async fn get_rewards_paid(&self) -> Result<BTreeMap<NaiveDate, f64>> {
         #[derive(Deserialize)]
         struct Page {
             #[serde(default)]
@@ -1867,11 +1870,12 @@ impl PolyClient {
         struct Row {
             #[serde(default)]
             usdc_size: Option<serde_json::Value>,
+            timestamp: i64,
         }
         const MAX_PAGES: usize = 10;
         let (_auth, wallet) = self.require_auth()?;
         let address = format!("{:#x}", self.funder_address.unwrap_or(wallet.address()));
-        let mut paid = 0.0;
+        let mut paid = BTreeMap::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let mut params = vec![
@@ -1886,12 +1890,13 @@ impl PolyClient {
                 reqwest::Url::parse_with_params(&format!("{}/v2/activity", self.data_url), &params)
                     .map_err(AppError::other)?;
             let page: Page = self.api_get(url.as_str()).await?;
-            paid += page
-                .data
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|r| parse_value_f64(&r.usdc_size))
-                .sum::<f64>();
+            for row in page.data.unwrap_or_default() {
+                let earned_on = DateTime::from_timestamp(row.timestamp, 0)
+                    .and_then(|at| at.date_naive().pred_opt());
+                if let (Some(day), Some(usd)) = (earned_on, parse_value_f64(&row.usdc_size)) {
+                    *paid.entry(day).or_default() += usd;
+                }
+            }
             cursor = page.pagination.and_then(|p| p.next_cursor);
             if cursor.is_none() {
                 break;

@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS resting (
     tape_filled  REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS resting_open ON resting (strategy, mode) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS resting_strategy_ts ON resting (strategy, ts);
 CREATE TABLE IF NOT EXISTS accruals (
     strategy     TEXT NOT NULL,
     mode         TEXT NOT NULL,
@@ -87,7 +88,14 @@ CREATE TABLE IF NOT EXISTS accruals (
     day          TEXT NOT NULL,
     usd          REAL NOT NULL,
     note         TEXT NOT NULL,
+    per_day      REAL,
+    per_day_at   TEXT,
     PRIMARY KEY (strategy, mode, condition_id, day)
+);
+CREATE TABLE IF NOT EXISTS notes (
+    strategy     TEXT PRIMARY KEY,
+    ts           TEXT NOT NULL,
+    note         TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS upcoming (
     strategy     TEXT PRIMARY KEY,
@@ -143,16 +151,19 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.execute_batch(SCHEMA)?;
-    // Ledgers from before live resting orders lack their columns.
-    for (column, decl) in [
-        ("order_id", "TEXT"),
-        ("tape_filled", "REAL NOT NULL DEFAULT 0"),
+    // Ledgers from before live resting orders, or before accruals were read
+    // as a rate, lack the columns for them.
+    for (table, column, decl) in [
+        ("resting", "order_id", "TEXT"),
+        ("resting", "tape_filled", "REAL NOT NULL DEFAULT 0"),
+        ("accruals", "per_day", "REAL"),
+        ("accruals", "per_day_at", "TEXT"),
     ] {
         let has = conn
-            .prepare("SELECT 1 FROM pragma_table_info('resting') WHERE name = ?1")?
-            .exists([column])?;
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists([table, column])?;
         if !has {
-            conn.execute_batch(&format!("ALTER TABLE resting ADD COLUMN {column} {decl}"))?;
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
         }
     }
     Ok(conn)
@@ -738,23 +749,44 @@ pub fn resting_summary(
 
 // ── Accruals ──────────────────────────────────────────────────────────────────
 
+/// Longest time between two ticks over which an accrual is read as a rate:
+/// a strategy accrues no more than this at once, however long the gap was.
+const MAX_RATE_GAP_SECS: f64 = 120.0;
+
 /// Adds a strategy's estimated non-trade income to the day's total for each
-/// market: one row per market and UTC day, with the latest note.
+/// market: one row per market and UTC day, with the latest note and — when
+/// `since`, the strategy's previous tick, says how long the accrual took —
+/// what it comes to a day.
 pub fn record_accruals(
     conn: &Connection,
     strategy: &str,
     mode: Mode,
     accruals: &[Accrual],
+    since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> rusqlite::Result<()> {
     let day = now.format("%Y-%m-%d").to_string();
+    let secs = since
+        .map(|at| (now - at).num_milliseconds() as f64 / 1000.0)
+        .filter(|s| (1.0..=MAX_RATE_GAP_SECS).contains(s));
     for a in accruals {
         conn.execute(
-            "INSERT INTO accruals (strategy, mode, condition_id, day, usd, note)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO accruals (strategy, mode, condition_id, day, usd, note, per_day, per_day_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (strategy, mode, condition_id, day)
-             DO UPDATE SET usd = usd + excluded.usd, note = excluded.note",
-            params![strategy, mode.as_str(), a.condition_id, day, a.usd, a.note],
+             DO UPDATE SET usd = usd + excluded.usd, note = excluded.note,
+                           per_day = COALESCE(excluded.per_day, per_day),
+                           per_day_at = COALESCE(excluded.per_day_at, per_day_at)",
+            params![
+                strategy,
+                mode.as_str(),
+                a.condition_id,
+                day,
+                a.usd,
+                a.note,
+                secs.map(|s| a.usd * 86_400.0 / s),
+                secs.map(|_| now.to_rfc3339()),
+            ],
         )?;
     }
     Ok(())
@@ -802,6 +834,32 @@ pub fn upcoming(
         Some((ts, json)) => (serde_json::from_str(&json).unwrap_or_default(), Some(ts)),
         None => (Vec::new(), None),
     })
+}
+
+/// Keeps `note` as the last thing `strategy` had to say — why it quotes
+/// nothing, say — for a reader that does not see the engine's log.
+pub fn set_note(
+    conn: &Connection,
+    strategy: &str,
+    note: &str,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO notes (strategy, ts, note) VALUES (?1, ?2, ?3)
+         ON CONFLICT (strategy) DO UPDATE SET ts = excluded.ts, note = excluded.note",
+        params![strategy, now.to_rfc3339(), note],
+    )?;
+    Ok(())
+}
+
+/// When `strategy` last had something to say, and what.
+pub fn last_note(conn: &Connection, strategy: &str) -> rusqlite::Result<Option<(String, String)>> {
+    conn.query_row(
+        "SELECT ts, note FROM notes WHERE strategy = ?1",
+        params![strategy],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 /// The first UTC day `strategy` accrued anything in `mode`.
@@ -1178,7 +1236,7 @@ pub struct Position {
 }
 
 /// Shares below this left after the sells are rounding, not a holding.
-const SOLD_OUT_SHARES: f64 = 0.01;
+pub const SOLD_OUT_SHARES: f64 = 0.01;
 
 pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Result<Vec<Position>> {
     let mut stmt = conn.prepare(&format!(

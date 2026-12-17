@@ -20,6 +20,9 @@ pub(super) fn handle_strategies_key(
         KeyCode::Char('r') => {
             app.loading = true;
             tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
+            // Read again on the next tick.
+            app.strategies.rewards_paid_at = None;
+            app.strategies.exits_at = None;
         }
         KeyCode::Char('m') => cycle_mode(app),
         KeyCode::Char('o') => {
@@ -135,6 +138,7 @@ mod tests {
     use super::*;
     use crate::engine::ledger::Position;
     use crate::tui::screens::strategies::test_report;
+    use crate::tui::state::RewardsPaid;
     use crate::tui::test_app;
 
     fn test_client() -> Arc<PolyClient> {
@@ -325,6 +329,33 @@ mod tests {
 
         press(&mut app, KeyCode::Char('K'));
         assert!(matches!(&app.flash, Some((msg, _, false)) if msg == "No strategy is live"));
+    }
+
+    #[tokio::test]
+    async fn payouts_once_read_outlast_a_failed_read() {
+        let (mut app, _dir) = tab();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let load = |app: &mut App, usd: Option<f64>| {
+            let paid = usd.map(|usd| RewardsPaid {
+                by_day: [("2026-12-16".parse().unwrap(), usd)].into(),
+                read_at: chrono::Utc::now(),
+            });
+            let event = AppEvent::RewardsPaidLoaded(paid);
+            crate::tui::events::handle_event(app, event, test_client(), &tx);
+            let s = &app.strategies;
+            let read = s
+                .rewards_paid
+                .as_ref()
+                .map(|p| p.by_day.values().sum::<f64>());
+            (read, s.rewards_paid_failed)
+        };
+        assert_eq!(load(&mut app, None), (None, true));
+        assert_eq!(load(&mut app, Some(1.04)), (Some(1.04), false));
+        assert_eq!(load(&mut app, None), (Some(1.04), true));
+        // Asked for by hand, they are read again at the next tick.
+        app.strategies.rewards_paid_at = Some(std::time::Instant::now());
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.strategies.rewards_paid_at.is_none());
     }
 
     #[tokio::test]

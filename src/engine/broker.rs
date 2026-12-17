@@ -27,7 +27,7 @@ const MIN_NOTIONAL_USD: f64 = 1.0;
 
 /// Fee rate assumed when a market's schedule can't be read: the highest
 /// published non-crypto taker rate, so a failed lookup never flatters PnL.
-const FALLBACK_FEE_RATE: f64 = 0.05;
+pub const FALLBACK_FEE_RATE: f64 = 0.05;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fill {

@@ -1248,6 +1248,112 @@ async fn a_ledger_from_before_live_quotes_gains_the_order_id_column() {
 }
 
 #[tokio::test]
+async fn a_ledger_from_before_accrual_rates_takes_both_old_and_new_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("engine.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE accruals (
+            strategy TEXT NOT NULL, mode TEXT NOT NULL, condition_id TEXT NOT NULL,
+            day TEXT NOT NULL, usd REAL NOT NULL, note TEXT NOT NULL,
+            PRIMARY KEY (strategy, mode, condition_id, day));",
+    )
+    .unwrap();
+    // The engine of a version before goes on writing while a newer TUI reads.
+    let old_engine = || {
+        conn.execute(
+            "INSERT INTO accruals (strategy, mode, condition_id, day, usd, note)
+             VALUES ('a', 'live', '0xc', '2026-12-17', 0.5, 'old')
+             ON CONFLICT (strategy, mode, condition_id, day)
+             DO UPDATE SET usd = usd + excluded.usd, note = excluded.note",
+            [],
+        )
+        .unwrap()
+    };
+    old_engine();
+    let new = ledger::open(&db).unwrap();
+    let now: chrono::DateTime<chrono::Utc> = "2026-12-17T06:00:00Z".parse().unwrap();
+    let minute_ago = Some(now - chrono::Duration::minutes(1));
+    let accrual = poly::engine::strategy::Accrual {
+        condition_id: "0xc".into(),
+        usd: 0.001,
+        note: "new".into(),
+    };
+    ledger::record_accruals(&new, "a", Mode::Live, &[accrual], minute_ago, now).unwrap();
+    old_engine();
+
+    let row = new.query_row("SELECT usd, note, per_day FROM accruals", [], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    });
+    let (usd, note, per_day): (f64, String, f64) = row.unwrap();
+    assert!(close(usd, 1.001) && close(per_day, 1.44), "{usd} {per_day}");
+    assert_eq!(note, "old");
+    // Opening again finds the columns there.
+    ledger::open(&db).unwrap();
+}
+
+/// Says twice what it is at, and accrues a cent, on every tick.
+struct Earner;
+
+impl Strategy for Earner {
+    fn evaluate<'a>(
+        &'a mut self,
+        _ctx: &'a TickContext,
+    ) -> BoxFuture<'a, Result<Vec<Intent>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn accruals(&mut self) -> Vec<poly::engine::strategy::Accrual> {
+        vec![poly::engine::strategy::Accrual {
+            condition_id: "0xc".into(),
+            usd: 0.01,
+            note: "a share".into(),
+        }]
+    }
+
+    fn notes(&mut self) -> Vec<String> {
+        vec!["looking".into(), "no market qualifies".into()]
+    }
+}
+
+#[tokio::test]
+async fn a_run_leaves_its_last_note_and_what_it_earns_a_day_in_the_ledger() {
+    let h = Harness::start(None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let mut earner = instance("a", RiskConfig::default(), Scripted::new(Vec::new()));
+    earner.strategy = Box::new(Earner);
+    let failing = Scripted::new(vec![Err("book down".into()), Err("book down".into())]);
+    let a_second_apart = EngineConfig {
+        tick_secs: 1,
+        ..cfg()
+    };
+    let instances = vec![earner, instance("b", RiskConfig::default(), failing)];
+    h.run_with(a_second_apart, instances, 2).await.unwrap();
+
+    let conn = ledger::open(&h.paths.db).unwrap();
+    let note = |id: &str| ledger::last_note(&conn, id).unwrap().unwrap().1;
+    assert_eq!(note("a"), "no market qualifies");
+    assert_eq!(note("b"), "evaluation failed: book down");
+    let per_day: f64 = conn
+        .query_row("SELECT per_day FROM accruals", [], |r| r.get(0))
+        .unwrap();
+    // A cent in the second, more on a slow machine, between the ticks.
+    let secs = 864.0 / per_day;
+    assert!((1.0..30.0).contains(&secs), "{per_day}");
+
+    // Only a strategy that earns live is reported as one.
+    let idle = || instance("a", RiskConfig::default(), Scripted::new(Vec::new()));
+    let earning = || {
+        let reports = engine::report(&h.paths, &[idle()], chrono::Utc::now()).unwrap();
+        reports[0].live_rewards.clone()
+    };
+    let note = earning().unwrap().note.unwrap();
+    assert_eq!(note.text, "no market qualifies");
+    engine::set_mode(&h.paths.state, "a", Mode::Paper).unwrap();
+    assert_eq!(earning(), None);
+}
+
+#[tokio::test]
 async fn the_tape_under_a_live_quote_is_counted_not_booked() {
     let h = Harness::quoting_live().await;
     h.tape(vec![print(TOKEN, 0.60, 4.0), print(TOKEN, 0.65, 100.0)])
@@ -1300,8 +1406,8 @@ async fn the_days_live_estimates_name_their_market() {
         usd,
         note: "estimate".into(),
     };
-    ledger::record_accruals(&conn, "a", Mode::Live, &[accrual(1.25)], now).unwrap();
-    ledger::record_accruals(&conn, "a", Mode::Paper, &[accrual(9.0)], now).unwrap();
+    ledger::record_accruals(&conn, "a", Mode::Live, &[accrual(1.25)], None, now).unwrap();
+    ledger::record_accruals(&conn, "a", Mode::Paper, &[accrual(9.0)], None, now).unwrap();
 
     let day = now.format("%Y-%m-%d").to_string();
     let estimated = ledger::live_estimates_on(&conn, &day).unwrap();

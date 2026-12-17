@@ -60,7 +60,8 @@ src/
 │   ├── rewards.rs    `rewards` kind: two-sided quotes in liquidity-reward markets (unquoted ones, or contested with `min_income_per_day`); `recycle_fills` offers filled shares back as one side, from their cost (`offer_price`: 12h at cost, then down 1¢/h); `day_target_usd` stops for the UTC day at a target, quotes only what can still reach the $1 payout floor (split across `max_markets`), and late in a day short of it drops under `min_income_per_day` to rescue the payout; reward income is an estimate (`accruals`): live at the exchange's reported share (`/rewards/user/percentages`), which also decides whether a quoted market stays; on paper, and to enter, by the formula
 │   ├── guard.rs      Quote guard: watches quoted markets on the market WebSocket and wakes the run loop to pull buys when the price runs at them (`Strategy::watches`)
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; resting (GTC) orders fill from the trade tape (`tape_fill`) on paper; live orders via `place_order`, live resting ones as GTD orders that expire after an hour, read back each tick (`engine::sync_live`)
-│   ├── ledger.rs     `engine.db`: intents, fills, resting orders, accruals, settlement (cashflow accounting)
+│   ├── ledger.rs     `engine.db`: intents, fills, resting orders, accruals (and the rate a day they come to), the last note of each strategy, settlement (cashflow accounting)
+│   ├── live_rewards.rs How a strategy quoting live for rewards stands, for the Strategies tab: markets quoted at what rate, why it is idle, shares held, a row per UTC day (`StrategyReport::live_rewards`, drawn by `tui/screens/live_rewards.rs`)
 │   └── stats.rs      Track record and verdict (too short / negative / promising / proven)
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)

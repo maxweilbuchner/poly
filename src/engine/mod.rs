@@ -17,6 +17,7 @@ pub mod favourites;
 pub mod follow;
 pub mod guard;
 pub mod ledger;
+pub mod live_rewards;
 pub mod registry;
 pub mod rewards;
 pub mod risk;
@@ -225,6 +226,9 @@ pub async fn run(
     let mut pauses: Pauses = HashMap::new();
     // Which strategies asked the guard to watch each market, last tick.
     let mut watchers: HashMap<String, Vec<String>> = HashMap::new();
+    // When each strategy was last evaluated: what it accrues is for the
+    // time since.
+    let mut evaluated: HashMap<String, DateTime<Utc>> = HashMap::new();
     let guard = cfg.market_ws_url.as_ref().map(|url| {
         let guard = guard::Guard::default();
         guard.spawn(url.clone());
@@ -246,7 +250,8 @@ pub async fn run(
                 let key = (order.strategy.clone(), condition_id.clone());
                 pause(&mut pauses, key, GUARD_PAUSE_MINS, false, now);
                 if order.side == Side::Buy {
-                    cancel(&mut conn, &client, &order, &format!("guard: {reason}"), log)
+                    let reason = format!("{GUARD_TRIPPED}{reason}");
+                    cancel(&mut conn, &client, &order, &reason, log)
                         .await
                         .map_err(|e| format!("ledger: {e}"))?;
                 }
@@ -310,11 +315,16 @@ pub async fn run(
                 Ok(intents) => intents,
                 Err(e) => {
                     tracing::warn!("engine: strategy '{}' failed: {e}", inst.id);
-                    log(&format!("{}: evaluation failed: {e}", inst.id));
+                    let note = format!("evaluation failed: {e}");
+                    log(&format!("{}: {note}", inst.id));
+                    ledger::set_note(&conn, &inst.id, &note, ctx.now)
+                        .map_err(|e| format!("ledger: {e}"))?;
                     continue;
                 }
             };
-            ledger::record_accruals(&conn, &inst.id, mode, &inst.strategy.accruals(), ctx.now)
+            let since = evaluated.insert(inst.id.clone(), ctx.now);
+            let accruals = inst.strategy.accruals();
+            ledger::record_accruals(&conn, &inst.id, mode, &accruals, since, ctx.now)
                 .map_err(|e| format!("ledger: {e}"))?;
             let upcoming = inst.strategy.upcoming(ctx.now);
             if !upcoming.is_empty() {
@@ -323,6 +333,8 @@ pub async fn run(
             }
             for note in inst.strategy.notes() {
                 log(&format!("{}: {note}", inst.id));
+                ledger::set_note(&conn, &inst.id, &note, ctx.now)
+                    .map_err(|e| format!("ledger: {e}"))?;
             }
             for watch in inst.strategy.watches() {
                 watchers
@@ -608,7 +620,7 @@ async fn reconcile_resting(
     }
     for (order, wanted) in open.iter().zip(wanted) {
         if !wanted {
-            cancel(conn, client, order, "no longer quoted", log).await?;
+            cancel(conn, client, order, NOT_QUOTED, log).await?;
         }
     }
     if !pairs {
@@ -705,7 +717,7 @@ async fn reconcile_resting(
                 resting.iter().filter(|o| o.side == Side::Buy).collect();
             if !lone_buys.is_empty() {
                 for order in lone_buys {
-                    cancel(conn, client, order, "its pair could not be placed", log).await?;
+                    cancel(conn, client, order, PAIR_REFUSED, log).await?;
                 }
                 pause(pauses, key, BROKEN_PAIR_MINS, false, now);
             }
@@ -713,6 +725,12 @@ async fn reconcile_resting(
     }
     Ok(false)
 }
+
+/// Why an order came off the book: its strategy stopped asking for it, the
+/// other side of its quote was refused, or the guard tripped (and on what).
+const NOT_QUOTED: &str = "no longer quoted";
+const PAIR_REFUSED: &str = "its pair could not be placed";
+const GUARD_TRIPPED: &str = "guard: ";
 
 /// How long a market whose pair the exchange broke is left alone.
 const BROKEN_PAIR_MINS: i64 = 30;
@@ -1026,6 +1044,9 @@ pub struct StrategyReport {
     pub day_target: Option<f64>,
     /// Its worst closed live position: label and P&L, when it lost.
     pub live_worst: Option<(String, f64)>,
+    /// How it stands while it quotes live for income it estimates
+    /// (liquidity rewards); `None` for any other strategy.
+    pub live_rewards: Option<live_rewards::LiveRewards>,
     /// The trades it last said it expects next, those still to come, and
     /// when it said so.
     pub upcoming: Vec<strategy::Upcoming>,
@@ -1164,6 +1185,14 @@ pub fn report(
                 .iter()
                 .filter_map(|p| p.pnl.filter(|v| *v < 0.0).map(|v| (p.label.clone(), v)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
+            let live_accrued = ledger::accrued(&conn, &id, Mode::Live)?;
+            let day_target = inst.and_then(|i| i.strategy.day_target_usd());
+            let live_rewards = if mode == Mode::Live && (live_accrued > 0.0 || day_target.is_some())
+            {
+                Some(live_rewards::read(&conn, &id, now)?)
+            } else {
+                None
+            };
             Ok(StrategyReport {
                 mode,
                 kind: inst.map(|i| i.kind.clone()),
@@ -1174,7 +1203,7 @@ pub fn report(
                 resting,
                 committed,
                 accrued: ledger::accrued(&conn, &id, Mode::Paper)?,
-                live_accrued: ledger::accrued(&conn, &id, Mode::Live)?,
+                live_accrued,
                 live_today: ledger::accrued_on(
                     &conn,
                     &id,
@@ -1182,8 +1211,9 @@ pub fn report(
                     &now.format("%Y-%m-%d").to_string(),
                 )?,
                 live_since: ledger::first_accrual_day(&conn, &id, Mode::Live)?,
-                day_target: inst.and_then(|i| i.strategy.day_target_usd()),
+                day_target,
                 live_worst,
+                live_rewards,
                 upcoming: upcoming
                     .into_iter()
                     .filter(|u| u.start > now.timestamp())
@@ -1393,7 +1423,7 @@ mod tests {
         // Two markets quoted for two days each: $3 and $1 a day.
         for day in [now - chrono::Duration::days(1), now] {
             let both = [accrual("quiet", 3.0), accrual("hit", 1.0)];
-            ledger::record_accruals(&conn, "book", Mode::Paper, &both, day).unwrap();
+            ledger::record_accruals(&conn, "book", Mode::Paper, &both, None, day).unwrap();
         }
         // In `hit` a quote filled — 20 shares at 0.47 — and resolved No.
         let intent = Intent {

@@ -5,9 +5,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
 use crate::client::PolyClient;
+use crate::engine::broker::{walk_book, FALLBACK_FEE_RATE};
+use crate::engine::live_rewards::Held;
 use crate::types::{Market, MarketStatus, OrderBook, OutcomeSeries, PlaceOrderParams, Side, Trade};
 
-use super::state::{AnalyticsStats, App, AppEvent, CALIBRATION_HOURS};
+use super::state::{AnalyticsStats, App, AppEvent, RewardsPaid, CALIBRATION_HOURS};
 
 /// Reads what the Strategies tab shows: the configured strategies, their
 /// modes and their records in the engine's ledger.
@@ -33,16 +35,37 @@ pub fn spawn_load_strategies(tx: UnboundedSender<AppEvent>, paths: crate::engine
     });
 }
 
-/// Reads what the wallet has been paid in liquidity rewards. Silent on
-/// failure: the Strategies tab then shows the engine's estimate alone.
+/// Reads what the wallet has been paid in liquidity rewards.
 pub fn spawn_load_rewards_paid(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>) {
     tokio::spawn(async move {
-        match client.get_rewards_paid().await {
-            Ok(paid) => {
-                let _ = tx.send(AppEvent::RewardsPaidLoaded(paid));
+        let read_at = chrono::Utc::now();
+        let paid = client
+            .get_rewards_paid()
+            .await
+            .map(|by_day| RewardsPaid { by_day, read_at })
+            .inspect_err(|e| tracing::info!("rewards paid: {e}"));
+        let _ = tx.send(AppEvent::RewardsPaidLoaded(paid.ok()));
+    });
+}
+
+/// Reads what selling `held` into the book would bring right now, after the
+/// taker fee. Shares whose book can't be read are left out.
+pub fn spawn_load_exits(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, held: Vec<Held>) {
+    tokio::spawn(async move {
+        let exits = held.into_iter().map(|h| {
+            let client = &client;
+            async move {
+                let (book, fee_rate) = tokio::join!(
+                    client.get_order_book(&h.token_id),
+                    client.get_taker_fee_rate(&h.condition_id)
+                );
+                let fee_rate = fee_rate.ok().flatten().unwrap_or(FALLBACK_FEE_RATE);
+                let fill = walk_book(&book.ok()?, Side::Sell, 0.0, h.shares, fee_rate);
+                Some((h.token_id, fill))
             }
-            Err(e) => tracing::info!("rewards paid: {e}"),
-        }
+        });
+        let exits = futures_util::future::join_all(exits).await;
+        let _ = tx.send(AppEvent::ExitsLoaded(exits.into_iter().flatten().collect()));
     });
 }
 

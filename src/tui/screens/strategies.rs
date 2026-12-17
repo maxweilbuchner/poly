@@ -1,13 +1,15 @@
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
 
+use super::live_rewards;
 use super::util::truncate;
 use crate::engine::ledger::IntentRow;
+use crate::engine::live_rewards::LiveRewards;
 use crate::engine::stats::{Stats, Verdict};
 use crate::engine::{Mode, StrategyReport};
 use crate::tui::{theme, App};
@@ -33,7 +35,7 @@ fn panel(title: String) -> Block<'static> {
         .style(Style::default().bg(theme::PANEL_BG))
 }
 
-fn dim(text: impl Into<String>) -> Span<'static> {
+pub(super) fn dim(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::default().fg(theme::DIM))
 }
 
@@ -58,15 +60,18 @@ fn verdict_style(verdict: Verdict) -> Style {
     })
 }
 
-fn pnl_span(pnl: f64, text: String) -> Span<'static> {
-    let color = if pnl > 0.0 {
+pub(super) fn pnl_color(pnl: f64) -> Color {
+    if pnl > 0.0 {
         theme::GREEN
     } else if pnl < 0.0 {
         theme::RED
     } else {
         theme::TEXT
-    };
-    Span::styled(text, Style::default().fg(color))
+    }
+}
+
+fn pnl_span(pnl: f64, text: String) -> Span<'static> {
+    Span::styled(text, Style::default().fg(pnl_color(pnl)))
 }
 
 /// Whether the strategy has placed a real order that filled.
@@ -213,6 +218,13 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
         }
         spans.push(mode_span(r.mode, 5));
         spans.push(Span::raw("  "));
+        if let Some(earning) = live_rewards(r) {
+            // The columns from VERDICT to T, as one.
+            let status_w = 30 + 6 * win as usize + 8 * ret as usize + 7 * t as usize;
+            spans.extend(live_rewards::row_cells(r, earning, s, status_w, live));
+            lines.push(Line::from(spans));
+            continue;
+        }
         spans.push(Span::styled(
             format!("{:<9}  ", st.verdict.label()),
             verdict_style(st.verdict),
@@ -329,12 +341,12 @@ fn limits_parts(r: &StrategyReport) -> Vec<String> {
 }
 
 /// Columns a labelled line's value starts at.
-const VALUE_COL: usize = 10;
+pub(super) const VALUE_COL: usize = 10;
 
 /// `label` followed by `parts` joined with " · ", broken between parts onto
 /// further lines that start under the first value, so nothing wraps back to
 /// the left edge. `style(i)` styles part `i`.
-fn labelled(
+pub(super) fn labelled(
     label: &str,
     parts: &[String],
     width: usize,
@@ -372,9 +384,20 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
 
     let text = Style::default().fg(theme::TEXT);
     let width = inner.width as usize;
-    if earns_live(r) {
-        let mut lines = live_income_lines(r, app.strategies.rewards_paid, width);
-        finish_detail(f, inner, r, width, &mut lines);
+    if let Some(earning) = live_rewards(r) {
+        let height = inner.height as usize;
+        // A balance of nothing is one that could not be read.
+        let cash = app.balance.filter(|usd| *usd > 0.0);
+        let now = chrono::Utc::now();
+        let mut lines = live_rewards::panel(r, earning, &app.strategies, cash, now, width, height);
+        // The orders only where a few of them fit. Their times are UTC, the
+        // clock times above them local.
+        if lines.len() + 4 <= height {
+            let heading = "Latest orders it asked for (UTC)";
+            finish_detail(f, inner, r, width, &mut lines, heading);
+        } else {
+            f.render_widget(Paragraph::new(lines), inner);
+        }
         return;
     }
     let mut paper = trail_parts(&r.stats);
@@ -466,7 +489,8 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         }));
     }
     lines.extend(upcoming_lines(r, chrono::Utc::now(), width));
-    finish_detail(f, inner, r, width, &mut lines);
+    let heading = "Latest orders it asked for";
+    finish_detail(f, inner, r, width, &mut lines, heading);
 }
 
 /// Games listed under "Coming up" at most.
@@ -569,12 +593,10 @@ fn finish_detail(
     r: &StrategyReport,
     width: usize,
     lines: &mut Vec<Line<'static>>,
+    heading: &'static str,
 ) {
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::raw("  "),
-        dim("Latest orders it asked for"),
-    ]));
+    lines.push(Line::from(vec![Span::raw("  "), dim(heading)]));
     if r.recent.is_empty() {
         lines.push(Line::from(dim("  None yet.")));
     }
@@ -586,124 +608,10 @@ fn finish_detail(
     f.render_widget(Paragraph::new(std::mem::take(lines)), inner);
 }
 
-/// Polymarket pays a day's liquidity rewards only from this much.
-const PAYOUT_FLOOR_USD: f64 = 1.0;
-
-/// Whether the strategy quotes live for income it estimates (liquidity
-/// rewards): its panel then leads with what was paid and what fills cost.
-fn earns_live(r: &StrategyReport) -> bool {
-    r.mode == Mode::Live && (r.live_accrued > 0.0 || r.day_target.is_some())
-}
-
-/// The record of a strategy quoting live for rewards: today against the
-/// payout floor, rewards paid against estimated, what its fills cost, and
-/// the two together. Its paper trail only when it has one.
-fn live_income_lines(r: &StrategyReport, paid: Option<f64>, width: usize) -> Vec<Line<'static>> {
-    let text = Style::default().fg(theme::TEXT);
-    let quiet = Style::default().fg(theme::DIM);
-    let signed = |v: f64| {
-        Style::default().fg(if v > 0.0 {
-            theme::GREEN
-        } else if v < 0.0 {
-            theme::RED
-        } else {
-            theme::TEXT
-        })
-    };
-    let mut lines = Vec::new();
-    if r.stats.resolved + r.stats.open > 0 {
-        let mut paper = trail_parts(&r.stats);
-        paper.push(r.stats.verdict.label().into());
-        lines.extend(labelled("Paper", &paper, width, |_| text));
-    }
-    if r.resting > 0 {
-        let resting = [
-            format!(
-                "{} order{}",
-                r.resting,
-                if r.resting == 1 { "" } else { "s" }
-            ),
-            format!("${:.2} committed", r.committed),
-        ];
-        lines.extend(labelled("Resting", &resting, width, |_| text));
-    }
-
-    let mut today = vec![
-        format!("${:.2} estimated", r.live_today),
-        format!("paid from ${PAYOUT_FLOOR_USD:.2}"),
-    ];
-    if let Some(target) = r.day_target {
-        today.push(format!("stops at ${target:.2}"));
-    }
-    let reached = r.live_today >= PAYOUT_FLOOR_USD;
-    lines.extend(labelled("Today", &today, width, |i| match i {
-        0 if reached => Style::default().fg(theme::GREEN),
-        0 => text,
-        _ => quiet,
-    }));
-
-    let mut rewards = vec![match paid {
-        Some(p) => format!("${p:.2} paid"),
-        None => "paid: reading…".into(),
-    }];
-    rewards.push(match &r.live_since {
-        Some(day) => format!("${:.2} estimated since {day}", r.live_accrued),
-        None => format!("${:.2} estimated", r.live_accrued),
-    });
-    lines.extend(labelled("Rewards", &rewards, width, |i| {
-        if i == 0 {
-            text
-        } else {
-            quiet
-        }
-    }));
-
-    let live = &r.live;
-    let fills = if live.resolved + live.open == 0 {
-        vec!["none yet".to_string()]
-    } else {
-        let mut parts = vec![
-            format!("{} closed", live.resolved),
-            format!("{:+.2} USD", live.pnl),
-        ];
-        if let Some((label, pnl)) = &r.live_worst {
-            parts.push(format!("worst {pnl:+.2} {}", truncate(label, 36)));
-        }
-        parts.push(if live.open > 0 {
-            format!("{} held (${:.2} at cost)", live.open, live.exposure)
-        } else {
-            "nothing held".into()
-        });
-        parts
-    };
-    let fill_pnl = live.pnl;
-    lines.extend(labelled("Fills", &fills, width, |i| {
-        if i == 1 {
-            signed(fill_pnl)
-        } else {
-            text
-        }
-    }));
-
-    if let Some(p) = paid {
-        let net = p + live.pnl;
-        let mut parts = vec![
-            format!("{net:+.2} USD"),
-            "rewards paid and closed fills".to_string(),
-        ];
-        if live.open > 0 {
-            parts.push("held positions not counted".into());
-        }
-        lines.extend(labelled("Net", &parts, width, |i| {
-            if i == 0 {
-                signed(net)
-            } else {
-                quiet
-            }
-        }));
-    }
-    lines.extend(labelled("Limits", &limits_parts(r), width, |_| quiet));
-    lines
+/// How it stands when it quotes live for liquidity rewards: its row and its
+/// panel then show that instead of a betting record.
+fn live_rewards(r: &StrategyReport) -> Option<&LiveRewards> {
+    r.live_rewards.as_ref().filter(|_| r.mode == Mode::Live)
 }
 
 /// Longest outcome name a merged quote spells out.
@@ -976,6 +884,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         live_since: None,
         day_target: None,
         live_worst: None,
+        live_rewards: None,
         upcoming: Vec::new(),
         upcoming_at: None,
         same_quotes: None,
@@ -989,6 +898,8 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
 mod tests {
     use super::*;
     use crate::engine::ledger::Position;
+    use crate::engine::live_rewards::{Held, QuotedNow};
+    use crate::tui::state::RewardsPaid;
     use crate::tui::{test_app, Screen, Tab};
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -1357,53 +1268,133 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_live_rewards_strategy_leads_with_paid_rewards_and_what_fills_cost() {
-        let mut r = test_report("quotes", Mode::Live);
-        r.live_accrued = 2.03;
-        r.live_today = 0.18;
+    /// A strategy quoting one market live for rewards, with $4.43 of them
+    /// paid since its first live day and $8.86 lost on fills.
+    fn app_with_a_pilot() -> App {
+        let now = chrono::Utc::now();
+        let mut r = test_report("pilot", Mode::Live);
+        r.kind = Some("rewards".into());
+        r.live_accrued = 6.37;
+        r.live_today = 0.13;
         r.live_since = Some("2026-12-09".into());
         r.day_target = Some(1.6);
-        let closed = |label: &str, pnl: f64| Position {
-            token_id: label.into(),
-            event_slug: label.into(),
-            label: label.into(),
-            cost: 11.6,
-            exposure: 0.0,
-            opened_at: "2026-12-09T10:00:00+00:00".into(),
-            pnl: Some(pnl),
-        };
-        r.live = crate::engine::stats::compute(
-            &[closed("Sandbox — Yes", -4.0), closed("GPT — No", 0.6)],
-            chrono::Utc::now(),
-        );
-        r.live_worst = Some(("Sandbox — Yes".into(), -4.0));
+        r.live = trail(3, 2, 2);
         // Paper notes that live quoting makes beside the point stay out.
         r.accrued = 1.0;
+        r.live_rewards = Some(LiveRewards {
+            quoting: vec![QuotedNow {
+                condition_id: "c".into(),
+                question: "Dune?".into(),
+                per_day: Some(1.12),
+                note: Some("exchange: 4.0% of a $28/day pool".into()),
+                expires: now + chrono::Duration::minutes(40),
+            }],
+            committed: 18.6,
+            pnl: -8.86,
+            ..Default::default()
+        });
+        let mut app = app_with(vec![r, test_report("bets", Mode::Paper)]);
+        app.strategies.rewards_paid = Some(RewardsPaid {
+            by_day: [("2026-12-11", 1.21), ("2026-12-16", 3.22)]
+                .map(|(day, usd)| (day.parse().unwrap(), usd))
+                .into(),
+            read_at: now,
+        });
+        app
+    }
 
-        let mut app = app_with(vec![r]);
-        let text = terminal_text(&mut app, 140, 30);
-        for line in [
-            "Today   $0.18 estimated · paid from $1.00 · stops at $1.60",
-            "Rewards paid: reading… · $2.03 estimated since 2026-12-09",
-            "Fills   2 closed · -3.40 USD · worst -4.00 Sandbox — Yes · nothing held",
-        ] {
-            assert!(text.contains(line), "{line}\n{text}");
-        }
-        for gone in ["Paper", "Payout", "Net ", "its own estimate"] {
-            assert!(!text.contains(gone), "{gone}\n{text}");
-        }
+    #[test]
+    fn a_live_rewards_strategy_has_a_row_and_a_panel_of_its_own() {
+        let mut app = app_with_a_pilot();
+        for (width, status, live_col) in [(80, 30, true), (140, 51, true), (72, 30, false)] {
+            let text = terminal_text(&mut app, width, 40);
+            let line = |part: &str| text.lines().find(|l| l.contains(part)).unwrap();
+            // What it does stands where others show a betting record, and
+            // the money columns stay in line with theirs.
+            let at = |row: &str, part: &str| {
+                let byte = row.find(part).unwrap_or_else(|| panic!("{part}\n{text}"));
+                row[..byte].chars().count()
+            };
+            let (head, row) = (line("STRATEGY"), line("▸ pilot"));
+            let doing = "quoting 1 · $0.13 of $1 today";
+            assert_eq!(at(row, doing), at(head, "VERDICT"), "{text}");
+            assert_eq!(at(row, "$18.60") + 6, at(head, "OPEN") + 4, "{text}");
+            if live_col {
+                // Rewards paid and fills, together.
+                assert_eq!(at(row, "-4.43") + 5, at(head, "LIVE P&L") + 8, "{text}");
+                let gap = at(head, "LIVE P&L") - at(head, "VERDICT");
+                assert_eq!(gap, status + 2, "{text}");
+            }
+            let other = line("  bets");
+            assert_eq!(at(other, "too short"), at(head, "VERDICT"), "{text}");
 
-        app.strategies.rewards_paid = Some(1.21);
-        let text = terminal_text(&mut app, 140, 30);
+            assert!(
+                text.contains("Now     quoting 1 market · $1.12/day"),
+                "{text}"
+            );
+            assert!(text.contains("$1.12/day  4.0% of $28/day  Dune?"), "{text}");
+            assert!(text.contains("Today   $0.13 estimated"), "{text}");
+            assert!(text.contains("Latest orders it asked for (UTC)"), "{text}");
+            for gone in ["Paper  ", "Payout", "Limits", "its own estimate"] {
+                assert!(!text.contains(gone), "{gone}\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pilots_row_says_what_keeps_it_from_quoting() {
+        let mut app = app_with_a_pilot();
+        let row = |app: &mut App| {
+            let text = terminal_text(app, 100, 30);
+            text.lines()
+                .find(|l| l.contains("▸ pilot"))
+                .unwrap()
+                .to_string()
+        };
+        // The payouts not read, what it made is not known.
+        let paid = app.strategies.rewards_paid.take();
+        let unread = row(&mut app);
+        assert!(unread.contains("—   $18.60"), "{unread}");
+        app.strategies.rewards_paid = paid;
+
+        app.strategies.running = false;
+        assert!(row(&mut app).contains("stopped · $0.13 of $1 today"));
+        app.strategies.running = true;
+
+        let live = |app: &mut App| app.strategies.reports[0].live_rewards.clone().unwrap();
+        let mut idle = live(&mut app);
+        idle.quoting.clear();
+        idle.committed = 0.0;
+        app.strategies.reports[0].live_rewards = Some(idle.clone());
+        assert!(row(&mut app).contains("idle · $0.13 of $1 today"));
+
+        idle.held = vec![Held {
+            token_id: "t".into(),
+            condition_id: "c".into(),
+            question: "Dune?".into(),
+            outcome: "Yes".into(),
+            shares: 20.0,
+            cost: 0.14,
+            offered: None,
+        }];
+        app.strategies.reports[0].live_rewards = Some(idle.clone());
+        let holding = row(&mut app);
         assert!(
-            text.contains("Rewards $1.21 paid · $2.03 estimated"),
-            "{text}"
+            holding.contains("holding 1 · $0.13 of $1 today"),
+            "{holding}"
         );
-        assert!(
-            text.contains("Net     -2.19 USD · rewards paid and closed fills"),
-            "{text}"
-        );
+        assert!(holding.contains("-4.43    $2.80"), "{holding}");
+
+        idle.held.clear();
+        app.strategies.reports[0].live_rewards = Some(idle);
+        app.strategies.reports[0].live_today = 1.61;
+        assert!(row(&mut app).contains("done · $1.61 today"));
+
+        // Taken off live trading, it is a strategy like any other.
+        app.strategies.reports[0].mode = Mode::Paper;
+        let text = terminal_text(&mut app, 100, 30);
+        assert!(text.contains("Limits  "), "{text}");
+        assert!(row(&mut app).contains("too short"));
     }
 
     #[test]

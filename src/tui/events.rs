@@ -95,6 +95,25 @@ pub(super) fn handle_event(
                 app.strategies.rewards_paid_at = Some(Instant::now());
             }
 
+            // Strategies tab: what a live rewards strategy holds could be
+            // sold for, re-read every 30s while it holds something.
+            if app.active_tab == Tab::Strategies
+                && app
+                    .strategies
+                    .exits_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
+                let reports = app.strategies.reports.iter();
+                let held: Vec<_> = reports
+                    .filter_map(|r| r.live_rewards.as_ref())
+                    .flat_map(|live| live.held.clone())
+                    .collect();
+                if !held.is_empty() {
+                    tasks::spawn_load_exits(Arc::clone(&client), tx.clone(), held);
+                    app.strategies.exits_at = Some(Instant::now());
+                }
+            }
+
             // Auto-refresh `app.markets` on a slow timer so prices don't go
             // stale across long-lived sessions. Skipped while a load is already
             // in-flight or while a modal screen is up.
@@ -695,7 +714,14 @@ pub(super) fn handle_event(
         }
 
         AppEvent::RewardsPaidLoaded(paid) => {
-            app.strategies.rewards_paid = Some(paid);
+            let s = &mut app.strategies;
+            s.rewards_paid_failed = paid.is_none();
+            // Payouts already read stay: the past days' do not change.
+            s.rewards_paid = paid.or(s.rewards_paid.take());
+        }
+
+        AppEvent::ExitsLoaded(exits) => {
+            app.strategies.exits = exits;
         }
 
         AppEvent::StrategiesLoaded {

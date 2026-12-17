@@ -3,6 +3,7 @@ pub mod screens {
     pub mod analytics;
     pub mod balance;
     pub mod detail;
+    pub mod live_rewards;
     pub mod markets;
     pub mod order;
     pub mod positions;

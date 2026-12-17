@@ -1770,14 +1770,23 @@ async fn test_open_orders_read_the_numeric_created_at_the_clob_sends() {
 }
 
 #[tokio::test]
-async fn rewards_paid_sums_the_wallets_reward_payouts_across_pages() {
+async fn rewards_paid_are_summed_by_the_day_they_were_earned_on() {
     let server = MockServer::start().await;
+    // Paid just after midnight UTC for the day before, now and then in two
+    // batches.
+    let row = |at: &str, usd: serde_json::Value| {
+        let at: chrono::DateTime<chrono::Utc> = at.parse().unwrap();
+        serde_json::json!({ "type": "REWARD", "usdc_size": usd, "timestamp": at.timestamp() })
+    };
     Mock::given(method("GET"))
         .and(path("/v2/activity"))
         .and(query_param("type", "REWARD"))
         .and(query_param_is_missing("cursor"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [{ "type": "REWARD", "usdc_size": 1.2071 }],
+            "data": [
+                row("2026-12-17T00:15:42Z", 0.25.into()),
+                row("2026-12-17T00:00:05Z", 1.04.into()),
+            ],
             "pagination": { "next_cursor": "p2" }
         })))
         .mount(&server)
@@ -1786,11 +1795,15 @@ async fn rewards_paid_sums_the_wallets_reward_payouts_across_pages() {
         .and(path("/v2/activity"))
         .and(query_param("cursor", "p2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [{ "type": "REWARD", "usdc_size": "2.5" }],
+            "data": [row("2026-12-12T00:00:07Z", "1.2071".into())],
             "pagination": { "next_cursor": null }
         })))
         .mount(&server)
         .await;
     let paid = authed_client(&server).get_rewards_paid().await.unwrap();
-    assert!((paid - 3.7071).abs() < 1e-9, "{paid}");
+    let day = |d: &str| d.parse::<chrono::NaiveDate>().unwrap();
+    assert_eq!(
+        paid,
+        [(day("2026-12-11"), 1.2071), (day("2026-12-16"), 1.29)].into()
+    );
 }
