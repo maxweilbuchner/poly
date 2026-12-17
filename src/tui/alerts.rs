@@ -717,6 +717,10 @@ mod tests {
         assert_eq!(assets.len(), LIST_FEED_MAX_ASSETS, "still within the cap");
         assert!(assets.contains(&"alert-live".to_string()));
         assert!(!assets.contains(&"alert-done".to_string()));
+
+        // No other tab shows the list, so its rows and stars are dropped.
+        app.active_tab = Tab::Strategies;
+        assert_eq!(app.list_feed_assets(), ["alert-live"]);
     }
 
     #[test]

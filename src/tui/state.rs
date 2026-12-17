@@ -1388,9 +1388,10 @@ impl App {
     }
 
     /// Tokens the list price feed should cover, sorted: open positions,
-    /// untriggered price alerts, the first outcome of the markets around the
-    /// selected row, then starred markets — in that priority, up to
-    /// `LIST_FEED_MAX_ASSETS`.
+    /// untriggered price alerts and, on the Markets tab, the first outcome of
+    /// the markets around the selected row, then starred markets — in that
+    /// priority, up to `LIST_FEED_MAX_ASSETS`. The list's rows can take
+    /// megabytes a minute, which no other tab shows.
     pub fn list_feed_assets(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let mut push = |id: &str| {
@@ -1408,6 +1409,10 @@ impl App {
             .filter(|a| a.triggered_at.is_none())
         {
             push(&a.token_id);
+        }
+        if self.active_tab != Tab::Markets {
+            out.sort();
+            return out;
         }
         let sel = self.market_list_state.selected().unwrap_or(0);
         let lo = sel.saturating_sub(LIST_FEED_WINDOW);

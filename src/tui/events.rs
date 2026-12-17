@@ -140,9 +140,10 @@ pub(super) fn handle_event(
                 tasks::spawn_load_markets(Arc::clone(&client), tx.clone(), app.max_markets);
             }
 
-            // Keep the list price feed on the rows in view, starred markets
-            // and held positions. Checked twice a second so scrolling sends
-            // a few small re-subscribes rather than one per row.
+            // Keep the list price feed on held positions, waiting alerts and,
+            // on the Markets tab, the rows in view and starred markets.
+            // Checked twice a second so scrolling sends a few small
+            // re-subscribes rather than one per row.
             if app.tick.is_multiple_of(10) {
                 if let Some(assets) = &app.list_ws_assets {
                     let next = app.list_feed_assets();
