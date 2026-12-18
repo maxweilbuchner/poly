@@ -576,7 +576,7 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
 const CHECKS_PER_MARKET: usize = 8;
 /// Candidates looked at per pass however few markets are wanted: the
 /// best-paying markets are mostly contested, so a small book has to look as
-/// far down the list as a large one.
+/// far down the list as a large one. A book quoting nothing looks at them all.
 const MIN_CHECKS: usize = 200;
 /// Candidates looked at together. A batch is read in full even when its
 /// first markets already fill the set, so it stays small.
@@ -918,7 +918,15 @@ impl Rewards {
             })
             .map(event_key)
             .collect();
-        let mut checks = (self.params.max_markets * CHECKS_PER_MARKET).max(MIN_CHECKS);
+        // Quoting nothing, it has no buys for the guard to watch while a long
+        // pass runs, and what the top of the list leaves can sit far down it
+        // (two $21 pools paying about 80¢ a day ranked near 450 on 2026-12-18):
+        // it looks at every candidate.
+        let mut checks = if self.markets.is_empty() {
+            usize::MAX
+        } else {
+            (self.params.max_markets * CHECKS_PER_MARKET).max(MIN_CHECKS)
+        };
         let mut failed = 0;
         let mut candidates: Vec<RewardMarket> =
             list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
@@ -2611,6 +2619,53 @@ mod tests {
         assert_eq!(passes().await, 2);
         short.evaluate(&at(REFILL_MINS + 1)).await.unwrap();
         assert_eq!(passes().await, 3);
+    }
+
+    #[tokio::test]
+    async fn a_book_quoting_nothing_looks_past_the_check_budget() {
+        use wiremock::matchers::path_regex;
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let row = |id: &str| {
+            serde_json::json!({
+                "condition_id": id,
+                "question": format!("{id}?"),
+                "event_slug": format!("e-{id}"),
+                "end_date": "2099-06-01 00:00:00+00",
+                "rewards_min_size": 20,
+                "rewards_max_spread": 4.5,
+                "rewards_config": [{ "rate_per_day": 100.0 }],
+                "tokens": [
+                    { "token_id": format!("{id}-yes"), "outcome": "Yes" },
+                    { "token_id": format!("{id}-no"), "outcome": "No" },
+                ],
+            })
+        };
+        // A full budget of markets whose pool, asked alone, has been cut,
+        // listed ahead of the one that pays.
+        let mut rows: Vec<_> = (0..MIN_CHECKS).map(|i| row(&format!("c{i}"))).collect();
+        rows.push(row("m1"));
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/multi"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": rows, "next_cursor": "LTE=" })),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/rewards/markets/c\d+$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [], "next_cursor": "LTE=" })),
+            )
+            .mount(&server)
+            .await;
+
+        let mut rewards = strategy_with("max_markets = 1");
+        assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
