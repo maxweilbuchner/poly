@@ -87,10 +87,11 @@ struct Params {
     /// fills stood this many USD a share against us an hour later: the
     /// fill was someone who knew better. Unset: no check.
     max_markout_loss: Option<f64>,
-    /// Stop for the rest of the UTC day once its estimate reaches this
-    /// many USD, and quote only markets whose share can still bring the day
-    /// to Polymarket's payout floor: a day under it pays nothing, so its
-    /// fills are risk for no income. Unset: neither.
+    /// Stop for the rest of the UTC day once it has earned this many USD
+    /// (live, as the exchange counts it), and quote only markets whose
+    /// share can still bring the day to Polymarket's payout floor: a day
+    /// under it pays nothing, so its fills are risk for no income. Unset:
+    /// neither.
     day_target_usd: Option<f64>,
 }
 
@@ -1121,7 +1122,7 @@ impl Strategy for Rewards {
             {
                 if !self.markets.is_empty() || self.next_select.is_none() {
                     self.notes.push(format!(
-                        "done for the UTC day: an estimated ${:.2} earned, at the ${target:.2} target",
+                        "done for the UTC day: ${:.2} earned, at the ${target:.2} target",
                         ctx.accrued_today
                     ));
                 }

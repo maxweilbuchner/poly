@@ -206,6 +206,42 @@ pub fn load_instances(paths: &EnginePaths) -> Result<(EngineConfig, Vec<Instance
 
 // ── Run loop ──────────────────────────────────────────────────────────────────
 
+/// How old the exchange's count of the day's rewards may be and still stand
+/// for what the day has earned: a few ticks it could not be read.
+const EARNED_STALE_MINS: i64 = 10;
+
+/// The wallet's liquidity rewards so far on one UTC day, as the exchange
+/// counts them, and when that was read.
+struct Earned {
+    day: String,
+    usd: f64,
+    at: DateTime<Utc>,
+}
+
+/// What `strategy` has earned so far this UTC day in `mode`. Live, that is
+/// what the exchange counts for the wallet — what the day is paid on — while
+/// a reading of it for the day is at most `EARNED_STALE_MINS` old; else the
+/// strategy's own estimate, from the ledger.
+fn accrued_today(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    earned: Option<&Earned>,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<f64> {
+    let day = now.format("%Y-%m-%d").to_string();
+    match earned {
+        Some(e)
+            if mode == Mode::Live
+                && e.day == day
+                && now - e.at <= chrono::Duration::minutes(EARNED_STALE_MINS) =>
+        {
+            Ok(e.usd)
+        }
+        _ => ledger::accrued_on(conn, strategy, mode, &day),
+    }
+}
+
 /// Runs the engine until `max_ticks` evaluations have run (`None`: forever).
 /// `log` receives one line per thing worth telling the operator. Fails when
 /// another engine holds the lock or the ledger can't be written — without
@@ -229,6 +265,7 @@ pub async fn run(
     // When each strategy was last evaluated: what it accrues is for the
     // time since.
     let mut evaluated: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut earned: Option<Earned> = None;
     let guard = cfg.market_ws_url.as_ref().map(|url| {
         let guard = guard::Guard::default();
         guard.spawn(url.clone());
@@ -273,6 +310,22 @@ pub async fn run(
                 .await
                 .map_err(|e| format!("ledger: {e}"))?,
         );
+        // Live, a day is paid on what the exchange counts for the wallet, not
+        // on the strategies' own estimates.
+        if instances
+            .iter()
+            .any(|i| modes.get(&i.id) == Some(&Mode::Live))
+        {
+            let now = Utc::now();
+            let day = now.format("%Y-%m-%d").to_string();
+            match client.get_reward_earnings(&day).await {
+                Ok(rows) => {
+                    let usd = rows.iter().map(|r| r.usd).sum();
+                    earned = Some(Earned { day, usd, at: now });
+                }
+                Err(e) => tracing::warn!("engine: the day's reward earnings unreadable: {e}"),
+            }
+        }
         for inst in &mut instances {
             let mode = modes.get(&inst.id).copied().unwrap_or_default();
             // Quotes left in a mode the strategy is no longer in.
@@ -303,13 +356,8 @@ pub async fn run(
                 tapes: tapes.clone(),
                 markouts: ledger::worst_markouts(&conn, &inst.id, mode, MARKOUT_HORIZONS[0])
                     .map_err(|e| format!("ledger: {e}"))?,
-                accrued_today: ledger::accrued_on(
-                    &conn,
-                    &inst.id,
-                    mode,
-                    &now.format("%Y-%m-%d").to_string(),
-                )
-                .map_err(|e| format!("ledger: {e}"))?,
+                accrued_today: accrued_today(&conn, &inst.id, mode, earned.as_ref(), now)
+                    .map_err(|e| format!("ledger: {e}"))?,
             };
             let intents = match inst.strategy.evaluate(&ctx).await {
                 Ok(intents) => intents,
@@ -1248,6 +1296,51 @@ mod tests {
         assert_eq!(modes.get("a"), Some(&Mode::Off));
         assert_eq!(modes.get("b"), Some(&Mode::Paper));
         assert_eq!(modes.get("c"), None);
+    }
+
+    #[test]
+    fn live_a_day_is_judged_on_what_the_exchange_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+        let now: DateTime<Utc> = "2026-12-17T23:33:00Z".parse().unwrap();
+        // The strategy's own estimates: $0.92 live, $0.40 on paper.
+        for (mode, usd) in [(Mode::Live, 0.92), (Mode::Paper, 0.40)] {
+            let accrual = strategy::Accrual {
+                condition_id: "c".into(),
+                usd,
+                note: String::new(),
+            };
+            ledger::record_accruals(&conn, "pilot", mode, &[accrual], None, now).unwrap();
+        }
+        // The exchange counted $0.97 for the wallet, `mins` ago.
+        let read = |day: &str, mins: i64| Earned {
+            day: day.into(),
+            usd: 0.97,
+            at: now - chrono::Duration::minutes(mins),
+        };
+        let accrued = |mode, earned: Option<Earned>| {
+            accrued_today(&conn, "pilot", mode, earned.as_ref(), now).unwrap()
+        };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(
+            accrued(Mode::Live, Some(read("2026-12-17", 1))),
+            0.97
+        ));
+        // Not read, read too long ago, or for the day before: the estimate.
+        assert!(close(accrued(Mode::Live, None), 0.92));
+        assert!(close(
+            accrued(Mode::Live, Some(read("2026-12-17", 11))),
+            0.92
+        ));
+        assert!(close(
+            accrued(Mode::Live, Some(read("2026-12-16", 1))),
+            0.92
+        ));
+        // On paper nothing is paid: the estimate is all there is.
+        assert!(close(
+            accrued(Mode::Paper, Some(read("2026-12-17", 1))),
+            0.40
+        ));
     }
 
     #[test]

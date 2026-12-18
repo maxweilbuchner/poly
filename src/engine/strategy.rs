@@ -64,8 +64,10 @@ pub struct TickContext {
     /// The worst one-hour markout of the strategy's fills in each market it
     /// has traded, in its current mode.
     pub markouts: Vec<MarketMarkout>,
-    /// What the strategy's [`Strategy::accruals`] have added up to so far
-    /// this UTC day in its current mode, from the ledger.
+    /// What the strategy has earned so far this UTC day in its current
+    /// mode. Live, the wallet's rewards as the exchange counts them — what
+    /// the day is paid on — while they can be read; else what its
+    /// [`Strategy::accruals`] have added up to, from the ledger.
     pub accrued_today: f64,
 }
 
