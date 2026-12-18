@@ -396,7 +396,7 @@ Its fills — the cost of quoting — make up its track record like any other st
 - **Today**: the estimate so far and when it passes $1 at the current rate, or what it would have to earn a day to still get there;
 - **A row per UTC day**: the part of it a buy was on the book, what it had earned by this time of day, its estimate, what was paid, the fills, what shares sold or settled that day made or lost, and the net. PAID is the wallet's `REWARD` activity (read every five minutes). A day estimated at $1 or more is `due` until an hour after it ends, then `not paid` if nothing came; one under $1 is `forfeited` and counts as $0;
 - **Fills**: what a fill comes to on average, next to what a paid day brings, and the worst one;
-- **Cap**: how much of `max_total_exposure_usd` is taken, and by what. Losses on shares already sold count until their market resolves, so they can keep a second market out.
+- **Cap**: how much of `max_total_exposure_usd` is taken, and by what: the cash in its buys on the book and what the shares it holds cost. What a sale lost is gone and takes none of it.
 
 `poly --json engine report` has what the ledger knows of this under a strategy's `live_rewards`.
 

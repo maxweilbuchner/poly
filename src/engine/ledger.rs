@@ -290,7 +290,8 @@ pub fn position(
 }
 
 /// The ledger's view of `strategy` for judging an intent in `condition_id` /
-/// `event_slug`. Exposure is the cash still tied up in open positions.
+/// `event_slug`. Exposure is what the shares still held cost, and the cash
+/// promised to resting buys: what a sale lost is gone, not at stake.
 pub fn portfolio_state(
     conn: &Connection,
     strategy: &str,
@@ -303,24 +304,26 @@ pub fn portfolio_state(
     let mut state = PortfolioState::default();
     let today = now.format("%Y-%m-%dT00:00:00").to_string();
 
-    let mut stmt = conn.prepare(&format!(
-        "SELECT strategy, mode, condition_id, event_slug, SUM({CASH_OUT})
-         FROM fills WHERE settled_at IS NULL
-         GROUP BY strategy, mode, token_id"
-    ))?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, f64>(4)?,
-        ))
-    })?;
-    for row in rows {
-        let (s, m, cond, event, cash) = row?;
-        // A position sold for more than it cost ties up nothing.
-        let open = cash.max(0.0);
+    let mut stmt = conn.prepare(
+        "SELECT strategy, mode, token_id, condition_id, event_slug, side, size,
+                price * size + fee
+         FROM fills WHERE settled_at IS NULL ORDER BY ts, id",
+    )?;
+    let mut positions: HashMap<(String, String, String), (String, String, CostBasis)> =
+        HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let (_, _, basis) = positions
+            .entry((r.get(0)?, r.get(1)?, r.get(2)?))
+            .or_insert((r.get(3)?, r.get(4)?, CostBasis::default()));
+        if r.get::<_, String>(5)? == "BUY" {
+            basis.buy(r.get(6)?, r.get(7)?);
+        } else {
+            basis.sell(r.get(6)?);
+        }
+    }
+    for ((s, m, _), (cond, event, basis)) in positions {
+        let open = basis.cost;
         state.engine_exposure += open;
         if s == strategy && m == mode.as_str() {
             state.total_exposure += open;
@@ -1237,6 +1240,35 @@ pub struct Position {
 
 /// Shares below this left after the sells are rounding, not a holding.
 pub const SOLD_OUT_SHARES: f64 = 0.01;
+
+/// One position's shares and what those still held cost, booked fill by
+/// fill: a sale takes its part of the average cost with it, and what a sale
+/// leaves under `SOLD_OUT_SHARES` is rounding, not a holding.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CostBasis {
+    pub shares: f64,
+    pub cost: f64,
+}
+
+impl CostBasis {
+    /// `size` shares bought for `paid`, fees included.
+    pub fn buy(&mut self, size: f64, paid: f64) {
+        self.shares += size;
+        self.cost += paid;
+    }
+
+    /// `size` shares sold. Returns what they had cost.
+    pub fn sell(&mut self, size: f64) -> f64 {
+        let mut basis = self.cost * (size / self.shares.max(size));
+        self.shares -= size;
+        if self.shares < SOLD_OUT_SHARES {
+            basis = self.cost;
+            self.shares = 0.0;
+        }
+        self.cost -= basis;
+        basis
+    }
+}
 
 pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Result<Vec<Position>> {
     let mut stmt = conn.prepare(&format!(

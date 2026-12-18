@@ -35,9 +35,6 @@ pub struct LiveRewards {
     /// The last order it was refused, unless that market has taken one since.
     pub refused: Option<Reason>,
     pub held: Vec<Held>,
-    /// Losses on shares sold in markets that have not resolved: they count
-    /// against the strategy's limits until those do.
-    pub unsettled_loss: f64,
     /// Buys filled so far, and those whose shares are all sold or settled.
     pub fills: u64,
     pub closed_fills: u64,
@@ -353,10 +350,7 @@ struct Book {
     condition_id: String,
     label: String,
     outcome: String,
-    shares: f64,
-    /// What the shares held cost, and the cash not got back over all fills.
-    cost: f64,
-    cash_out: f64,
+    held: ledger::CostBasis,
     /// P&L of its sells, and — once its market has resolved — when, and
     /// what all its fills came to.
     sold_pnl: f64,
@@ -399,20 +393,12 @@ fn book_fills(
                 day.0 += 1;
             }
             book.buys.insert(intent);
-            book.shares += size;
-            book.cost += price * size + fee;
-            book.cash_out += price * size + fee;
+            book.held.buy(size, price * size + fee);
         } else {
-            let mut basis = book.cost * (size / book.shares.max(size));
-            book.shares -= size;
-            // What is left of a sold-out position is rounding.
-            if book.shares < ledger::SOLD_OUT_SHARES {
-                basis = book.cost;
-                book.shares = 0.0;
+            let basis = book.held.sell(size);
+            if book.held.shares == 0.0 {
                 out.closed_fills += book.buys.drain().count() as u64;
             }
-            book.cost -= basis;
-            book.cash_out -= price * size - fee;
             let pnl = price * size - fee - basis;
             book.sold_pnl += pnl;
             day.1 += pnl;
@@ -429,16 +415,15 @@ fn book_fills(
             out.closed_fills += book.buys.len() as u64;
             continue;
         }
-        out.unsettled_loss += book.cash_out.max(0.0) - book.cost;
-        if book.shares > 0.0 {
+        if book.held.shares > 0.0 {
             out.held.push(Held {
                 offered: offers.get(&token_id).copied(),
                 token_id,
                 condition_id: book.condition_id,
                 question: question(&book.label),
                 outcome: book.outcome,
-                shares: book.shares,
-                cost: book.cost / book.shares,
+                shares: book.held.shares,
+                cost: book.held.cost / book.held.shares,
             });
         }
     }
@@ -803,25 +788,30 @@ mod tests {
         );
         assert_eq!(held.offered, Some(0.38));
 
-        // Sold out, its loss still counts against the limits: the market
-        // has not resolved.
-        assert!(close(now.unsettled_loss, 0.5), "{now:?}");
+        // Sold out, nothing of it counts against the limits, though its
+        // market has not resolved: what the sales lost is gone.
         let ask = b.rest("a", "Yes", Side::Sell, 0.3, "17T05:40:00");
         b.fill(ask, 10.0, "17T05:50:00");
         let now = b.read();
-        assert!(
-            now.held.is_empty() && close(now.unsettled_loss, 1.5),
-            "{now:?}"
-        );
+        assert!(now.held.is_empty(), "{now:?}");
         assert_eq!((now.fills, now.closed_fills), (2, 2));
+        let risk =
+            ledger::portfolio_state(&b.conn, "pilot", Mode::Live, "a", "a", 0, at("17T06:00:00"));
+        assert!(close(risk.unwrap().market_exposure, 0.0));
     }
 
     #[test]
-    fn quotes_shares_and_losses_add_up_to_what_risk_counts() {
+    fn quotes_and_shares_held_add_up_to_what_risk_counts() {
         let mut b = Books::new();
         // A loss and a gain, both unresolved; shares held at part of their
-        // position's cost; and two quotes, one part filled.
-        for (market, sold_at) in [("loss", 0.25), ("gain", 0.6), ("part", 0.3)] {
+        // position's cost; shares bought again, dearer, after a sell-out;
+        // and two quotes, one part filled.
+        for (market, sold_at) in [
+            ("loss", 0.25),
+            ("gain", 0.6),
+            ("part", 0.3),
+            ("again", 0.45),
+        ] {
             let bid = b.buy(market, "16T10:00:00");
             b.fill(bid, 20.0, "16T10:05:00");
             let ask = b.rest(market, "Yes", Side::Sell, sold_at, "16T11:00:00");
@@ -831,6 +821,8 @@ mod tests {
                 "16T11:30:00",
             );
         }
+        let bid = b.rest("again", "Yes", Side::Buy, 0.6, "16T12:00:00");
+        b.fill(bid, 20.0, "16T12:05:00");
         b.buy("quoted", "17T05:30:00");
         let bid = b.rest("quoted", "No", Side::Buy, 0.5, "17T05:30:00");
         b.fill(bid, 4.0, "17T05:45:00");
@@ -839,8 +831,10 @@ mod tests {
         let held: f64 = live.held.iter().map(|h| h.shares * h.cost).sum();
         let risk = ledger::portfolio_state(&b.conn, "pilot", Mode::Live, "x", "x", 0, now());
         let counted = risk.unwrap().total_exposure;
-        let shown = live.committed + held + live.unsettled_loss;
+        let shown = live.committed + held;
         assert!(close(shown, counted), "{shown} {counted} {live:?}");
-        assert!(close(live.unsettled_loss, 3.0 + 0.8), "{live:?}");
+        // $16 in quotes; held, 12 shares at 40¢, 20 bought again at 60¢ and
+        // 4 at 50¢. What the sales lost or made counts for nothing.
+        assert!(close(counted, 16.0 + 4.8 + 12.0 + 2.0), "{counted}");
     }
 }

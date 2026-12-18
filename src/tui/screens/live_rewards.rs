@@ -547,8 +547,7 @@ fn fills_lines(
     line("Fills", parts, width)
 }
 
-/// How much of the strategy's total limit is taken, and by what. Losses on
-/// shares already sold count until their markets resolve.
+/// How much of the strategy's total limit is taken, and by what.
 fn cap_lines(
     r: &StrategyReport,
     live: &LiveRewards,
@@ -556,7 +555,7 @@ fn cap_lines(
     width: usize,
 ) -> Vec<Line<'static>> {
     let held: f64 = live.held.iter().map(|h| h.shares * h.cost).sum();
-    let taken = live.committed + held + live.unsettled_loss;
+    let taken = live.committed + held;
     let mut parts = vec![match &r.risk {
         Some(risk) => format!("${taken:.2} of ${:.2}", risk.max_total_exposure_usd),
         None => format!("${taken:.2} taken"),
@@ -564,9 +563,6 @@ fn cap_lines(
     parts.push(format!("${:.2} in quotes", live.committed));
     if held > 0.0 {
         parts.push(format!("${held:.2} held"));
-    }
-    if live.unsettled_loss >= 0.005 {
-        parts.push(format!("${:.2} unsettled losses", live.unsettled_loss));
     }
     if let Some(cash) = cash {
         parts.push(format!("${cash:.2} cash"));
@@ -722,7 +718,6 @@ mod tests {
                 ),
             ],
             committed: 38.6,
-            unsettled_loss: 9.66,
             fills: 2,
             closed_fills: 2,
             pnl: -4.4,
@@ -793,9 +788,8 @@ mod tests {
         );
         assert_eq!(
             row(&panel, "Cap"),
-            "  Cap     $48.26 of $50.00 · $38.60 in quotes · $9.66 unsettled losses"
+            "  Cap     $38.60 of $50.00 · $38.60 in quotes · $38.12 cash"
         );
-        assert_eq!(row(&panel, "$38.12"), "          $38.12 cash");
     }
 
     #[test]
@@ -1119,7 +1113,7 @@ mod tests {
             let days = panel.iter().filter(|row| row.starts_with("  12-")).count();
             assert!(days >= (height - 7).min(3), "{height}: {panel:#?}");
             let explained = panel.iter().any(|row| row.starts_with("  Fills"));
-            assert_eq!(explained, height >= 13, "{height}: {panel:#?}");
+            assert_eq!(explained, height >= 12, "{height}: {panel:#?}");
         }
     }
 
