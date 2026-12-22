@@ -16,9 +16,9 @@ use super::state::{AnalyticsStats, App, AppEvent, RewardsPaid, CALIBRATION_HOURS
 pub fn spawn_load_strategies(tx: UnboundedSender<AppEvent>, paths: crate::engine::EnginePaths) {
     tokio::task::spawn_blocking(move || {
         // A config that no longer parses must not hide the books.
-        let (configured, mut error) = match crate::engine::load_instances(&paths) {
-            Ok((_, instances)) => (instances, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let (configured, runs_on, mut error) = match crate::engine::load_instances(&paths) {
+            Ok((cfg, instances)) => (instances, crate::engine::runs_elsewhere(&cfg), None),
+            Err(e) => (Vec::new(), None, Some(e)),
         };
         let reports = match crate::engine::report(&paths, &configured, chrono::Utc::now()) {
             Ok(reports) => reports,
@@ -29,6 +29,7 @@ pub fn spawn_load_strategies(tx: UnboundedSender<AppEvent>, paths: crate::engine
         };
         let _ = tx.send(AppEvent::StrategiesLoaded {
             running: crate::engine::is_running(&paths.lock),
+            runs_on,
             error,
             reports,
         });
@@ -70,8 +71,8 @@ pub fn spawn_load_exits(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, 
 }
 
 /// Runs the strategy engine for as long as the TUI is open. Does nothing
-/// when no strategy is configured or another engine already holds the lock;
-/// the Strategies tab says which.
+/// when no strategy is configured, `[engine] host` names another machine or
+/// another engine already holds the lock; the Strategies tab says which.
 pub fn spawn_engine(
     client: Arc<PolyClient>,
     tx: UnboundedSender<AppEvent>,
@@ -81,7 +82,10 @@ pub fn spawn_engine(
         let Ok((cfg, instances)) = crate::engine::load_instances(&paths) else {
             return;
         };
-        if instances.is_empty() || crate::engine::is_running(&paths.lock) {
+        if instances.is_empty()
+            || crate::engine::runs_elsewhere(&cfg).is_some()
+            || crate::engine::is_running(&paths.lock)
+        {
             return;
         }
         let log = |line: &str| tracing::info!("engine: {line}");

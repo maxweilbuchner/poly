@@ -289,6 +289,7 @@ Strategies are configured in `strategies.toml` in the config folder (`~/.config/
 tick_secs = 60                  # seconds between evaluations
 settle_secs = 300               # seconds between settlement checks
 max_total_exposure_usd = 200    # open exposure over all strategies
+# host = "poly"                 # run only on the machine with this hostname
 
 [[strategy]]
 id = "my-book"
@@ -305,7 +306,7 @@ kill_trailing_n = 40            # stop buying while the mean PnL of the
 kill_min_ev = 0.0               # last 40 settled positions is below $0
 ```
 
-The engine runs inside the TUI while it is open, and `poly engine run` runs it without the TUI; only one runs at a time, and whichever starts second leaves it to the first. A strategy's mode is kept across restarts, so a strategy left live is live again when the engine next starts.
+The engine runs inside the TUI while it is open, and `poly engine run` runs it without the TUI; only one runs at a time, and whichever starts second leaves it to the first. With `host` set, it runs only on the machine of that name (what comes before the first dot, in any case): anywhere else `poly engine run` refuses to start it, the TUI starts none, and the Strategies tab and `poly engine status` say where it runs. A strategy's mode is kept across restarts, so a strategy left live is live again when the engine next starts.
 
 A live strategy places fill-or-kill or immediate-or-cancel orders under the same limits, and its fills are booked at the order's limit price (the worst it could have paid), apart from the paper record. Its orders come from the same wallet as your manual trades, and its limits count only what the engine itself holds. If the exchange does not say whether an order was placed, the order is not retried and the strategy goes back to paper until you set it live again.
 

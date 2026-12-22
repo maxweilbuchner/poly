@@ -143,6 +143,7 @@ impl Harness {
             settle_secs: 3600,
             max_total_exposure_usd: 10_000.0,
             market_ws_url: None,
+            host: None,
         };
         engine::run(client, cfg, instances, &self.paths, Some(ticks), &|_| {})
             .await

@@ -752,6 +752,8 @@ pub struct StrategiesState {
     pub error: Option<String>,
     /// Whether an engine — this TUI's or `poly engine run` — is running.
     pub running: bool,
+    /// The machine `[engine] host` names, when that is not this one.
+    pub runs_on: Option<String>,
     pub refreshed_at: Option<Instant>,
     /// Row of `reports` the keys act on.
     pub selected: usize,
@@ -2097,10 +2099,12 @@ pub enum AppEvent {
 
     /// Viewer tab: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),
-    /// The Strategies tab's data: whether an engine runs, why the config or
-    /// ledger could not be read, and one report per strategy.
+    /// The Strategies tab's data: whether an engine runs, the other machine
+    /// it is pinned to if any, why the config or ledger could not be read,
+    /// and one report per strategy.
     StrategiesLoaded {
         running: bool,
+        runs_on: Option<String>,
         error: Option<String>,
         reports: Vec<crate::engine::StrategyReport>,
     },

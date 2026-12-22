@@ -191,6 +191,40 @@ pub fn is_running(lock: &Path) -> bool {
     lock.exists() && claim(lock).is_err()
 }
 
+/// Whether the engine may run on the machine called `here`. An unset `host`
+/// is any machine; otherwise the names match by what comes before their
+/// first dot, in any case (`poly` is `POLY.local`), and a machine whose name
+/// can't be read matches none.
+pub fn runs_here(host: Option<&str>, here: &str) -> bool {
+    let Some(host) = host else {
+        return true;
+    };
+    let short = |name: &str| {
+        name.split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    !here.is_empty() && short(host) == short(here)
+}
+
+/// The machine `[engine] host` names, when that is not this one.
+pub fn runs_elsewhere(cfg: &EngineConfig) -> Option<String> {
+    cfg.host
+        .clone()
+        .filter(|host| !runs_here(Some(host), &this_host()))
+}
+
+/// This machine's name, as `hostname` prints it; empty when it can't be read.
+pub fn this_host() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 // ── Config ────────────────────────────────────────────────────────────────────
 
 /// The engine settings and strategies configured in `strategies.toml`. A
@@ -244,8 +278,9 @@ fn accrued_today(
 
 /// Runs the engine until `max_ticks` evaluations have run (`None`: forever).
 /// `log` receives one line per thing worth telling the operator. Fails when
-/// another engine holds the lock or the ledger can't be written — without
-/// its books the engine can't enforce a single limit.
+/// `[engine] host` names another machine, another engine holds the lock or
+/// the ledger can't be written — without its books the engine can't enforce
+/// a single limit.
 pub async fn run(
     client: Arc<PolyClient>,
     cfg: EngineConfig,
@@ -254,6 +289,20 @@ pub async fn run(
     max_ticks: Option<u64>,
     log: &(dyn Fn(&str) + Sync),
 ) -> Result<(), String> {
+    // Two machines would quote the one wallet twice; the lock can't see
+    // across them.
+    let here = this_host();
+    if !runs_here(cfg.host.as_deref(), &here) {
+        let here = if here.is_empty() {
+            "this machine"
+        } else {
+            &here
+        };
+        return Err(format!(
+            "the engine runs on {}, not on {here}",
+            cfg.host.as_deref().unwrap_or_default()
+        ));
+    }
     let _claim = claim(&paths.lock)?;
     let mut conn = ledger::open(&paths.db).map_err(|e| format!("ledger: {e}"))?;
     let mut broker = Broker::default();
@@ -1282,6 +1331,43 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_runs_only_on_its_host() {
+        assert!(runs_here(None, "x"));
+        assert!(runs_here(Some("poly"), "poly"));
+        assert!(runs_here(Some("poly"), "POLY.local"));
+        assert!(!runs_here(Some("poly"), "Maximilians-MacBook-Pro.local"));
+        assert!(!runs_here(Some("poly"), "poly2"));
+        // A machine whose name can't be read runs nothing.
+        assert!(!runs_here(Some("poly"), ""));
+    }
+
+    #[tokio::test]
+    async fn run_refuses_another_host_without_taking_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = EnginePaths::under(dir.path(), dir.path());
+        let cfg = EngineConfig {
+            host: Some("no-such-host".into()),
+            market_ws_url: None,
+            ..Default::default()
+        };
+        let client = Arc::new(PolyClient::new_test(
+            "http://127.0.0.1:9",
+            "http://127.0.0.1:9",
+            "http://127.0.0.1:9",
+        ));
+        let err = run(client, cfg, Vec::new(), &paths, Some(1), &|_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with("the engine runs on no-such-host, not on "),
+            "{err}"
+        );
+        // Refused before it claimed the engine or opened the ledger.
+        assert!(!paths.lock.exists());
+        assert!(!paths.db.exists());
+    }
 
     #[test]
     fn an_unlisted_strategy_runs_on_paper() {

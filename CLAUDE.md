@@ -51,7 +51,7 @@ src/
 ├── db.rs         SQLite persistence (snapshots, resolutions, calibration)
 ├── collect.rs    Market snapshot pass shared by the TUI's hourly task and `poly collect`
 ├── engine/       Strategy engine (`poly engine`, Strategies tab): paper by default, live per strategy
-│   ├── mod.rs        Run loop, modes (`strategies_state.json`), single-runner lock, quote reconciliation, reports
+│   ├── mod.rs        Run loop, modes (`strategies_state.json`), single-runner lock, the one machine it runs on (`[engine] host`), quote reconciliation, reports
 │   ├── strategy.rs   `Strategy` trait, `Intent`, `TickContext`, `Accrual` — strategies emit intents, the intents they skipped (recorded as rejected), and estimated non-trade income, nothing else
 │   ├── registry.rs   `KINDS` (kind → constructor) and the `strategies.toml` loader
 │   ├── risk.rs       Per-strategy limits + engine-wide exposure cap (cash in resting buys + cost of shares held, `ledger::portfolio_state`); every intent passes `approve`

@@ -374,6 +374,7 @@ mod tests {
             &mut app,
             AppEvent::StrategiesLoaded {
                 running: true,
+                runs_on: None,
                 error: None,
                 reports: vec![test_report("c", Mode::Live), test_report("a", Mode::Paper)],
             },

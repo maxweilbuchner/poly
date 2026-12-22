@@ -33,6 +33,9 @@ pub struct EngineConfig {
     /// The market feed the quote guard watches; `None` runs without it.
     #[serde(skip)]
     pub market_ws_url: Option<String>,
+    /// The one machine the engine runs on, by hostname (`poly`); elsewhere
+    /// it refuses to start. `None`: any machine.
+    pub host: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -42,6 +45,7 @@ impl Default for EngineConfig {
             settle_secs: 300,
             max_total_exposure_usd: 200.0,
             market_ws_url: Some(crate::engine::guard::MARKET_WS_URL.to_string()),
+            host: None,
         }
     }
 }
@@ -180,6 +184,14 @@ mod tests {
         assert_eq!(instances.len(), 2);
         assert_eq!(instances[0].risk.per_order_usd, 5.0);
         assert_eq!(instances[1].risk.per_order_usd, 2.5);
+    }
+
+    #[test]
+    fn the_engine_table_reads_host() {
+        let (engine, _) = build("[engine]\nhost = \"poly\"", TEST_KINDS).unwrap();
+        assert_eq!(engine.host.as_deref(), Some("poly"));
+        let (engine, _) = build("", TEST_KINDS).unwrap();
+        assert_eq!(engine.host, None);
     }
 
     #[test]

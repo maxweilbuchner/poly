@@ -1491,11 +1491,11 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
         }
         action @ (EngineCommand::Status | EngineCommand::Report { .. }) => {
             // A config that no longer parses must not hide the books.
-            let configured = match engine::load_instances(&paths) {
-                Ok((_, instances)) => instances,
+            let (configured, runs_on) = match engine::load_instances(&paths) {
+                Ok((cfg, instances)) => (instances, engine::runs_elsewhere(&cfg)),
                 Err(e) => {
                     display::print_warning(&e);
-                    Vec::new()
+                    (Vec::new(), None)
                 }
             };
             let mut reports =
@@ -1515,12 +1515,12 @@ async fn cmd_engine(client: &PolyClient, action: EngineCommand, json: bool) -> c
                 println!(
                     "{}",
                     serde_json::to_string_pretty(
-                        &serde_json::json!({ "running": running, "strategies": reports })
+                        &serde_json::json!({ "running": running, "runs_on": runs_on, "strategies": reports })
                     )
                     .map_err(AppError::other)?
                 );
             } else if matches!(action, EngineCommand::Status) {
-                display::print_engine_status(running, &paths.config, &reports);
+                display::print_engine_status(running, runs_on.as_deref(), &paths.config, &reports);
             } else if one {
                 display::print_engine_quoting(&reports[0]);
             } else {

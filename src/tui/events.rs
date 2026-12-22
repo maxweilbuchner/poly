@@ -732,6 +732,7 @@ pub(super) fn handle_event(
 
         AppEvent::StrategiesLoaded {
             running,
+            runs_on,
             error,
             reports,
         } => {
@@ -744,6 +745,7 @@ pub(super) fn handle_event(
             s.reports = reports;
             s.select_visible();
             s.running = running;
+            s.runs_on = runs_on;
             s.error = error;
             s.loaded = true;
             s.refreshed_at = Some(Instant::now());

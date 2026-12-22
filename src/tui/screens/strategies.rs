@@ -105,6 +105,15 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
             Span::raw("  "),
             Span::styled("Engine running", Style::default().fg(theme::GREEN)),
         ])
+    } else if let Some(host) = &s.runs_on {
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("Engine runs on {host}"),
+                Style::default().fg(theme::YELLOW),
+            ),
+            dim(" — not on this machine. The books below are this machine's old copy."),
+        ])
     } else {
         Line::from(vec![
             Span::raw("  "),
@@ -963,6 +972,12 @@ mod tests {
         let text = terminal_text(&mut app, 120, 30);
         assert!(text.contains("Engine not running"), "{text}");
         assert!(text.contains("unknown kind"));
+
+        // Pinned to another machine: it says where, not that nothing runs.
+        app.strategies.runs_on = Some("poly".into());
+        let text = terminal_text(&mut app, 120, 30);
+        assert!(text.contains("Engine runs on poly"), "{text}");
+        assert!(!text.contains("Engine not running"));
     }
 
     #[test]

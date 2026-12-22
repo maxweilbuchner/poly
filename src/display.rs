@@ -610,11 +610,17 @@ pub fn print_info(msg: &str) {
 
 pub fn print_engine_status(
     running: bool,
+    runs_on: Option<&str>,
     config: &std::path::Path,
     reports: &[crate::engine::StrategyReport],
 ) {
     if running {
         println!("Engine: {}", "running".green().bold());
+    } else if let Some(host) = runs_on {
+        println!(
+            "Engine: {} — not on this machine. The books below are this machine's old copy.",
+            format!("runs on {host}").yellow().bold()
+        );
     } else {
         println!("Engine: {}", "not running".yellow().bold());
     }

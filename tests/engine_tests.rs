@@ -110,6 +110,7 @@ fn cfg() -> EngineConfig {
         settle_secs: 0,
         max_total_exposure_usd: 100_000.0,
         market_ws_url: None,
+        host: None,
     }
 }
 
