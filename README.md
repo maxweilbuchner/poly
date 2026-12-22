@@ -447,6 +447,18 @@ Running a pilot:
 - **Check the money** the day after: `poly rewards <yesterday>` shows what each market paid next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
 - **Don't trade its positions by hand** while it runs. The engine's ledger only knows its own orders: shares you sell yourself still count as held, and a recycling book keeps offering them (the exchange refuses, and the market is paused for 30 minutes). Set the strategy to paper first, and expect the ledger to show the position as still open.
 
+### Running the engine on a server
+
+A laptop that sleeps or loses its connection leaves the engine's quotes unwatched. The engine can run on a small Linux server instead, as a systemd service. Polymarket refuses orders from some countries, among them Germany, France, the UK and the US ([list](https://docs.polymarket.com/api-reference/geoblock)): on the server, `curl https://polymarket.com/api/geoblock` must say `"blocked":false` before anything else.
+
+1. Create an Ubuntu 24.04 server with your SSH key, and add two aliases to `~/.ssh/config`: `poly-root` (user `root`) and `poly` (user `poly`).
+2. Set it up once with `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`: the time zone Europe/Vienna (edit the script for yours), automatic security updates, key-only SSH behind a firewall, a `poly` user with Rust, and the engine's user service `poly-engine`, installed but not started.
+3. Build the engine there with `scripts/deploy.sh`. It copies `HEAD` once it is on `origin/main` (so it has passed CI), builds it on the server and restarts the engine if its service is enabled. Run it again after every engine change.
+4. Copy your `config.toml` (the keys) and `strategies.toml` to `~/.config/poly/` on the server, mode 600. Set `host` under `[engine]` to the server's hostname in both copies of `strategies.toml`, so no other machine starts the engine.
+5. Stop the engine where it ran. Copy its ledger with `sqlite3 engine.db ".backup engine-copy.db"`, and send that copy (as `engine.db`) and `strategies_state.json` to `~/.local/share/poly/` on the server. Then start it: `ssh poly 'systemctl --user enable --now poly-engine'`. Live orders resting on the exchange carry over: the engine finds them in its ledger.
+
+The engine logs to `~/poly-engine.log` on the server, rotated weekly. `ssh -t poly poly` opens the TUI there.
+
 ## Configuration
 
 Config file: `~/.poly/config.toml` (or `$XDG_CONFIG_HOME/poly/config.toml`)

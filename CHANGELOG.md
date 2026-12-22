@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Scripts to run the engine on a server.** `scripts/server-setup.sh` prepares a fresh Ubuntu server, and `scripts/deploy.sh` builds the pushed code there and restarts the engine. The README's "Running the engine on a server" walks through moving the engine.
 - **`[engine] host` keeps the engine on one machine.** Set it to a hostname in `strategies.toml`, and on any other machine `poly engine run` refuses to start the engine and the TUI starts none, so a second computer can't quote the same wallet. There, the Strategies tab and `poly engine status` say where the engine runs.
 - **`rewards` can sit behind the largest recent sweep.** With `queue_burst_hours` (alongside `min_queue_ahead`), each quote also rests behind as many shares as the largest burst of trades that hit its side of the book in that many hours, so a market whose book gets swept in big chunks is quoted further out, or left. On three days of trades across the 278 markets the pilot could quote, 24 hours cut fills by about two thirds for the same income per quoted market, and it would have kept the pilot out of all three of its losing fills since the queue rule.
 
