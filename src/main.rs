@@ -910,8 +910,17 @@ async fn cmd_rewards(
     if !range {
         name_markets(client, &mut days[0]).await;
     }
+    // The exchange forgets a day's earnings after about a week; what it paid
+    // out stays on record.
+    let today = chrono::Utc::now().date_naive().to_string();
+    let paid = if json || days.iter().any(|(d, e, _)| e.is_empty() && *d < today) {
+        client.get_rewards_paid().await?
+    } else {
+        Default::default()
+    };
+    let paid_on = |d: &str| d.parse().ok().and_then(|d| paid.get(&d).copied());
     if json {
-        let json_day = |(date, earned, estimated): &display::RewardDay| serde_json::json!({ "date": date, "markets": earned, "estimated": estimated });
+        let json_day = |(date, earned, estimated): &display::RewardDay| serde_json::json!({ "date": date, "paid": paid_on(date), "markets": earned, "estimated": estimated });
         let value = if range {
             serde_json::Value::Array(days.iter().map(json_day).collect())
         } else {
@@ -923,21 +932,12 @@ async fn cmd_rewards(
         );
         return Ok(());
     }
-    // The exchange forgets a day's earnings after about a week; what it paid
-    // out stays on record.
-    let today = chrono::Utc::now().date_naive().to_string();
-    let paid = if days.iter().any(|(d, e, _)| e.is_empty() && *d < today) {
-        client.get_rewards_paid().await?
-    } else {
-        Default::default()
-    };
     let amounts: Vec<Amount> = days
         .iter()
         .map(|(d, earned, estimated)| {
             // An unfinished day's estimate stands beside a true zero.
             let estimated = if *d < today { &estimated[..] } else { &[] };
-            let paid = d.parse().ok().and_then(|d| paid.get(&d).copied());
-            Amount::of(earned, paid, estimated)
+            Amount::of(earned, paid_on(d), estimated)
         })
         .collect();
     if range {

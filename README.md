@@ -408,7 +408,7 @@ Its fills — the cost of quoting — make up its track record like any other st
 - **The days**: a bar per UTC day against the $1 line, green when it was paid. The exchange forgets a day's earnings after about a week; older days show the payout, or the engine's estimate marked `~`, which the total leaves out;
 - **The selected day's markets**: what each earned, what it earns a day now, and the engine's estimate if this machine has one.
 
-`←→` picks the day, `↑↓` / `PgUp` `PgDn` scroll its markets, `r` refreshes, `q` quits. With `--once` or `--json`, or when piped, it prints instead: a day (yesterday when omitted) with an ESTIMATED column next to what each market earned, including markets that were estimated but earned nothing, or one line per day of a range.
+`←→` picks the day, `↑↓` / `PgUp` `PgDn` scroll its markets, `r` refreshes, `q` quits. With `--once` or `--json`, or when piped, it prints instead: a day (yesterday when omitted) with an ESTIMATED column next to what each market earned, including markets that were estimated but earned nothing, or one line per day of a range. The JSON also gives each day's payout as `paid`, `null` when there was none (yet).
 
 A pilot is an ordinary book with tight limits. This one quotes one market at a time at the 20-share minimum. A two-sided quote ties up about $18; a fill adds about $9 of shares, which are offered back as one side of the quote:
 
