@@ -27,8 +27,8 @@ poly buy <token-id> 10 0.65
 poly sell <token-id> 10 0.90 --order-type FOK
 poly orders
 poly positions
-poly rewards 2026-11-11
-poly rewards 2026-11-01 2026-11-30
+poly rewards                    # live view; prints with --once, --json or when piped
+poly rewards 2026-11-01 2026-11-30 --once
 poly cancel <order-id>
 poly cancel-all
 poly balance
@@ -79,7 +79,7 @@ src/
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
 │   ├── theme.rs      Color constants
-│   ├── screens/      Tab content (markets, positions, balance, analytics, setup, etc.)
+│   ├── screens/      Tab content (markets, positions, balance, analytics, setup, etc.); `rewards.rs` is the standalone live view of `poly rewards`, with its own loop and keys
 │   └── widgets/      Reusable components (order book, status bar, tab bar)
 └── lib.rs
 ```

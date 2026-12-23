@@ -15,6 +15,7 @@ mod weather;
 use clap::{CommandFactory, Parser, Subcommand};
 use client::PolyClient;
 use error::AppError;
+use std::io::IsTerminal;
 use types::{Exchange, OrderType, PlaceOrderParams, Side};
 
 struct TradeArgs {
@@ -207,16 +208,23 @@ enum Command {
     #[command(display_order = 13)]
     Positions,
 
-    /// Show the liquidity rewards your wallet earned on a day, or on each day of a range
+    /// Watch the liquidity rewards your wallet earns, by day and market
+    ///
+    /// In a terminal this opens a live view that refreshes every 30 seconds.
+    /// With --once or --json, or when the output is piped, it prints a day's
+    /// markets, or one line per day of a range, and exits.
     #[command(display_order = 13)]
     Rewards {
-        /// Day as YYYY-MM-DD (UTC); yesterday when omitted
+        /// Day as YYYY-MM-DD (UTC); today when omitted (yesterday when printing)
         first_date: Option<String>,
-        /// Last day of a range, inclusive: one line per day
+        /// Last day of a range, inclusive
         second_date: Option<String>,
         /// The same as FIRST_DATE
         #[arg(long, hide = true, conflicts_with = "first_date")]
         date: Option<String>,
+        /// Print and exit instead of opening the live view
+        #[arg(long)]
+        once: bool,
     },
 
     /// Cancel a specific order
@@ -516,7 +524,8 @@ async fn main() {
             first_date,
             second_date,
             date,
-        } => cmd_rewards(&client, date.or(first_date), second_date, json).await,
+            once,
+        } => cmd_rewards(client.clone(), date.or(first_date), second_date, once, json).await,
         Command::Cancel { order_id } => cmd_cancel(&client, &order_id, json).await,
         Command::CancelAll => cmd_cancel_all(&client, json).await,
         Command::Balance => cmd_balance(&client, json).await,
@@ -847,22 +856,36 @@ async fn cmd_orders(client: &PolyClient, json: bool) -> client::Result<()> {
 const MAX_REWARD_DAYS: i64 = 366;
 
 async fn cmd_rewards(
-    client: &PolyClient,
+    client: PolyClient,
     first: Option<String>,
     second: Option<String>,
+    once: bool,
     json: bool,
 ) -> client::Result<()> {
     let day = |d: &str| {
         chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
             .map_err(|_| AppError::from(format!("{d}: a day is YYYY-MM-DD")))
     };
-    let first = match first {
-        Some(d) => day(&d)?,
-        // Rewards are paid out per finished day.
-        None => (chrono::Utc::now() - chrono::Duration::days(1)).date_naive(),
-    };
-    let range = second.is_some();
+    let first = first.map(|d| day(&d)).transpose()?;
     let second = second.map(|d| day(&d)).transpose()?;
+    let terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    if terminal && !once && !json {
+        use tui::screens::rewards::{run, Days};
+        let days = match (first, second) {
+            (Some(first), Some(second)) => {
+                reward_days(first, Some(second))?;
+                Days::Range(first, second)
+            }
+            (Some(day), None) => Days::Until(day),
+            _ => Days::Recent,
+        };
+        return run(client, days).await;
+    }
+    let client = &client;
+    // Rewards are paid out per finished day.
+    let first =
+        first.unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(1)).date_naive());
+    let range = second.is_some();
     let days = reward_days(first, second)?;
     if !json {
         let what = if range {
@@ -877,27 +900,11 @@ async fn cmd_rewards(
         futures_util::future::try_join_all(days.iter().map(|d| client.get_reward_earnings(d)))
             .await?;
     // What the engine's live quotes estimated for each day, if it ever ran.
-    // Unreadable, the payouts still show, without an estimate.
-    let db = engine::EnginePaths::default().db;
-    let estimates = |conn: &rusqlite::Connection| -> rusqlite::Result<Vec<_>> {
-        days.iter()
-            .map(|d| engine::ledger::live_estimates_on(conn, d))
-            .collect()
-    };
-    let estimated = if db.exists() {
-        engine::ledger::open(&db)
-            .and_then(|conn| estimates(&conn))
-            .unwrap_or_else(|e| {
-                tracing::warn!("rewards: engine estimates unavailable: {e}");
-                Vec::new()
-            })
-    } else {
-        Vec::new()
-    };
+    let estimated = engine::ledger::live_estimates_for(&engine::EnginePaths::default().db, &days);
     let mut days: Vec<display::RewardDay> = days
         .into_iter()
         .zip(earned)
-        .zip(estimated.into_iter().chain(std::iter::repeat(Vec::new())))
+        .zip(estimated)
         .map(|((d, e), est)| (d, e, est))
         .collect();
     if !range {
@@ -2113,6 +2120,7 @@ mod tests {
                 first_date,
                 second_date,
                 date,
+                once: _,
             }) => (date.or(first_date), second_date),
             _ => panic!("not rewards"),
         };

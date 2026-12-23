@@ -7,6 +7,7 @@ pub mod screens {
     pub mod markets;
     pub mod order;
     pub mod positions;
+    pub mod rewards;
     pub mod setup;
     pub mod strategies;
     pub mod util;

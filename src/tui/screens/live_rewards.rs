@@ -11,16 +11,16 @@ use ratatui::{
 
 use super::strategies::{dim, labelled, pnl_color, VALUE_COL};
 use super::util::truncate;
-use crate::engine::live_rewards::{LiveRewards, Reason, RewardDay};
+use crate::engine::live_rewards::{LiveRewards, Reason};
 use crate::engine::StrategyReport;
-use crate::tui::state::StrategiesState;
+use crate::tui::state::{RewardsPaid, StrategiesState};
 use crate::tui::theme;
 
 /// Polymarket pays a day's liquidity rewards only from this much.
-const PAYOUT_FLOOR_USD: f64 = 1.0;
+pub(super) const PAYOUT_FLOOR_USD: f64 = 1.0;
 /// Payouts arrive within minutes of the day's end: one still missing this
 /// many hours later is not coming.
-const PAYOUT_WAIT_HOURS: i64 = 1;
+pub(super) const PAYOUT_WAIT_HOURS: i64 = 1;
 /// Quoted markets listed at most.
 const MARKET_ROWS: usize = 4;
 /// Past days a short pane keeps before what explains them.
@@ -29,7 +29,7 @@ const MIN_DAYS: usize = 3;
 /// of 80.
 const DAY_COLS: [usize; 8] = [11, 6, 8, 6, 9, 5, 6, 6];
 
-fn fg(color: ratatui::style::Color) -> Style {
+pub(super) fn fg(color: ratatui::style::Color) -> Style {
     Style::default().fg(color)
 }
 
@@ -44,7 +44,7 @@ fn signed_usd(v: f64) -> String {
 }
 
 /// `at` in local time, with its date when that is an earlier day's.
-fn clock(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(super) fn clock(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let (at, now) = (at.with_timezone(&Local), now.with_timezone(&Local));
     let earlier = at.date_naive() < now.date_naive();
     at.format(if earlier { "%m-%d %H:%M" } else { "%H:%M" })
@@ -52,7 +52,7 @@ fn clock(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 /// The moment UTC day `day` ends.
-fn end_of(day: NaiveDate) -> DateTime<Utc> {
+pub(super) fn end_of(day: NaiveDate) -> DateTime<Utc> {
     day.and_time(NaiveTime::MIN).and_utc() + Duration::days(1)
 }
 
@@ -324,51 +324,64 @@ fn today_lines(
     now: DateTime<Utc>,
     width: usize,
 ) -> Vec<Line<'static>> {
-    let (good, warn, quiet) = (fg(theme::GREEN), fg(theme::YELLOW), fg(theme::DIM));
+    let (good, quiet) = (fg(theme::GREEN), fg(theme::DIM));
     let (earned, floor) = (r.live_today, PAYOUT_FLOOR_USD);
-    let end = end_of(now.date_naive());
-    let by = clock(end, now);
-    let days_left = ((end - now).num_seconds() as f64 / 86_400.0).max(1.0 / 86_400.0);
-    let needs = (floor - earned) / days_left;
+    let by = clock(end_of(now.date_naive()), now);
 
     let reached = earned >= floor;
     let mut parts = vec![(
         format!("${earned:.2} estimated"),
         if reached { good } else { fg(theme::TEXT) },
     )];
-    match (r.day_target, rate(live, s)) {
-        (Some(target), _) if earned >= target => {
+    match r.day_target {
+        Some(target) if earned >= target => {
             parts.push((format!("at its ${target:.2} target"), good));
             parts.push((format!("due after {by}"), good));
         }
-        (target, _) if reached => {
+        target if reached => {
             parts.push((format!("past ${floor:.2}: due after {by}"), good));
             if let Some(target) = target {
                 parts.push((format!("stops at ${target:.2}"), quiet));
             }
         }
-        (_, Some(rate)) if rate >= needs => {
-            let secs = (floor - earned) / rate * 86_400.0;
-            let at = clock(now + Duration::seconds(secs as i64), now);
-            let part = format!("on course: passes ${floor:.2} at {at} at this rate");
-            parts.push((part, good));
-        }
-        (_, Some(rate)) => {
-            let ends_at = earned + rate * days_left;
-            let part = format!("falls short: ${ends_at:.2} by {by} at this rate");
-            parts.push((part, warn));
-            parts.push((format!("needs ${needs:.2}/day"), quiet));
-        }
-        (_, None) => {
-            let part = format!("needs ${needs:.2}/day to pass ${floor:.2} by {by}");
-            parts.push((part, warn));
-        }
+        _ => parts.extend(toward_floor(earned, rate(live, s), now)),
     }
     line("Today", parts, width)
 }
 
+/// Where `rate` USD a day takes a day short of the payout floor.
+pub(super) fn toward_floor(
+    earned: f64,
+    rate: Option<f64>,
+    now: DateTime<Utc>,
+) -> Vec<(String, Style)> {
+    let (good, warn, quiet) = (fg(theme::GREEN), fg(theme::YELLOW), fg(theme::DIM));
+    let floor = PAYOUT_FLOOR_USD;
+    let end = end_of(now.date_naive());
+    let by = clock(end, now);
+    let days_left = ((end - now).num_seconds() as f64 / 86_400.0).max(1.0 / 86_400.0);
+    let needs = (floor - earned) / days_left;
+    match rate {
+        Some(rate) if rate >= needs => {
+            let secs = (floor - earned) / rate * 86_400.0;
+            let at = clock(now + Duration::seconds(secs as i64), now);
+            let part = format!("on course: passes ${floor:.2} at {at} at this rate");
+            vec![(part, good)]
+        }
+        Some(rate) => {
+            let ends_at = earned + rate * days_left;
+            let part = format!("falls short: ${ends_at:.2} by {by} at this rate");
+            vec![(part, warn), (format!("needs ${needs:.2}/day"), quiet)]
+        }
+        None => {
+            let part = format!("needs ${needs:.2}/day to pass ${floor:.2} by {by}");
+            vec![(part, warn)]
+        }
+    }
+}
+
 /// What became of a finished day's rewards.
-enum Paid {
+pub(super) enum Paid {
     Usd(f64),
     /// Nothing was earned, or it was under the floor and is never paid.
     Nothing,
@@ -381,14 +394,14 @@ enum Paid {
     Unknown,
 }
 
-fn paid_for(day: &RewardDay, s: &StrategiesState) -> Paid {
-    let paid = s.rewards_paid.as_ref();
-    match (paid.and_then(|p| p.by_day.get(&day.day)), paid) {
+/// `usd` is what `day` earned, `paid` the payouts once read.
+pub(super) fn paid_for(day: NaiveDate, usd: f64, paid: Option<&RewardsPaid>) -> Paid {
+    match (paid.and_then(|p| p.by_day.get(&day)), paid) {
         (Some(usd), _) => Paid::Usd(*usd),
-        (None, _) if day.estimated <= 0.0 => Paid::Nothing,
-        (None, _) if day.estimated < PAYOUT_FLOOR_USD => Paid::Forfeited,
+        (None, _) if usd <= 0.0 => Paid::Nothing,
+        (None, _) if usd < PAYOUT_FLOOR_USD => Paid::Forfeited,
         (None, None) => Paid::Unknown,
-        (None, Some(p)) if p.read_at < end_of(day.day) + Duration::hours(PAYOUT_WAIT_HOURS) => {
+        (None, Some(p)) if p.read_at < end_of(day) + Duration::hours(PAYOUT_WAIT_HOURS) => {
             Paid::Due
         }
         (None, Some(_)) => Paid::Missing,
@@ -476,7 +489,7 @@ fn day_lines(
             ]));
             continue;
         }
-        let (paid, reward) = match paid_for(day, s) {
+        let (paid, reward) = match paid_for(day.day, day.estimated, s.rewards_paid.as_ref()) {
             Paid::Usd(v) => (usd(v, fg(theme::GREEN)), Some(v)),
             Paid::Nothing => (dash(), Some(0.0)),
             Paid::Forfeited => (("forfeited".to_string(), quiet), Some(0.0)),
@@ -634,7 +647,7 @@ pub(super) fn row_cells(
 mod tests {
     use super::*;
     use crate::engine::broker::Fill;
-    use crate::engine::live_rewards::{Held, QuotedNow};
+    use crate::engine::live_rewards::{Held, QuotedNow, RewardDay};
     use crate::engine::Mode;
     use crate::tui::screens::strategies::test_report;
     use crate::tui::state::RewardsPaid;

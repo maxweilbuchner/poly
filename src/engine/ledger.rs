@@ -905,6 +905,23 @@ pub struct EstimatedReward {
     pub usd: f64,
 }
 
+/// The live reward estimates of each of `days` from the ledger at `db`:
+/// empty where the engine never ran or its ledger can't be read, since they
+/// only stand beside what was earned.
+pub fn live_estimates_for(db: &Path, days: &[String]) -> Vec<Vec<EstimatedReward>> {
+    let read = || -> rusqlite::Result<Vec<_>> {
+        let conn = open(db)?;
+        days.iter().map(|d| live_estimates_on(&conn, d)).collect()
+    };
+    if db.exists() {
+        match read() {
+            Ok(estimates) => return estimates,
+            Err(e) => tracing::warn!("rewards: engine estimates unavailable: {e}"),
+        }
+    }
+    days.iter().map(|_| Vec::new()).collect()
+}
+
 /// The live reward estimates of UTC day `day` (YYYY-MM-DD), largest first.
 pub fn live_estimates_on(conn: &Connection, day: &str) -> rusqlite::Result<Vec<EstimatedReward>> {
     let mut stmt = conn.prepare(

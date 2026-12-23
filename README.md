@@ -160,8 +160,10 @@ poly buy <token-id> 10 0.65 --dry-run      # validate (includes est. fee)
 poly orders
 poly order <order-id>                      # fill status for one order
 poly positions
-poly rewards 2026-11-11                   # liquidity rewards your wallet earned that day, by market
-poly rewards 2026-11-01 2026-11-30        # each day of a range, with the total
+poly rewards                              # live view of your liquidity rewards: today, the last 14 days, each day's markets
+poly rewards 2026-11-11                   # the same, for the 14 days up to that one
+poly rewards 2026-11-01 2026-11-30        # the same, for a range
+poly rewards 2026-11-11 --once            # print the day's markets and exit (a range prints a line per day)
 poly cancel <order-id>
 poly cancel-all
 poly cancel-market <condition-id>
@@ -401,7 +403,12 @@ Its fills — the cost of quoting — make up its track record like any other st
 
 `poly --json engine report` has what the ledger knows of this under a strategy's `live_rewards`.
 
-`poly rewards <day>` adds an ESTIMATED column next to what each market actually paid, and lists markets that were estimated but paid nothing.
+`poly rewards` opens a live view of the wallet's rewards, engine or not, and refreshes it every 30 seconds:
+- **Today**: what the exchange has counted so far against the $1 payout, what your orders earn a day right now, and when that passes $1;
+- **The days**: a bar per UTC day against the $1 line, green when it was paid. The exchange forgets a day's earnings after about a week; older days show the payout, or the engine's estimate marked `~`, which the total leaves out;
+- **The selected day's markets**: what each earned, what it earns a day now, and the engine's estimate if this machine has one.
+
+`←→` picks the day, `↑↓` / `PgUp` `PgDn` scroll its markets, `r` refreshes, `q` quits. With `--once` or `--json`, or when piped, it prints instead: a day (yesterday when omitted) with an ESTIMATED column next to what each market earned, including markets that were estimated but earned nothing, or one line per day of a range.
 
 A pilot is an ordinary book with tight limits. This one quotes one market at a time at the 20-share minimum. A two-sided quote ties up about $18; a fill adds about $9 of shares, which are offered back as one side of the quote:
 
@@ -444,7 +451,7 @@ max_event_exposure_usd = 30
 Running a pilot:
 - **Go live** with `m` on the Strategies tab; the CLI only sets `off` or `paper` (`poly engine mode rewards-pilot paper` stops it and cancels its quotes on the exchange).
 - **Watch it** on the Strategies tab, or with `poly engine status` (its LIVE column: open positions and the cash in them), `poly engine report` (LIVE QUOTES, the record of its real orders) and `poly orders`. The engine log says what it placed, cancelled, left and why, and what tripped the guard.
-- **Check the money** the day after: `poly rewards <yesterday>` shows what each market paid next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
+- **Check the money** the day after: `poly rewards` shows whether yesterday was paid, and what each market earned next to the engine's estimate (payouts land between 00:00 and 00:16 UTC for the previous UTC day).
 - **Don't trade its positions by hand** while it runs. The engine's ledger only knows its own orders: shares you sell yourself still count as held, and a recycling book keeps offering them (the exchange refuses, and the market is paused for 30 minutes). Set the strategy to paper first, and expect the ledger to show the position as still open.
 
 ### Running the engine on a server

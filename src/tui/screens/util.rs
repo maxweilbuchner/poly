@@ -31,6 +31,19 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+/// Cuts the middle out of `s`, for names that differ only near their end.
+pub(super) fn truncate_middle(s: &str, max: usize) -> String {
+    let len = s.chars().count();
+    if len <= max {
+        return s.to_string();
+    }
+    let tail = max.saturating_sub(1) / 2;
+    let head = max.saturating_sub(1 + tail);
+    let start: String = s.chars().take(head).collect();
+    let end: String = s.chars().skip(len - tail).collect();
+    format!("{}…{}", start.trim_end(), end.trim_start())
+}
+
 /// Which equal-width summary columns to draw so no label or value touches its
 /// neighbour. `widths[i]` is the widest text in column `i`; while that leaves
 /// less than a two-space gap, the next column in `drop_order` is removed.
@@ -52,7 +65,13 @@ pub(super) fn summary_columns_that_fit(
 
 #[cfg(test)]
 mod tests {
-    use super::summary_columns_that_fit;
+    use super::{summary_columns_that_fit, truncate_middle};
+
+    #[test]
+    fn truncate_middle_keeps_both_ends() {
+        assert_eq!(truncate_middle("short", 5), "short");
+        assert_eq!(truncate_middle("the most votes in Ain?", 10), "the m…Ain?");
+    }
 
     #[test]
     fn summary_columns_drop_in_order_until_the_gap_fits() {
