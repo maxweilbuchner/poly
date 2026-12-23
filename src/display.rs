@@ -1,5 +1,6 @@
 use colored::Colorize;
 
+use crate::tui::screens::rewards::Amount;
 use crate::types::{Market, MarketStatus, Order, OrderBook, OrderStatus, Position, Side};
 
 const COL_SEP: &str = "  ";
@@ -211,17 +212,25 @@ pub fn reward_rows(
     rows
 }
 
+/// `amount` is what the day came to, which for a day the exchange has
+/// forgotten is not the sum of `earned`.
 pub fn print_reward_earnings(
     date: &str,
     earned: &[crate::types::RewardEarning],
     estimated: &[crate::engine::ledger::EstimatedReward],
+    amount: Amount,
 ) {
     let rows = reward_rows(earned, estimated);
+    // Paid or estimated, but the exchange lists no markets for it.
+    let forgotten = earned.is_empty() && amount != Amount::Usd(0.0);
     if rows.is_empty() {
-        println!(
-            "{}",
-            format!("No liquidity rewards earned on {date}.").yellow()
-        );
+        let text = match amount {
+            Amount::Usd(paid) if forgotten => {
+                format!("${paid:.2} paid for {date}. The exchange no longer lists its markets.")
+            }
+            _ => format!("No liquidity rewards earned on {date}."),
+        };
+        println!("{}", text.yellow());
         return;
     }
     let est = !estimated.is_empty();
@@ -241,24 +250,30 @@ pub fn print_reward_earnings(
     );
     println!("{}", "─".repeat(width).dimmed());
     for r in &rows {
+        let usd = if forgotten {
+            "—".to_string()
+        } else {
+            format!("${:.2}", r.usd)
+        };
         println!(
             "{:<60}  {:>9}{}",
             truncate(&r.question, 60),
-            format!("${:.2}", r.usd),
+            usd,
             est_col(r.estimated.map_or("—".to_string(), |v| format!("${v:.2}")))
         );
     }
-    let total: f64 = rows.iter().map(|r| r.usd).sum();
     let total_est: f64 = rows.iter().filter_map(|r| r.estimated).sum();
-    let paid = earned.len();
+    let n = earned.len();
+    let label = match amount {
+        Amount::Usd(_) if forgotten => format!("Paid for {date}"),
+        Amount::Estimate(_) => format!("Nothing paid for {date}"),
+        Amount::Usd(_) => format!("{n} market{} paid on {date}", if n == 1 { "" } else { "s" }),
+    };
     println!("{}", "─".repeat(width).dimmed());
     println!(
         "{:<60}  {:>9}{}",
-        format!(
-            "{paid} market{} paid on {date}",
-            if paid == 1 { "" } else { "s" }
-        ),
-        format!("${total:.2}").bold(),
+        label,
+        earned_cell(amount).bold(),
         est_col(format!("${total_est:.2}"))
     );
     if est {
@@ -267,6 +282,20 @@ pub fn print_reward_earnings(
             "ESTIMATED is the engine's own estimate for its live quotes that day; — means none."
                 .dimmed()
         );
+    }
+    if forgotten {
+        println!("{}", FORGOTTEN_NOTE.dimmed());
+    }
+}
+
+const FORGOTTEN_NOTE: &str =
+    "The exchange keeps a day's earnings for about a week; — under EARNED means it has none.";
+
+/// What the exchange counted or paid; an estimate is not that.
+fn earned_cell(amount: Amount) -> String {
+    match amount {
+        Amount::Usd(v) => format!("${v:.2}"),
+        Amount::Estimate(_) => "—".to_string(),
     }
 }
 
@@ -278,7 +307,8 @@ pub type RewardDay = (
     Vec<crate::engine::ledger::EstimatedReward>,
 );
 
-pub fn print_reward_range(days: &[RewardDay]) {
+/// `amounts` is what each of `days` came to.
+pub fn print_reward_range(days: &[RewardDay], amounts: &[Amount]) {
     let est = days.iter().any(|(_, _, e)| !e.is_empty());
     let est_col = |v: String| {
         if est {
@@ -297,16 +327,22 @@ pub fn print_reward_range(days: &[RewardDay]) {
     );
     println!("{}", "─".repeat(width).dimmed());
     // Folded from +0: an empty f64 sum is -0, printed "$-0.00".
-    let usd = |earned: &[crate::types::RewardEarning]| earned.iter().fold(0.0, |a, e| a + e.usd);
     let guess = |estimated: &[crate::engine::ledger::EstimatedReward]| {
         estimated.iter().fold(0.0, |a, e| a + e.usd)
     };
-    for (date, earned, estimated) in days {
+    let mut forgotten = false;
+    for ((date, earned, estimated), amount) in days.iter().zip(amounts) {
+        let markets = if earned.is_empty() && *amount != Amount::Usd(0.0) {
+            forgotten = true;
+            "—".to_string()
+        } else {
+            earned.len().to_string()
+        };
         println!(
             "{:<10}  {:>8}  {:>9}{}",
             date,
-            earned.len(),
-            format!("${:.2}", usd(earned)),
+            markets,
+            earned_cell(*amount),
             est_col(if estimated.is_empty() {
                 "—".to_string()
             } else {
@@ -314,7 +350,16 @@ pub fn print_reward_range(days: &[RewardDay]) {
             })
         );
     }
-    let total: f64 = days.iter().map(|(_, e, _)| usd(e)).sum();
+    // The days that are only estimated are in neither the total nor the
+    // average.
+    let known: Vec<f64> = amounts
+        .iter()
+        .filter_map(|a| match a {
+            Amount::Usd(v) => Some(*v),
+            Amount::Estimate(_) => None,
+        })
+        .collect();
+    let total = known.iter().fold(0.0, |a, v| a + v);
     let total_est: f64 = days.iter().map(|(_, _, e)| guess(e)).sum();
     let n = days.len();
     println!("{}", "─".repeat(width).dimmed());
@@ -328,10 +373,13 @@ pub fn print_reward_range(days: &[RewardDay]) {
         "{}",
         format!(
             "${:.2} a day. `poly rewards <day>` lists a day's markets.",
-            total / n.max(1) as f64
+            total / known.len().max(1) as f64
         )
         .dimmed()
     );
+    if forgotten {
+        println!("{}", FORGOTTEN_NOTE.dimmed());
+    }
 }
 
 pub fn print_orders(orders: &[Order]) {

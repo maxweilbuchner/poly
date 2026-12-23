@@ -868,9 +868,9 @@ async fn cmd_rewards(
     };
     let first = first.map(|d| day(&d)).transpose()?;
     let second = second.map(|d| day(&d)).transpose()?;
+    use tui::screens::rewards::{run, Amount, Days};
     let terminal = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
     if terminal && !once && !json {
-        use tui::screens::rewards::{run, Days};
         let days = match (first, second) {
             (Some(first), Some(second)) => {
                 reward_days(first, Some(second))?;
@@ -921,11 +921,30 @@ async fn cmd_rewards(
             "{}",
             serde_json::to_string_pretty(&value).map_err(AppError::other)?
         );
-    } else if range {
-        display::print_reward_range(&days);
+        return Ok(());
+    }
+    // The exchange forgets a day's earnings after about a week; what it paid
+    // out stays on record.
+    let today = chrono::Utc::now().date_naive().to_string();
+    let paid = if days.iter().any(|(d, e, _)| e.is_empty() && *d < today) {
+        client.get_rewards_paid().await?
+    } else {
+        Default::default()
+    };
+    let amounts: Vec<Amount> = days
+        .iter()
+        .map(|(d, earned, estimated)| {
+            // An unfinished day's estimate stands beside a true zero.
+            let estimated = if *d < today { &estimated[..] } else { &[] };
+            let paid = d.parse().ok().and_then(|d| paid.get(&d).copied());
+            Amount::of(earned, paid, estimated)
+        })
+        .collect();
+    if range {
+        display::print_reward_range(&days, &amounts);
     } else {
         let (date, earned, estimated) = &days[0];
-        display::print_reward_earnings(date, earned, estimated);
+        display::print_reward_earnings(date, earned, estimated, amounts[0]);
     }
     Ok(())
 }

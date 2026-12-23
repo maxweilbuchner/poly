@@ -78,7 +78,7 @@ impl DayData {
 /// What a day came to, and how that is known. The exchange forgets a day's
 /// earnings after about a week, while payouts and the engine's ledger stay.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Amount {
+pub enum Amount {
     /// Counted by the exchange, or paid out.
     Usd(f64),
     /// The engine's estimate, for a day nothing else is known of.
@@ -86,6 +86,19 @@ enum Amount {
 }
 
 impl Amount {
+    /// Of a finished day, from the exchange's count, else the payout, else
+    /// the engine's estimate.
+    pub fn of(earned: &[RewardEarning], paid: Option<f64>, estimated: &[EstimatedReward]) -> Self {
+        // Folded from +0: an empty f64 sum is -0.
+        let estimate = estimated.iter().fold(0.0, |sum, e| sum + e.usd);
+        match paid {
+            _ if !earned.is_empty() => Amount::Usd(earned.iter().map(|e| e.usd).sum()),
+            Some(paid) => Amount::Usd(paid),
+            None if estimate > 0.0 => Amount::Estimate(estimate),
+            None => Amount::Usd(0.0),
+        }
+    }
+
     fn usd(self) -> f64 {
         match self {
             Amount::Usd(v) | Amount::Estimate(v) => v,
@@ -211,18 +224,11 @@ impl View {
     /// `None` until the day is read.
     fn amount(&self, day: NaiveDate, now: DateTime<Utc>) -> Option<Amount> {
         let data = self.data.get(&day)?;
-        if !data.earned.is_empty() || day >= now.date_naive() {
+        if day >= now.date_naive() {
             return Some(Amount::Usd(data.usd()));
         }
-        if let Some(paid) = self.paid.as_ref().and_then(|p| p.by_day.get(&day)) {
-            return Some(Amount::Usd(*paid));
-        }
-        let estimate = data.estimated.iter().fold(0.0, |sum, e| sum + e.usd);
-        Some(if estimate > 0.0 {
-            Amount::Estimate(estimate)
-        } else {
-            Amount::Usd(0.0)
-        })
+        let paid = self.paid.as_ref().and_then(|p| p.by_day.get(&day));
+        Some(Amount::of(&data.earned, paid.copied(), &data.estimated))
     }
 
     fn rate(&self) -> Option<f64> {
