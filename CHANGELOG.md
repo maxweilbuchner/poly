@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
 ### Fixed
 - **The TUI's reward figures now match `poly rewards`.** The account line and a live `rewards` strategy's days show what the exchange counts for your wallet, which decides the payout, instead of the engine's own estimate. An estimate shows only while the count can't be read, marked `~`, and never as a paid day.
 
@@ -531,7 +533,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.1...HEAD
+[0.14.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.0...v0.14.1
 [0.14.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...v0.14.0
 [0.13.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...v0.13.0
 [0.12.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...v0.12.0
