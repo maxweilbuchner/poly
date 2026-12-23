@@ -39,6 +39,13 @@ pub(super) fn fg(color: ratatui::style::Color) -> Style {
     Style::default().fg(color)
 }
 
+/// What a day earned (`StrategiesState::earned_on`): "~$0.83" while that is
+/// only the strategy's estimate. Nothing needs no mark.
+pub(in crate::tui) fn earned_usd((usd, counted): (f64, bool)) -> String {
+    let mark = if counted || usd < 0.005 { "" } else { "~" };
+    format!("{mark}${usd:.2}")
+}
+
 /// "-$4.00", "+$0.60", "$0.00".
 fn signed_usd(v: f64) -> String {
     let sign = match v {
@@ -202,7 +209,7 @@ fn why_lines(
         return Vec::new();
     }
     let text = fg(theme::TEXT);
-    let why = why_idle(r, live, now);
+    let why = why_idle(r, live, s, now);
     line("Why", why.into_iter().map(|p| (p, text)).collect(), width)
 }
 
@@ -273,9 +280,20 @@ fn is_fresh(reason: &Reason, now: DateTime<Utc>) -> bool {
     now - reason.at < Duration::hours(1)
 }
 
+/// Whether today has earned what the strategy stops at.
+fn at_target(r: &StrategyReport, s: &StrategiesState, now: DateTime<Utc>) -> bool {
+    let (earned, _) = s.earned_on(now.date_naive(), r.live_today);
+    r.day_target.is_some_and(|target| earned >= target)
+}
+
 /// Why it quotes nothing and when it tries again, in parts.
-fn why_idle(r: &StrategyReport, live: &LiveRewards, now: DateTime<Utc>) -> Vec<String> {
-    if r.day_target.is_some_and(|target| r.live_today >= target) {
+fn why_idle(
+    r: &StrategyReport,
+    live: &LiveRewards,
+    s: &StrategiesState,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    if at_target(r, s, now) {
         let again = clock(end_of(now.date_naive()), now);
         return vec![
             "done for the UTC day".into(),
@@ -416,18 +434,22 @@ fn course(earned: f64, rate: Option<f64>, now: DateTime<Utc>) -> Course {
 }
 
 /// Whether today gets paid, in a few words for the account strip. Green only
-/// once the day has passed the floor: until then nothing is earned.
+/// once the exchange's count has passed the floor: until then nothing is
+/// earned.
 pub(in crate::tui) fn outlook(
-    r: &StrategyReport,
+    (earned, counted): (f64, bool),
     live: &LiveRewards,
     running: bool,
     now: DateTime<Utc>,
 ) -> (String, ratatui::style::Color) {
-    if r.live_today >= PAYOUT_FLOOR_USD {
+    if earned >= PAYOUT_FLOOR_USD {
         let by = clock(end_of(now.date_naive()), now);
-        return (format!("paid after {by}"), theme::GREEN);
+        return match counted {
+            true => (format!("paid after {by}"), theme::GREEN),
+            false => (format!("likely paid after {by}"), theme::TEXT),
+        };
     }
-    match course(r.live_today, rate_of(live, running), now) {
+    match course(earned, rate_of(live, running), now) {
         Course::Passes(at) => (format!("passes {}", clock(at, now)), theme::TEXT),
         Course::Short { ends_at, .. } => (format!("falls short: ${ends_at:.2}"), theme::YELLOW),
         Course::Unknown { .. } => ("not earning".to_string(), theme::YELLOW),
@@ -444,11 +466,12 @@ fn today_lines(
     width: usize,
 ) -> Vec<Line<'static>> {
     let (good, text, quiet) = (fg(theme::GREEN), fg(theme::TEXT), fg(theme::DIM));
-    let (earned, floor) = (r.live_today, PAYOUT_FLOOR_USD);
-    let by = clock(end_of(now.date_naive()), now);
-    let paid = (format!("paid after {by}"), text);
+    let today = s.earned_on(now.date_naive(), r.live_today);
+    let ((earned, counted), floor) = (today, PAYOUT_FLOOR_USD);
     if earned >= floor {
-        let mut parts = vec![(format!("${earned:.2}"), good), paid];
+        let (paid, _) = outlook(today, live, s.running, now);
+        let color = if counted { good } else { text };
+        let mut parts = vec![(earned_usd(today), color), (paid, text)];
         match r.day_target {
             Some(target) if earned >= target => {
                 parts.push((format!("at its ${target:.2} target"), quiet))
@@ -458,7 +481,7 @@ fn today_lines(
         }
         return line("Today", parts, width);
     }
-    let mut parts = vec![(format!("${earned:.2} of ${floor:.2}"), text)];
+    let mut parts = vec![(format!("{} of ${floor:.2}", earned_usd(today)), text)];
     parts.extend(toward_floor(earned, rate(live, s), now));
     line("Today", parts, width)
 }
@@ -542,16 +565,24 @@ fn day_lines(
 ) -> Vec<Line<'static>> {
     let (text, quiet, faint) = (fg(theme::TEXT), fg(theme::DIM), fg(theme::VERY_DIM));
     let today = now.date_naive();
-    // Today is what the exchange counts, not the estimate up to now.
-    let earned = |day: &RewardDay| match day.day == today {
-        true => r.live_today,
-        false => day.estimated,
+    let earned = |day: &RewardDay| {
+        let is_today = day.day == today;
+        s.earned_on(
+            day.day,
+            if is_today {
+                r.live_today
+            } else {
+                day.estimated
+            },
+        )
     };
     let shown = || live.days.iter().take(past + 1);
 
     let bar_w = width.saturating_sub(2 + DAY_COLS + 1);
     let bar_w = if bar_w >= MIN_BAR_W { bar_w } else { 0 };
-    let scale = shown().map(earned).fold(2.0 * PAYOUT_FLOOR_USD, f64::max);
+    let scale = shown()
+        .map(|d| earned(d).0)
+        .fold(2.0 * PAYOUT_FLOOR_USD, f64::max);
     let floor_at = (PAYOUT_FLOOR_USD / scale * bar_w as f64) as usize;
     let bars = |usd: f64, style: Style| -> Vec<Span<'static>> {
         if bar_w == 0 {
@@ -608,12 +639,12 @@ fn day_lines(
     )];
 
     for day in shown() {
-        let usd = earned(day);
+        let (usd, counted) = earned(day);
         let is_today = day.day == today;
         let (paid, reward) = if is_today {
             (dash(), None)
         } else {
-            match paid_for(day.day, day.estimated, s.rewards_paid.as_ref()) {
+            match paid_for(day.day, usd, s.rewards_paid.as_ref()) {
                 Paid::Usd(v) => ((format!("${v:.2}"), fg(theme::GREEN)), Some(v)),
                 Paid::Nothing => (dash(), Some(0.0)),
                 Paid::Forfeited => ((format!("under {floor_label}"), quiet), Some(0.0)),
@@ -633,21 +664,23 @@ fn day_lines(
         };
         // A payout is what the day earned, whatever was estimated.
         let passed = usd >= PAYOUT_FLOOR_USD || reward.is_some_and(|v| v > 0.0);
+        // Nobody but the exchange can say that today will be paid.
+        let sure = counted || !is_today;
         let bar_usd = if passed {
             usd.max(PAYOUT_FLOOR_USD)
         } else {
             usd
         };
         let color = match (passed, is_today) {
-            (true, _) => theme::GREEN,
-            (false, true) => theme::CYAN,
-            (false, false) => theme::VERY_DIM,
+            (true, _) if sure => theme::GREEN,
+            (_, true) => theme::CYAN,
+            _ => theme::VERY_DIM,
         };
         lines.push(row(
             [
                 label,
                 (format!("{:.0}%", 100.0 * day.quoted), fg(up)),
-                (format!("${usd:.2}"), text),
+                (earned_usd((usd, counted)), text),
             ],
             bars(bar_usd, fg(color)),
             [
@@ -772,12 +805,11 @@ pub(super) fn entry(
     r: &StrategyReport,
     live: &LiveRewards,
     s: &StrategiesState,
+    now: DateTime<Utc>,
 ) -> (Vec<Span<'static>>, Option<f64>) {
     let (doing, color) = match (live.quoting.len(), live.held.len()) {
         _ if !s.running => ("stopped".to_string(), theme::YELLOW),
-        (0, 0) if r.day_target.is_some_and(|t| r.live_today >= t) => {
-            ("done for today".to_string(), theme::GREEN)
-        }
+        (0, 0) if at_target(r, s, now) => ("done for today".to_string(), theme::GREEN),
         (0, 0) => ("idle".to_string(), theme::YELLOW),
         (0, held) => (format!("holding {held}"), theme::YELLOW),
         (n, _) => (format!("quoting {n}"), theme::GREEN),
@@ -897,6 +929,7 @@ mod tests {
             running: true,
             loaded: true,
             rewards_paid: paid(&[("2026-12-16", 1.09)], "2026-12-17T06:29:00Z"),
+            rewards_counted: live.days.iter().map(|d| (d.day, d.estimated)).collect(),
             ..Default::default()
         };
         (r, live, s)
@@ -987,12 +1020,59 @@ mod tests {
             ),
         ];
         for (earned, rate, expected) in cases {
-            let (mut r, mut live, s) = pilot();
-            r.live_today = earned;
+            let (r, mut live, mut s) = pilot();
+            s.rewards_counted.insert(now().date_naive(), earned);
             live.quoting = vec![quoted("A?", rate, "estimate: 1% of a $50/day pool")];
             let panel = rows(&(r, live, s), 140, 30);
             assert_eq!(row(&panel, "Today"), format!("  Today   {expected}"));
         }
+    }
+
+    /// The exchange pays on its own count, which the strategy's estimate can
+    /// miss by a quarter either way.
+    #[test]
+    fn a_day_is_what_the_exchange_counted_and_an_estimate_says_so() {
+        let midnight = local("2026-12-18T00:00:00Z");
+        let (mut r, mut live, mut s) = pilot();
+        r.live_today = 0.83;
+        live.days[2].estimated = 0.91;
+        s.rewards_counted = [("2026-12-17", 1.09), ("2026-12-15", 1.02)]
+            .map(|(day, usd)| (date(day), usd))
+            .into();
+        let mut shown = (r, live, s);
+        let panel = rows(&shown, 74, 30);
+        assert_eq!(
+            row(&panel, "Today"),
+            format!("  Today   $1.09 · paid after {midnight} · stops at $1.60")
+        );
+        assert!(row(&panel, "today").contains(" $1.09 "), "{panel:#?}");
+        // Counted past the floor, a day without a payout is not forfeited.
+        let tue = row(&panel, "Tue 15");
+        assert!(tue.contains(" $1.02 ") && tue.contains("not paid"), "{tue}");
+        // No count for this one, and none needed for a day without quotes.
+        assert_eq!(earned_usd((0.0, false)), "$0.00");
+        assert!(row(&panel, "Mon 14").contains("~$0.96"), "{panel:#?}");
+
+        shown.2.rewards_counted.clear();
+        let panel = rows(&shown, 74, 30);
+        assert!(row(&panel, "Today").contains("~$0.83 of $1.00"));
+        assert!(row(&panel, "today").contains("~$0.83"), "{panel:#?}");
+        // An estimate past the floor promises nothing.
+        shown.0.live_today = 1.04;
+        let panel = rows(&shown, 74, 30);
+        assert!(row(&panel, "Today").contains(&format!("~$1.04 · likely paid after {midnight}")));
+        let lines = panel_lines(&shown);
+        let today = lines
+            .iter()
+            .find(|l| l.to_string().contains("  today "))
+            .unwrap();
+        assert!(today.spans.iter().all(|s| s.style.fg != Some(theme::GREEN)));
+    }
+
+    fn panel_lines(
+        (r, live, s): &(StrategyReport, LiveRewards, StrategiesState),
+    ) -> Vec<Line<'static>> {
+        panel(r, live, s, now(), 113, 30)
     }
 
     #[test]
@@ -1001,6 +1081,7 @@ mod tests {
         let bar = |usd: f64, width| {
             let (r, mut live, mut s) = pilot();
             live.days[1].estimated = usd;
+            s.rewards_counted.clear();
             s.rewards_paid = paid(&[], "2026-12-17T06:29:00Z");
             let panel = rows(&(r, live, s), width, 30);
             let mark = row(&panel, "DAY").find("$1").unwrap() + 1;
@@ -1059,6 +1140,7 @@ mod tests {
         ] {
             let (r, mut live, mut s) = pilot();
             live.days[1].estimated = estimated;
+            s.rewards_counted.clear();
             let payouts: Vec<_> = payout.iter().map(|usd| ("2026-12-16", *usd)).collect();
             s.rewards_paid = paid(&payouts, read_at);
             let panel = rows(&(r, live, s), 74, 30);
@@ -1205,10 +1287,10 @@ mod tests {
             assert_eq!(panel[1], format!("  Why     {expected}"));
         }
         // Done for the day is done, whatever was said before.
-        let (mut r, mut live, s) = pilot();
+        let (r, mut live, mut s) = pilot();
         live.quoting.clear();
         live.note = Some(reason(early, left, None));
-        r.live_today = 1.62;
+        s.rewards_counted.insert(now().date_naive(), 1.62);
         let midnight = local("2026-12-18T00:00:00Z");
         assert_eq!(
             rows(&(r, live, s), 140, 30)[1],

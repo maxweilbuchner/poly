@@ -16,6 +16,7 @@ pub(super) fn handle_strategies_key(
             tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
             // Read again on the next tick.
             app.strategies.rewards_paid_at = None;
+            app.strategies.rewards_counted_at = None;
             app.strategies.exits_at = None;
         }
         KeyCode::Char('m') => cycle_mode(app),
@@ -349,10 +350,19 @@ mod tests {
         assert_eq!(load(&mut app, None), (None, true));
         assert_eq!(load(&mut app, Some(1.04)), (Some(1.04), false));
         assert_eq!(load(&mut app, None), (Some(1.04), true));
+        // Nor does a day whose count could not be read lose the last one.
+        let day = "2026-12-16".parse().unwrap();
+        for counts in [[(day, 0.83)].into(), Default::default()] {
+            let event = AppEvent::RewardsCountedLoaded(counts);
+            crate::tui::events::handle_event(&mut app, event, test_client(), &tx);
+        }
+        assert_eq!(app.strategies.earned_on(day, 0.5), (0.83, true));
         // Asked for by hand, they are read again at the next tick.
         app.strategies.rewards_paid_at = Some(std::time::Instant::now());
+        app.strategies.rewards_counted_at = Some(std::time::Instant::now());
         press(&mut app, KeyCode::Char('r'));
         assert!(app.strategies.rewards_paid_at.is_none());
+        assert!(app.strategies.rewards_counted_at.is_none());
     }
 
     #[tokio::test]

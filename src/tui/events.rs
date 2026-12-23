@@ -98,6 +98,25 @@ pub(super) fn handle_event(
                 app.strategies.rewards_paid_at = Some(Instant::now());
             }
 
+            // What the exchange counts for the days a live rewards strategy
+            // shows, on every tab for the account strip: all of them once,
+            // then every minute those that can still change.
+            if app
+                .strategies
+                .rewards_counted_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+            {
+                if let Some((_, live)) = app.strategies.earning() {
+                    let known = match app.strategies.rewards_counted.is_empty() {
+                        true => live.days.len(),
+                        false => 2,
+                    };
+                    let days = live.days.iter().take(known).map(|d| d.day).collect();
+                    tasks::spawn_load_rewards_counted(Arc::clone(&client), tx.clone(), days);
+                    app.strategies.rewards_counted_at = Some(Instant::now());
+                }
+            }
+
             // Strategies tab: what a live rewards strategy holds could be
             // sold for, re-read every 30s while it holds something.
             if app.active_tab == Tab::Strategies
@@ -749,6 +768,11 @@ pub(super) fn handle_event(
             s.rewards_paid_failed = paid.is_none();
             // Payouts already read stay: the past days' do not change.
             s.rewards_paid = paid.or(s.rewards_paid.take());
+        }
+
+        AppEvent::RewardsCountedLoaded(counts) => {
+            // A day that could not be read keeps its last count.
+            app.strategies.rewards_counted.extend(counts);
         }
 
         AppEvent::ExitsLoaded(exits) => {

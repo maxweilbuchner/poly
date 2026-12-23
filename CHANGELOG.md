@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The TUI's reward figures now match `poly rewards`.** The account line and a live `rewards` strategy's days show what the exchange counts for your wallet, which decides the payout, instead of the engine's own estimate. An estimate shows only while the count can't be read, marked `~`, and never as a paid day.
+
 ## [0.14.0] - 2026-12-23
 
 ### Added

@@ -236,7 +236,7 @@ fn render_list(f: &mut Frame, area: Rect, s: &StrategiesState) {
         }
         let selected = i == s.selected;
         let (doing, pnl) = match live_rewards(r) {
-            Some(earning) => live_rewards::entry(r, earning, s),
+            Some(earning) => live_rewards::entry(r, earning, s, chrono::Utc::now()),
             None => {
                 let st = if r.mode == Mode::Live {
                     &r.live
@@ -1468,6 +1468,7 @@ mod tests {
             ..Default::default()
         });
         let mut app = app_with(vec![r, test_report("bets", Mode::Paper)]);
+        app.strategies.rewards_counted = [(now.date_naive(), 0.13)].into();
         app.strategies.rewards_paid = Some(RewardsPaid {
             by_day: [("2026-12-11", 1.21), ("2026-12-16", 3.22)]
                 .map(|(day, usd)| (day.parse().unwrap(), usd))
@@ -1553,7 +1554,8 @@ mod tests {
 
         idle.held.clear();
         app.strategies.reports[0].live_rewards = Some(idle);
-        app.strategies.reports[0].live_today = 1.61;
+        let today = chrono::Utc::now().date_naive();
+        app.strategies.rewards_counted.insert(today, 1.61);
         assert!(row(&mut app).contains("done for today"));
 
         // Taken off live trading, it is a strategy like any other.

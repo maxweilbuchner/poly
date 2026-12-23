@@ -10,7 +10,7 @@ use ratatui::{
     Frame,
 };
 
-use super::super::screens::live_rewards::{outlook, PAYOUT_FLOOR_USD};
+use super::super::screens::live_rewards::{earned_usd, outlook, PAYOUT_FLOOR_USD};
 use crate::tui::{theme, App};
 
 /// Between two figures.
@@ -75,17 +75,18 @@ fn strip(app: &App, now: DateTime<Utc>, room: usize) -> Line<'static> {
     let held = figure("Held", usd(held), false);
     let today = |bar_w: usize| {
         let (r, live) = app.strategies.earning()?;
-        let mut spans = figure("Today", format!("${:.2}", r.live_today), true);
-        let reached = r.live_today >= PAYOUT_FLOOR_USD;
+        let earned = app.strategies.earned_on(now.date_naive(), r.live_today);
+        let mut spans = figure("Today", earned_usd(earned), true);
+        let reached = earned.0 >= PAYOUT_FLOOR_USD;
         if bar_w > 0 && !reached {
             spans.push(Span::raw(" "));
-            spans.extend(bar(r.live_today / PAYOUT_FLOOR_USD, bar_w, theme::CYAN));
+            spans.extend(bar(earned.0 / PAYOUT_FLOOR_USD, bar_w, theme::CYAN));
             spans.push(Span::styled(
                 format!(" ${PAYOUT_FLOOR_USD:.0}"),
                 Style::default().fg(theme::DIM),
             ));
         }
-        let (text, color) = outlook(r, live, app.strategies.running, now);
+        let (text, color) = outlook(earned, live, app.strategies.running, now);
         spans.push(Span::styled(
             format!("  {text}"),
             Style::default().fg(color),
@@ -173,22 +174,38 @@ mod tests {
         for room in [60, 80, 100, 145] {
             let line = text(&app, room);
             assert!(line.contains("Cash $31.73"), "{line}");
-            assert!(line.contains("Today $0.64"), "{line}");
+            assert!(line.contains("Today ~$0.64"), "{line}");
             assert!(line.contains("passes "), "{line}");
         }
     }
 
     #[test]
     fn a_day_under_the_floor_is_never_green() {
-        let color = |today, rate| {
+        let color_of = |today, rate, counted| {
             let app = earning_app(today, rate);
-            let (r, live) = app.strategies.earning().unwrap();
+            let (_, live) = app.strategies.earning().unwrap();
             let noon = "2026-12-17T12:00:00Z".parse().unwrap();
-            outlook(r, live, true, noon).1
+            outlook((today, counted), live, true, noon).1
         };
+        let color = |today, rate| color_of(today, rate, true);
         assert_ne!(color(0.99, 5.0), theme::GREEN);
         assert_eq!(color(0.1, 0.1), theme::YELLOW);
         assert_eq!(color(1.0, 0.0), theme::GREEN);
+        // Nor is one only estimated to have passed it.
+        assert_ne!(color_of(1.04, 5.0, false), theme::GREEN);
+    }
+
+    #[test]
+    fn today_is_the_exchanges_count_and_an_estimate_is_marked() {
+        let mut app = earning_app(0.83, 2.7);
+        for room in [60, 80, 100, 145] {
+            assert!(text(&app, room).contains("Today ~$0.83 "));
+        }
+        app.strategies.rewards_counted = [("2026-12-17".parse().unwrap(), 1.09)].into();
+        for room in [60, 80, 100, 145] {
+            let line = text(&app, room);
+            assert!(line.contains("Today $1.09  paid after "), "{line}");
+        }
     }
 
     #[test]

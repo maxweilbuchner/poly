@@ -814,6 +814,11 @@ pub struct StrategiesState {
     pub rewards_paid_at: Option<Instant>,
     /// Whether the last attempt to read them failed.
     pub rewards_paid_failed: bool,
+    /// What the exchange counted for the wallet in liquidity rewards, by UTC
+    /// day, and when that was last asked for: it is what gets paid, where a
+    /// strategy's own figure is an estimate.
+    pub rewards_counted: std::collections::BTreeMap<chrono::NaiveDate, f64>,
+    pub rewards_counted_at: Option<Instant>,
     /// What the shares a live rewards strategy holds would sell for now, by
     /// token — `None` where nobody bids — and when that was last asked for.
     pub exits: HashMap<String, Option<crate::engine::broker::Fill>>,
@@ -830,6 +835,15 @@ impl StrategiesState {
             .filter(|&mode| self.show_off || mode != Mode::Off)
             .flat_map(|mode| (0..self.reports.len()).filter(move |&i| self.reports[i].mode == mode))
             .collect()
+    }
+
+    /// What `day` earned in liquidity rewards, and whether the exchange says
+    /// so: until its count is read, it is the strategy's `estimate`.
+    pub fn earned_on(&self, day: chrono::NaiveDate, estimate: f64) -> (f64, bool) {
+        match self.rewards_counted.get(&day) {
+            Some(usd) => (*usd, true),
+            None => (estimate, false),
+        }
     }
 
     /// The strategy quoting live for liquidity rewards, if there is one: the
@@ -2285,6 +2299,9 @@ pub enum AppEvent {
     /// Liquidity rewards the wallet has been paid; `None` when they could
     /// not be read.
     RewardsPaidLoaded(Option<RewardsPaid>),
+    /// What the exchange counted in liquidity rewards, by UTC day; days that
+    /// could not be read are left out.
+    RewardsCountedLoaded(std::collections::BTreeMap<chrono::NaiveDate, f64>),
     /// What held shares would sell for now, by token (`StrategiesState::exits`).
     ExitsLoaded(HashMap<String, Option<crate::engine::broker::Fill>>),
 }

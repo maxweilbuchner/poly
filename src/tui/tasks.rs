@@ -49,6 +49,35 @@ pub fn spawn_load_rewards_paid(client: Arc<PolyClient>, tx: UnboundedSender<AppE
     });
 }
 
+/// Reads what the exchange counts for the wallet in liquidity rewards on each
+/// of `days`. It forgets a day after about a week: a past day without any is
+/// left out, like one that could not be read.
+pub fn spawn_load_rewards_counted(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    days: Vec<chrono::NaiveDate>,
+) {
+    tokio::spawn(async move {
+        let today = chrono::Utc::now().date_naive();
+        let counts = days.into_iter().map(|day| {
+            let client = &client;
+            async move {
+                let earned = client
+                    .get_reward_earnings(&day.to_string())
+                    .await
+                    .inspect_err(|e| tracing::info!("rewards counted: {e}"))
+                    .ok()?;
+                (day >= today || !earned.is_empty())
+                    .then(|| (day, earned.iter().fold(0.0, |sum, e| sum + e.usd)))
+            }
+        });
+        let counts = futures_util::future::join_all(counts).await;
+        let _ = tx.send(AppEvent::RewardsCountedLoaded(
+            counts.into_iter().flatten().collect(),
+        ));
+    });
+}
+
 /// Reads what selling `held` into the book would bring right now, after the
 /// taker fee. Shares whose book can't be read are left out.
 pub fn spawn_load_exits(client: Arc<PolyClient>, tx: UnboundedSender<AppEvent>, held: Vec<Held>) {
