@@ -61,7 +61,7 @@ src/
 │   ├── guard.rs      Quote guard: watches quoted markets on the market WebSocket and wakes the run loop to pull buys when the price runs at them (`Strategy::watches`)
 │   ├── broker.rs     Paper fills against the live order book at the market's taker fee; resting (GTC) orders fill from the trade tape (`tape_fill`) on paper; live orders via `place_order`, live resting ones as GTD orders that expire after an hour, read back each tick (`engine::sync_live`)
 │   ├── ledger.rs     `engine.db`: intents, fills, resting orders, accruals (and the rate a day they come to), the last note of each strategy, settlement (cashflow accounting)
-│   ├── live_rewards.rs How a strategy quoting live for rewards stands, for the Strategies tab: markets quoted at what rate, why it is idle, shares held, a row per UTC day (`StrategyReport::live_rewards`, drawn by `tui/screens/live_rewards.rs`)
+│   ├── live_rewards.rs How a strategy quoting live for rewards stands, for the Strategies tab and the account strip: markets quoted at what rate, why it is idle, shares held, a row per UTC day (`StrategyReport::live_rewards`, drawn by `tui/screens/live_rewards.rs`)
 │   └── stats.rs      Track record and verdict (too short / negative / promising / proven)
 ├── persist.rs    JSON state persistence (UI state, watchlist, snapshot meta)
 ├── setup.rs      Interactive setup wizard (CLI + TUI shared logic)
@@ -80,7 +80,7 @@ src/
 │   ├── ui.rs         Top-level layout, modal overlays
 │   ├── theme.rs      Color constants
 │   ├── screens/      Tab content (markets, positions, balance, analytics, setup, etc.); `rewards.rs` is the standalone live view of `poly rewards`, with its own loop and keys
-│   └── widgets/      Reusable components (order book, status bar, tab bar)
+│   └── widgets/      Reusable components (order book, status bar, tab bar); `account_strip.rs` is the account line under the tabs, on every screen
 └── lib.rs
 ```
 

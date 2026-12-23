@@ -55,6 +55,18 @@ pub(super) fn handle_event(
                 tasks::spawn_load_history(Arc::clone(&client), tx.clone());
             }
 
+            // Elsewhere the account strip shows them: once a minute.
+            if app.active_tab != Tab::Balance
+                && app.has_credentials
+                && app
+                    .balance_refreshed_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
+            {
+                tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
+                tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
+                app.balance_refreshed_at = Some(Instant::now());
+            }
+
             // Balance tab: refresh balance + positions every 2s while visible.
             if app.active_tab == Tab::Balance
                 && !matches!(
@@ -71,13 +83,18 @@ pub(super) fn handle_event(
                 app.balance_refreshed_at = Some(Instant::now());
             }
 
-            // Strategies tab: re-read the engine's books every 5s while visible.
-            if app.active_tab == Tab::Strategies
-                && app.screen_stack.len() == 1
+            // The engine's books: every 5s on the Strategies tab, and every
+            // 15s elsewhere for the account strip.
+            let (books_wanted, every) = if app.active_tab == Tab::Strategies {
+                (app.screen_stack.len() == 1, 5)
+            } else {
+                (true, 15)
+            };
+            if books_wanted
                 && app
                     .strategies
                     .refreshed_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(every))
             {
                 tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
                 // Reset the timer so the reply isn't raced by a second load.
@@ -339,7 +356,10 @@ pub(super) fn handle_event(
             positions.sort_by(|a, b| b.current_price.total_cmp(&a.current_price));
             app.positions = positions;
             app.positions_refreshed_at = Some(Instant::now());
-            app.last_error = None;
+            // As for the balance.
+            if matches!(app.active_tab, Tab::Positions | Tab::Balance) {
+                app.last_error = None;
+            }
             // Keep the cursor on its row, pulled back onto the rows now listed.
             app.select_position(None);
         }
@@ -398,13 +418,15 @@ pub(super) fn handle_event(
         }
 
         AppEvent::BalanceLoaded(balance, allowance) => {
-            app.balance = Some(balance);
-            app.allowance = Some(allowance);
+            // A failed read keeps the last figure.
+            app.balance = balance.or(app.balance).or(Some(0.0));
+            app.allowance = allowance.or(app.allowance).or(Some(0.0));
             app.balance_refreshed_at = Some(Instant::now());
+            // Read in the background, it says nothing about another tab's error.
             if app.active_tab == Tab::Balance {
                 app.loading = false;
+                app.last_error = None;
             }
-            app.last_error = None;
         }
 
         AppEvent::OrderPlaced(order_id) => {
@@ -739,10 +761,10 @@ pub(super) fn handle_event(
             let s = &mut app.strategies;
             // Keep the selection on its strategy when rows come and go.
             let selected_id = s.reports.get(s.selected).map(|r| r.id.clone());
-            s.selected = selected_id
-                .and_then(|id| reports.iter().position(|r| r.id == id))
-                .unwrap_or(0);
+            let selected = selected_id.and_then(|id| reports.iter().position(|r| r.id == id));
             s.reports = reports;
+            // The first one listed to begin with.
+            s.selected = selected.unwrap_or_else(|| s.visible().first().copied().unwrap_or(0));
             s.select_visible();
             s.running = running;
             s.runs_on = runs_on;

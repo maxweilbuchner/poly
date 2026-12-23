@@ -172,12 +172,12 @@ fn render_version(f: &mut Frame, area: Rect, _ws_connected: bool) {
 }
 
 /// Push a styled key+action pair onto a span vec.
-/// key is rendered in CYAN; action is rendered in VERY_DIM followed by two spaces.
+/// key is rendered in CYAN; action is rendered in DIM followed by two spaces.
 fn push_hint(spans: &mut Vec<Span<'static>>, key: &'static str, action: &'static str) {
     spans.push(Span::styled(key, Style::default().fg(theme::CYAN)));
     spans.push(Span::styled(
         format!(" {}  ", action),
-        Style::default().fg(theme::VERY_DIM),
+        Style::default().fg(theme::DIM),
     ));
 }
 
@@ -186,7 +186,7 @@ fn push_hint_dyn(spans: &mut Vec<Span<'static>>, key: &'static str, action: Stri
     spans.push(Span::styled(key, Style::default().fg(theme::CYAN)));
     spans.push(Span::styled(
         format!(" {}  ", action),
-        Style::default().fg(theme::VERY_DIM),
+        Style::default().fg(theme::DIM),
     ));
 }
 

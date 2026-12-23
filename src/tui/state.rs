@@ -41,6 +41,19 @@ pub enum Tab {
     Strategies,
 }
 
+impl Tab {
+    /// Every tab with its label, in the order of the tab bar. A tab's digit
+    /// is its place in it.
+    pub const ALL: [(Tab, &str); 6] = [
+        (Tab::Markets, "Markets"),
+        (Tab::Positions, "Positions"),
+        (Tab::Balance, "Balance"),
+        (Tab::Analytics, "Analytics"),
+        (Tab::Viewer, "Viewer"),
+        (Tab::Strategies, "Strategies"),
+    ];
+}
+
 /// Ranges of the detail price chart, in the order `t` cycles them. Each is
 /// an `interval` of Data API v2 `/v2/prices-history`.
 pub const CHART_RANGES: [&str; 6] = ["1h", "6h", "1d", "1w", "1m", "all"];
@@ -774,11 +787,29 @@ pub struct StrategiesState {
 }
 
 impl StrategiesState {
-    /// The listed rows, as indices into `reports`.
+    /// The listed rows, as indices into `reports`: the live strategies
+    /// first, then the paper ones, then those that are off.
     pub fn visible(&self) -> Vec<usize> {
-        (0..self.reports.len())
-            .filter(|&i| self.show_off || self.reports[i].mode != crate::engine::Mode::Off)
+        use crate::engine::Mode;
+        [Mode::Live, Mode::Paper, Mode::Off]
+            .into_iter()
+            .filter(|&mode| self.show_off || mode != Mode::Off)
+            .flat_map(|mode| (0..self.reports.len()).filter(move |&i| self.reports[i].mode == mode))
             .collect()
+    }
+
+    /// The strategy quoting live for liquidity rewards, if there is one: the
+    /// wallet earns them for one at a time.
+    pub fn earning(
+        &self,
+    ) -> Option<(
+        &crate::engine::StrategyReport,
+        &crate::engine::live_rewards::LiveRewards,
+    )> {
+        self.reports
+            .iter()
+            .filter(|r| r.mode == crate::engine::Mode::Live)
+            .find_map(|r| Some((r, r.live_rewards.as_ref()?)))
     }
 
     /// The selected strategy, if its row is listed.
@@ -791,12 +822,11 @@ impl StrategiesState {
     /// Moves the selection to the next listed row below (`down`) or above.
     pub fn step(&mut self, down: bool) {
         let visible = self.visible();
-        let next = if down {
-            visible.iter().find(|&&i| i > self.selected)
-        } else {
-            visible.iter().rev().find(|&&i| i < self.selected)
+        let Some(at) = visible.iter().position(|&i| i == self.selected) else {
+            return;
         };
-        if let Some(&i) = next {
+        let next = if down { at + 1 } else { at.wrapping_sub(1) };
+        if let Some(&i) = visible.get(next) {
             self.selected = i;
         }
     }
@@ -840,6 +870,16 @@ impl Default for App {
 }
 
 impl App {
+    /// What the shares held would sell for, at the best bid where it is known.
+    pub fn positions_value(&self) -> f64 {
+        self.positions
+            .iter()
+            // Folded from +0: an empty f64 sum is -0.
+            .fold(0.0, |sum, p| {
+                sum + p.value_at(self.position_bids.get(&p.token_id).copied())
+            })
+    }
+
     /// The user's live orders in the market open on detail: what its
     /// position strip counts and `E` amends.
     pub fn market_orders(&self) -> Vec<&Order> {
@@ -2014,7 +2054,7 @@ pub enum AppEvent {
     /// Trade history loaded: (fills newest first, realized P&L of closed positions).
     HistoryLoaded(Vec<crate::types::Fill>, Option<f64>),
     HistoryError(String),
-    BalanceLoaded(f64, f64),
+    BalanceLoaded(Option<f64>, Option<f64>),
     OrderPlaced(String),
     OrderCancelled(String),
     /// An amendment went through: (cancelled order id, new order id).

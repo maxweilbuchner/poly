@@ -1504,7 +1504,8 @@ mod tests {
                 ];
                 app.strategies.loaded = true;
                 app.strategies.show_off = true;
-                app.strategies.selected = 1;
+                // Listed between the live one and the one that is off.
+                app.strategies.selected = 0;
             }
             QuitMenu => {
                 detail(&mut app);

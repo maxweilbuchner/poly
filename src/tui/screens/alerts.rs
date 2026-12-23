@@ -356,7 +356,7 @@ mod tests {
                 assert!(rows[hints].contains(hint), "{w}x{h}:\n{text}");
             }
             // The status bar names the overlay's keys too.
-            assert!(rows[h as usize - 2].contains("Enter open"), "{text}");
+            assert!(rows[h as usize - 1].contains("Enter open"), "{text}");
         }
     }
 

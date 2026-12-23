@@ -223,11 +223,14 @@ mod tests {
     #[tokio::test]
     async fn o_shows_and_hides_off_strategies_and_arrows_skip_hidden_rows() {
         let (mut app, _dir) = tab();
-        // `b` is off: down from `a` lands on `c`.
+        // Listed live first: `c`, then `a`; `b` is off.
         press(&mut app, KeyCode::Down);
+        assert_eq!(app.strategies.selected().unwrap().id, "a");
+        press(&mut app, KeyCode::Up);
         assert_eq!(app.strategies.selected().unwrap().id, "c");
         press(&mut app, KeyCode::Char('o'));
-        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         assert_eq!(app.strategies.selected().unwrap().id, "b");
         // Hiding them again moves the selection off the hidden row.
         press(&mut app, KeyCode::Char('o'));
@@ -361,10 +364,12 @@ mod tests {
     #[tokio::test]
     async fn selection_is_clamped_and_follows_its_strategy_across_reloads() {
         let (mut app, _dir) = tab();
-        press(&mut app, KeyCode::Up);
-        assert_eq!(app.strategies.selected, 0);
         for _ in 0..5 {
             press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.strategies.selected, 0);
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Up);
         }
         assert_eq!(app.strategies.selected, 2);
 
@@ -383,5 +388,22 @@ mod tests {
         );
         assert_eq!(app.strategies.selected, 0);
         assert!(app.strategies.running && app.strategies.loaded);
+
+        // The first load selects the first one listed, wherever it stands
+        // in the config.
+        let (mut app, _dir) = tab();
+        let reports = std::mem::take(&mut app.strategies.reports);
+        crate::tui::events::handle_event(
+            &mut app,
+            AppEvent::StrategiesLoaded {
+                running: true,
+                runs_on: None,
+                error: None,
+                reports,
+            },
+            test_client(),
+            &tx,
+        );
+        assert_eq!(app.strategies.selected().unwrap().id, "c");
     }
 }

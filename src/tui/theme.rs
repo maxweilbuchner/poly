@@ -12,9 +12,13 @@ pub const BORDER_WARNING: Color = Color::Rgb(210, 140, 28);
 
 // ── Text ──────────────────────────────────────────────────────────────────────
 pub const TEXT: Color = Color::Rgb(215, 220, 240);
-pub const DIM: Color = Color::Rgb(125, 128, 158);
-pub const VERY_DIM: Color = Color::Rgb(64, 66, 90);
-pub const HINT: Color = Color::Rgb(88, 90, 118);
+pub const DIM: Color = Color::Rgb(143, 147, 180);
+pub const VERY_DIM: Color = Color::Rgb(109, 112, 150);
+pub const HINT: Color = Color::Rgb(143, 147, 180);
+/// The unfilled part of a progress bar.
+pub const TRACK: Color = Color::Rgb(42, 44, 72);
+/// Background of the selected row.
+pub const SELECTED_BG: Color = Color::Rgb(32, 38, 72);
 
 // ── Semantic ──────────────────────────────────────────────────────────────────
 pub const GREEN: Color = Color::Rgb(62, 224, 126);

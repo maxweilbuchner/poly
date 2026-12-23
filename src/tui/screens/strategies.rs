@@ -2,53 +2,107 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 
 use super::live_rewards;
-use super::util::truncate;
+use super::util::{truncate, truncate_middle};
 use crate::engine::ledger::IntentRow;
 use crate::engine::live_rewards::LiveRewards;
 use crate::engine::stats::{Stats, Verdict};
 use crate::engine::{Mode, StrategyReport};
+use crate::tui::state::StrategiesState;
 use crate::tui::{theme, App};
+
+/// Columns of the list, and the width from which it stands beside the
+/// selected strategy instead of shrinking to one line over it: a window of
+/// 100 columns, less its margins.
+const LIST_W: u16 = 32;
+const LIST_FROM: u16 = 98;
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     let s = &app.strategies;
-    // The table takes what its rows need, the detail pane the rest.
-    let table_h = (s.visible().len() as u16 + 5).min(area.height / 2).max(6);
-    let chunks = Layout::vertical([Constraint::Length(table_h), Constraint::Min(0)]).split(area);
-    render_table(f, chunks[0], app);
-    render_detail(f, chunks[1], app);
-}
+    let mut notices = notices(s);
+    if s.visible().is_empty() {
+        notices.extend(nothing_listed(s));
+        f.render_widget(Paragraph::new(notices).wrap(Wrap { trim: false }), area);
+        return;
+    }
+    let rows = Layout::vertical([Constraint::Length(notices.len() as u16), Constraint::Min(0)])
+        .split(area);
+    f.render_widget(Paragraph::new(notices), rows[0]);
 
-fn panel(title: String) -> Block<'static> {
-    Block::bordered()
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default()
-                .fg(theme::CYAN)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(Style::default().fg(theme::BORDER))
-        .style(Style::default().bg(theme::PANEL_BG))
+    if area.width < LIST_FROM {
+        let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(rows[1]);
+        f.render_widget(Paragraph::new(position_line(s)), rows[0]);
+        render_detail(f, rows[1], app);
+        return;
+    }
+    let columns = Layout::horizontal([
+        Constraint::Length(LIST_W),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .split(rows[1]);
+    render_list(f, columns[0], s);
+    f.render_widget(
+        Block::new()
+            .borders(Borders::LEFT)
+            .border_style(Style::default().fg(theme::BORDER)),
+        columns[1],
+    );
+    render_detail(f, columns[2], app);
 }
 
 pub(super) fn dim(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::default().fg(theme::DIM))
 }
 
-fn mode_span(mode: Mode, width: usize) -> Span<'static> {
-    let (text, style) = match mode {
-        Mode::Live => (
-            "LIVE",
-            Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+/// The strategy's mode as a badge. Only real money stands out.
+fn badge(mode: Mode) -> Span<'static> {
+    match mode {
+        Mode::Live => Span::styled(
+            " LIVE ",
+            Style::default()
+                .fg(theme::BG)
+                .bg(theme::YELLOW)
+                .add_modifier(Modifier::BOLD),
         ),
-        Mode::Paper => ("paper", Style::default().fg(theme::CYAN)),
-        Mode::Off => ("off", Style::default().fg(theme::DIM)),
-    };
-    Span::styled(format!("{text:<width$}"), style)
+        Mode::Paper => dim("paper"),
+        Mode::Off => dim("off"),
+    }
+}
+
+/// The first line of a strategy's pane: its name, its mode, and `parts`.
+pub(super) fn heading(
+    r: &StrategyReport,
+    parts: Vec<(String, Style)>,
+    width: usize,
+) -> Line<'static> {
+    let badge = badge(r.mode);
+    let used = 2 + badge.content.chars().count() + 4;
+    let wanted: usize = parts.iter().map(|(p, _)| p.chars().count() + 3).sum();
+    let name_w = width.saturating_sub(used + wanted).max(12);
+    let mut spans = vec![
+        Span::raw("  "),
+        Span::styled(
+            truncate(&r.id, name_w),
+            Style::default()
+                .fg(theme::TEXT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        badge,
+        Span::raw("  "),
+    ];
+    for (n, (part, style)) in parts.into_iter().enumerate() {
+        if n > 0 {
+            spans.push(dim(" · "));
+        }
+        spans.push(Span::styled(part, style));
+    }
+    Line::from(spans)
 }
 
 fn verdict_style(verdict: Verdict) -> Style {
@@ -79,214 +133,177 @@ fn has_live_record(r: &StrategyReport) -> bool {
     r.live.resolved + r.live.open > 0
 }
 
-fn render_table(f: &mut Frame, area: Rect, app: &App) {
-    let s = &app.strategies;
-    let visible = s.visible();
-    let hidden = s.reports.len() - visible.len();
-    let mut block = panel("Strategies".into());
-    if hidden > 0 {
-        block = block.title(Span::styled(
-            format!("· {hidden} off hidden "),
-            Style::default().fg(theme::YELLOW),
-        ));
+/// What stands in the way of the engine, over the strategies: nothing when
+/// it runs here and its books could be read.
+fn notices(s: &StrategiesState) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if !s.loaded {
+        return lines;
     }
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let warn = |text: String| Span::styled(text, Style::default().fg(theme::YELLOW));
+    if let (false, Some(host)) = (s.running, &s.runs_on) {
+        lines.push(Line::from(vec![
+            warn(format!("  Engine runs on {host}")),
+            dim(" — not on this machine. The books below are this machine's old copy."),
+        ]));
+    } else if !s.running {
+        lines.push(Line::from(vec![
+            warn("  Engine not running".into()),
+            dim(" — nothing is evaluated. Restart poly or run `poly engine run`."),
+        ]));
+    }
+    if let Some(error) = &s.error {
+        lines.push(Line::from(Span::styled(
+            format!("  {error}"),
+            Style::default().fg(theme::ERROR),
+        )));
+    }
+    lines
+}
+
+/// Why no strategy is listed, and what to do about it.
+fn nothing_listed(s: &StrategiesState) -> Vec<Line<'static>> {
+    if !s.loaded {
+        return vec![Line::from(dim("  Loading…"))];
+    }
+    if s.reports.is_empty() {
+        return vec![
+            Line::from(""),
+            Line::from("  No strategies configured.").style(Style::default().fg(theme::TEXT)),
+            Line::from(dim(format!(
+                "  Add a [[strategy]] to {}",
+                s.paths.config.display()
+            ))),
+        ];
+    }
+    vec![
+        Line::from(""),
+        Line::from(dim("  Every strategy is off — press o to show them.")),
+    ]
+}
+
+fn hidden(s: &StrategiesState) -> usize {
+    s.reports.len() - s.visible().len()
+}
+
+/// The list as one line, for a narrow window: which one is shown, of how
+/// many.
+fn position_line(s: &StrategiesState) -> Line<'static> {
+    let visible = s.visible();
+    let at = visible.iter().position(|&i| i == s.selected).unwrap_or(0);
+    let mut spans = vec![
+        Span::styled(
+            format!("  ‹ {} of {} ›", at + 1, visible.len()),
+            Style::default().fg(theme::CYAN),
+        ),
+        dim("  ↑↓ next strategy"),
+    ];
+    if hidden(s) > 0 {
+        spans.push(dim(format!(" · {} off hidden", hidden(s))));
+    }
+    Line::from(spans)
+}
+
+/// The strategies, those trading real money apart from the rest: name and
+/// P&L, and under it what it is doing or how its record stands.
+fn render_list(f: &mut Frame, area: Rect, s: &StrategiesState) {
+    let width = area.width as usize - 1;
+    let visible = s.visible();
+    // One line each where two do not fit.
+    let modes: std::collections::HashSet<_> = visible
+        .iter()
+        .map(|&i| s.reports[i].mode.as_str())
+        .collect();
+    let tall = visible.len() * 3 + modes.len() < area.height as usize;
 
     let mut lines: Vec<Line> = Vec::new();
-    if !s.loaded {
-        lines.push(Line::from(dim("  Loading…")));
-        f.render_widget(Paragraph::new(lines), inner);
-        return;
-    }
-
-    lines.push(if s.running {
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled("Engine running", Style::default().fg(theme::GREEN)),
-        ])
-    } else if let Some(host) = &s.runs_on {
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                format!("Engine runs on {host}"),
-                Style::default().fg(theme::YELLOW),
-            ),
-            dim(" — not on this machine. The books below are this machine's old copy."),
-        ])
-    } else {
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled("Engine not running", Style::default().fg(theme::YELLOW)),
-            dim(" — nothing is evaluated. Restart poly or run `poly engine run`."),
-        ])
-    });
-    if let Some(error) = &s.error {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(error.clone(), Style::default().fg(theme::ERROR)),
-        ]));
-    }
-
-    if s.reports.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "No strategies configured.",
-                Style::default().fg(theme::TEXT),
-            ),
-        ]));
-        lines.push(Line::from(dim(format!(
-            "  Add a [[strategy]] to {}",
-            s.paths.config.display()
-        ))));
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-        return;
-    }
-    if visible.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(dim(
-            "  Every strategy is off — press o to show them.",
-        )));
-        f.render_widget(Paragraph::new(lines), inner);
-        return;
-    }
-
-    // Name, mode, verdict, closed, paper P&L and open exposure always
-    // show (63 columns). The rest join in this order while they fit.
-    let mut spare = (inner.width as usize).saturating_sub(63);
-    let mut fits = |cols: usize| {
-        let fits = spare >= cols;
-        if fits {
-            spare -= cols;
-        }
-        fits
-    };
-    let live = fits(10);
-    let win = fits(6);
-    let ret = fits(8);
-    let t = fits(7);
-    let name_w = if fits(6) { 18 } else { 12 };
-    let kind = fits(12);
-
-    let mut head = format!("   {:<name_w$}  ", "STRATEGY");
-    if kind {
-        head += &format!("{:<10}  ", "KIND");
-    }
-    head += &format!("{:<5}  {:<9}  {:>8}  ", "MODE", "VERDICT", "CLOSED");
-    if win {
-        head += &format!("{:>4}  ", "WIN%");
-    }
-    head += &format!("{:>9}  ", "PAPER P&L");
-    if ret {
-        head += &format!("{:>6}  ", "RET/$");
-    }
-    if t {
-        head += &format!("{:>5}  ", "T");
-    }
-    if live {
-        head += &format!("{:>8}  ", "LIVE P&L");
-    }
-    head += &format!("{:>7}", "OPEN");
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        head,
-        Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
-    )));
-
-    // Window the rows around the selection.
-    let room = (inner.height as usize).saturating_sub(lines.len()).max(1);
-    let at = visible.iter().position(|&i| i == s.selected).unwrap_or(0);
-    let first = (at + 1).saturating_sub(room);
-    for &i in visible.iter().skip(first).take(room) {
+    let mut selected_at = 0;
+    let mut mode = None;
+    for &i in &visible {
         let r = &s.reports[i];
-        let st = &r.stats;
-        let dash = || "—".to_string();
+        if mode != Some(r.mode) {
+            mode = Some(r.mode);
+            let name = match r.mode {
+                Mode::Live => "REAL MONEY",
+                Mode::Paper => "PAPER",
+                Mode::Off => "OFF",
+            };
+            lines.push(Line::from(dim(format!(
+                "  {name}{:>1$} ",
+                "P&L",
+                width - 3 - name.len()
+            ))));
+        }
         let selected = i == s.selected;
-        let text = Style::default().fg(theme::TEXT);
-        let mut spans = vec![
-            Span::styled(
-                if selected { " ▸ " } else { "   " },
-                Style::default().fg(theme::CYAN),
-            ),
-            Span::styled(
-                format!("{:<name_w$}  ", truncate(&r.id, name_w)),
-                if selected {
-                    text.add_modifier(Modifier::BOLD)
+        let (doing, pnl) = match live_rewards(r) {
+            Some(earning) => live_rewards::entry(r, earning, s),
+            None => {
+                let st = if r.mode == Mode::Live {
+                    &r.live
                 } else {
-                    text
-                },
-            ),
-        ];
-        if kind {
-            spans.push(dim(format!(
-                "{:<10}  ",
-                truncate(r.kind.as_deref().unwrap_or("(removed)"), 10)
-            )));
+                    &r.stats
+                };
+                let text = match st.resolved {
+                    0 => "nothing closed yet".to_string(),
+                    n => format!(
+                        "{:.0}% of {n} won · {}",
+                        100.0 * st.wins as f64 / n as f64,
+                        st.verdict.label()
+                    ),
+                };
+                (vec![dim(text)], Some(st.pnl))
+            }
+        };
+        let base = if selected {
+            Style::default().bg(theme::SELECTED_BG)
+        } else {
+            Style::default()
+        };
+        let mark = || {
+            Span::styled(
+                if selected { "▌ " } else { "  " },
+                Style::default().fg(theme::CYAN),
+            )
+        };
+        let pnl = match pnl {
+            Some(v) => pnl_span(v, format!("{v:>+8.2} ")),
+            None => dim(format!("{:>8} ", "—")),
+        };
+        let name_w = width - 2 - 9;
+        let mut name = Style::default().fg(theme::TEXT);
+        if selected {
+            name = name.add_modifier(Modifier::BOLD);
+            selected_at = lines.len();
         }
-        spans.push(mode_span(r.mode, 5));
-        spans.push(Span::raw("  "));
-        if let Some(earning) = live_rewards(r) {
-            // The columns from VERDICT to T, as one.
-            let status_w = 30 + 6 * win as usize + 8 * ret as usize + 7 * t as usize;
-            spans.extend(live_rewards::row_cells(r, earning, s, status_w, live));
-            lines.push(Line::from(spans));
-            continue;
+        lines.push(
+            Line::from(vec![
+                mark(),
+                Span::styled(format!("{:<name_w$}", truncate(&r.id, name_w)), name),
+                pnl,
+            ])
+            .style(base),
+        );
+        if tall {
+            let mut spans = vec![mark()];
+            spans.extend(doing);
+            // The highlight runs the width of the list.
+            let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+            spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+            lines.push(Line::from(spans).style(base));
+            lines.push(Line::from(""));
         }
-        spans.push(Span::styled(
-            format!("{:<9}  ", st.verdict.label()),
-            verdict_style(st.verdict),
-        ));
-        spans.push(Span::styled(format!("{:>8}  ", st.resolved), text));
-        if win {
-            spans.push(Span::styled(
-                format!(
-                    "{:>4}  ",
-                    if st.resolved > 0 {
-                        format!("{:.0}%", 100.0 * st.wins as f64 / st.resolved as f64)
-                    } else {
-                        dash()
-                    }
-                ),
-                text,
-            ));
-        }
-        spans.push(pnl_span(st.pnl, format!("{:>+9.2}  ", st.pnl)));
-        if ret {
-            spans.push(Span::styled(
-                format!(
-                    "{:>6}  ",
-                    st.return_per_usd
-                        .map(|v| format!("{:+.1}%", 100.0 * v))
-                        .unwrap_or_else(dash)
-                ),
-                text,
-            ));
-        }
-        if t {
-            spans.push(Span::styled(
-                format!(
-                    "{:>5}  ",
-                    st.t.map(|v| format!("{v:+.1}")).unwrap_or_else(dash)
-                ),
-                text,
-            ));
-        }
-        if live {
-            spans.push(if has_live_record(r) {
-                pnl_span(r.live.pnl, format!("{:>+8.2}  ", r.live.pnl))
-            } else {
-                dim(format!("{:>8}  ", "—"))
-            });
-        }
-        spans.push(Span::styled(
-            format!("{:>7}", format!("${:.2}", st.exposure + r.live.exposure)),
-            text,
-        ));
-        lines.push(Line::from(spans));
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    if hidden(s) > 0 {
+        lines.push(Line::from(dim(format!("  {} off hidden", hidden(s)))));
+    }
+    // Scrolled so far that the selected one shows.
+    let skip = (selected_at + 2).saturating_sub(area.height as usize);
+    let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+    let list = Rect {
+        width: area.width - 1,
+        ..area
+    };
+    f.render_widget(Paragraph::new(lines), list);
 }
 
 /// A trail in short clauses: "41 closed", "38 won", "+9.40 USD on $205",
@@ -387,38 +404,35 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     let Some(r) = app.strategies.selected() else {
         return;
     };
-    let block = panel(r.id.clone());
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
     let text = Style::default().fg(theme::TEXT);
-    let width = inner.width as usize;
+    let width = area.width as usize;
     if let Some(earning) = live_rewards(r) {
-        let height = inner.height as usize;
-        // A balance of nothing is one that could not be read.
-        let cash = app.balance.filter(|usd| *usd > 0.0);
+        let height = area.height as usize;
         let now = chrono::Utc::now();
-        let mut lines = live_rewards::panel(r, earning, &app.strategies, cash, now, width, height);
-        // The orders only where a few of them fit. Their times are UTC, the
-        // clock times above them local.
+        let mut lines = live_rewards::panel(r, earning, &app.strategies, now, width, height);
+        // The orders only where a few of them fit.
         if lines.len() + 4 <= height {
-            let heading = "Latest orders it asked for (UTC)";
-            finish_detail(f, inner, r, width, &mut lines, heading);
+            finish_detail(f, area, r, width, &mut lines);
         } else {
-            f.render_widget(Paragraph::new(lines), inner);
+            f.render_widget(Paragraph::new(lines), area);
         }
         return;
     }
     let mut paper = trail_parts(&r.stats);
     paper.push(verdict_part(&r.stats));
     let verdict_at = paper.len() - 1;
-    let mut lines = labelled("Paper", &paper, width, |i| {
+    let kind = r.kind.as_deref().unwrap_or("(removed)").to_string();
+    let mut lines = vec![
+        heading(r, vec![(kind, Style::default().fg(theme::DIM))], width),
+        Line::from(""),
+    ];
+    lines.extend(labelled("Paper", &paper, width, |i| {
         if i == verdict_at {
             verdict_style(r.stats.verdict)
         } else {
             text
         }
-    });
+    }));
     if has_live_record(r) {
         lines.extend(labelled("Live", &trail_parts(&r.live), width, |_| text));
     } else {
@@ -498,8 +512,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         }));
     }
     lines.extend(upcoming_lines(r, chrono::Utc::now(), width));
-    let heading = "Latest orders it asked for";
-    finish_detail(f, inner, r, width, &mut lines, heading);
+    finish_detail(f, area, r, width, &mut lines);
 }
 
 /// Games listed under "Coming up" at most.
@@ -602,17 +615,16 @@ fn finish_detail(
     r: &StrategyReport,
     width: usize,
     lines: &mut Vec<Line<'static>>,
-    heading: &'static str,
 ) {
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![Span::raw("  "), dim(heading)]));
+    lines.push(Line::from(vec![Span::raw("  "), dim("ACTIVITY")]));
     if r.recent.is_empty() {
         lines.push(Line::from(dim("  None yet.")));
     }
     // As many as the pane has lines left for.
     let room = (inner.height as usize).saturating_sub(lines.len());
     for row in latest_rows(&r.recent, room) {
-        lines.push(latest_line(&row, width));
+        lines.push(latest_line(&row, r.mode, width));
     }
     f.render_widget(Paragraph::new(std::mem::take(lines)), inner);
 }
@@ -631,6 +643,41 @@ const OUTCOME_W: usize = 10;
 struct LatestRow<'a> {
     first: &'a IntentRow,
     second: Option<&'a IntentRow>,
+    /// The order it took the place of, where that is all that became of it.
+    was: Option<&'a IntentRow>,
+}
+
+/// How long after an order was pulled another counts as its replacement.
+const REPLACED_WITHIN_MINS: i64 = 10;
+
+impl LatestRow<'_> {
+    /// Whether `self` replaced `older`: the same order at another price,
+    /// asked for as the old one was pulled.
+    fn replaced(&self, older: &LatestRow) -> bool {
+        let time = |r: &IntentRow| chrono::DateTime::parse_from_rfc3339(&r.ts).ok();
+        let pulled = |r: &IntentRow| {
+            r.status == "cancelled" && r.reason.as_deref().is_none_or(|r| r == "no longer quoted")
+        };
+        let same = |a: &IntentRow, b: &IntentRow| {
+            !a.condition_id.is_empty()
+                && a.condition_id == b.condition_id
+                && a.outcome == b.outcome
+                && a.mode == b.mode
+                && a.side == b.side
+                && (a.size - b.size).abs() < 1e-9
+                && pulled(b)
+        };
+        let second = match (self.second, older.second) {
+            (Some(a), Some(b)) => same(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        second
+            && same(self.first, older.first)
+            && time(self.first)
+                .zip(time(older.first))
+                .is_some_and(|(a, b)| (a - b).num_minutes() < REPLACED_WITHIN_MINS)
+    }
 }
 
 /// Whether `a` and `b` are the two sides of one quote: the same market,
@@ -652,88 +699,124 @@ fn same_quote(a: &IntentRow, b: &IntentRow) -> bool {
 }
 
 /// `recent` (newest first) as the rows to show, `max` at most: a quote's two
-/// sides are one position and take one row.
+/// sides are one position and take one row, and an order that only moved to
+/// another price is part of the row of the one that replaced it.
 fn latest_rows(recent: &[IntentRow], max: usize) -> Vec<LatestRow<'_>> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<LatestRow> = Vec::new();
     let mut i = 0;
-    while i < recent.len() && rows.len() < max {
-        match recent.get(i + 1) {
+    while i < recent.len() {
+        let row = match recent.get(i + 1) {
             // The older of the two was asked for first.
-            Some(older) if same_quote(&recent[i], older) => {
-                rows.push(LatestRow {
-                    first: older,
-                    second: Some(&recent[i]),
-                });
-                i += 2;
-            }
-            _ => {
-                rows.push(LatestRow {
-                    first: &recent[i],
-                    second: None,
-                });
-                i += 1;
-            }
+            Some(older) if same_quote(&recent[i], older) => LatestRow {
+                first: older,
+                second: Some(&recent[i]),
+                was: None,
+            },
+            _ => LatestRow {
+                first: &recent[i],
+                second: None,
+                was: None,
+            },
+        };
+        i += 1 + row.second.is_some() as usize;
+        if let Some(newer) = rows.last_mut().filter(|newer| newer.replaced(&row)) {
+            newer.was.get_or_insert(row.first);
+        } else if rows.len() == max {
+            break;
+        } else {
+            rows.push(row);
         }
     }
     rows
 }
 
+/// What became of an order, as a word.
+fn verb(row: &IntentRow) -> &str {
+    let buy = row.side == "BUY";
+    match row.status.as_str() {
+        "resting" if buy => "bid",
+        "resting" => "offered",
+        "filled" | "partial" if buy => "bought",
+        "filled" | "partial" => "sold",
+        "cancelled" => "pulled",
+        "rejected" => "refused",
+        "unfilled" => "missed",
+        other => other,
+    }
+}
+
 fn status_color(status: &str) -> ratatui::style::Color {
     match status {
         "filled" | "partial" => theme::GREEN,
+        "resting" => theme::TEXT,
         "rejected" => theme::YELLOW,
         "unknown" => theme::ERROR,
         _ => theme::DIM,
     }
 }
 
-/// `row` on one line of `width` columns: when, mode, the order, what it is
-/// in, what became of it and why. The question gives way first, then the
-/// reason; neither ever takes a second line.
-fn latest_line(row: &LatestRow, width: usize) -> Line<'static> {
-    let text = Style::default().fg(theme::TEXT);
+/// `row` on one line of `width` columns: when, what became of the order, the
+/// order, its market and why. The market gives way first, then the reason;
+/// neither ever takes a second line. `mode` is the strategy's: an order of
+/// another says so.
+fn latest_line(row: &LatestRow, mode: Mode, width: usize) -> Line<'static> {
     let a = row.first;
     let chars = |s: &str| s.chars().count();
-    // "2026-11-12T16:06:31…" → "11-12 16:06", or "16:06" where room is short.
-    let when = if width >= 100 {
-        a.ts.get(5..16).unwrap_or(&a.ts).replace('T', " ")
-    } else {
-        a.ts.get(11..16).unwrap_or(&a.ts).to_string()
+    let at = chrono::DateTime::parse_from_rfc3339(&a.ts)
+        .map(|at| at.with_timezone(&chrono::Local))
+        .ok();
+    let when = match at {
+        Some(at) if width >= 90 => at.format("%m-%d %H:%M").to_string(),
+        Some(at) => at.format("%H:%M").to_string(),
+        None => "?".to_string(),
     };
-    let mut order = format!("{:<4} {:>7.2} @ {:.3}", a.side, a.size, a.limit_price);
-    let mut label = a.label.clone();
-    // What became of it, as (text, color) with " · " between.
-    let mut outcome: Vec<(String, ratatui::style::Color)> =
-        vec![(a.status.clone(), status_color(&a.status))];
-    let mut reason = a.reason.clone();
-    if let Some(b) = row.second {
-        let name = |r: &IntentRow| truncate(&r.outcome, OUTCOME_W);
-        order = format!("{order} {} / {:.3} {}", name(a), b.limit_price, name(b));
-        // An intent is labelled "question — outcome".
-        if let Some(question) = a.label.strip_suffix(&format!(" — {}", a.outcome)) {
-            label = question.to_string();
-        }
-        if a.status != b.status {
-            outcome = [a, b]
-                .iter()
-                .map(|r| (format!("{} {}", name(r), r.status), status_color(&r.status)))
-                .collect();
-        }
-        reason = match (&a.reason, &b.reason) {
-            (Some(x), Some(y)) if x != y => Some(format!("{}: {x} · {}: {y}", name(a), name(b))),
-            (x, y) => x.clone().or_else(|| y.clone()),
-        };
+    let size = format!("{:.2}", a.size);
+    let size = size.trim_end_matches('0').trim_end_matches('.');
+    let name = |r: &IntentRow| truncate(&r.outcome, OUTCOME_W);
+    // An intent is labelled "question — outcome"; the outcome is in the order.
+    let question = a.label.strip_suffix(&format!(" — {}", a.outcome));
+    let mut reasons: Vec<String> = Vec::new();
+    if a.mode != mode.as_str() {
+        reasons.push(a.mode.clone());
     }
+    if a.status == "partial" {
+        reasons.push("in part".into());
+    }
+    let mut order = match row.second {
+        Some(b) => {
+            if a.status != b.status {
+                reasons.push(format!("{} {}", name(b), verb(b)));
+            }
+            match (&a.reason, &b.reason) {
+                (Some(x), Some(y)) if x != y => {
+                    reasons.push(format!("{}: {x} · {}: {y}", name(a), name(b)))
+                }
+                (x, y) => reasons.extend(x.clone().or_else(|| y.clone())),
+            }
+            let (yes, no) = (a.limit_price, b.limit_price);
+            format!("{size} at {yes:.3} {} / {no:.3} {}", name(a), name(b))
+        }
+        None => {
+            reasons.extend(a.reason.clone());
+            let outcome = question.map_or(String::new(), |_| format!("{} ", name(a)));
+            format!("{size} {outcome}at {:.3}", a.limit_price)
+        }
+    };
+    if let Some(was) = row.was {
+        order += &format!(", was {:.3}", was.limit_price);
+    }
+    let label = question.unwrap_or(&a.label);
+    let reason = (!reasons.is_empty()).then(|| reasons.join(" · "));
 
-    let outcome_w: usize =
-        outcome.iter().map(|(s, _)| chars(s)).sum::<usize>() + 3 * (outcome.len() - 1);
-    // Indent, when, mode and order with their gaps, then the gap before the
-    // status; the label and the reason share what is left.
-    let fixed = 2 + chars(&when) + 2 + 5 + 2 + chars(&order) + 2 + 2 + outcome_w;
-    // One column stays free before the border.
+    let verb = match row.second {
+        Some(_) if a.status == "resting" => "quoted",
+        _ => verb(a),
+    };
+    let fixed = 2 + chars(&when) + 2 + 9 + chars(&order) + 2;
+    // One column stays free at the end.
     let room = width.saturating_sub(fixed + 1);
     // The question keeps this much before the reason is cut.
-    let keep = chars(&label).min(24);
+    let keep = chars(label).min(24);
     // A reason cut down to a few letters says nothing: whole, or a good
     // part of it, or not at all — and then the question has the room.
     let reason = reason.filter(|r| room.saturating_sub(keep + 3) >= chars(r).min(12));
@@ -742,28 +825,23 @@ fn latest_line(row: &LatestRow, width: usize) -> Line<'static> {
         .saturating_sub(reason_w)
         .max(keep.min(room))
         .max(8)
-        .min(chars(&label));
+        .min(chars(label).max(1));
     let reason_room = room.saturating_sub(label_w + 3);
 
+    let gone = a.status == "cancelled";
+    let body = Style::default().fg(if gone { theme::DIM } else { theme::TEXT });
     let mut spans = vec![
         Span::raw("  "),
         dim(format!("{when}  ")),
-        mode_span(
-            if a.mode == "live" {
-                Mode::Live
-            } else {
-                Mode::Paper
-            },
-            5,
+        Span::styled(
+            format!("{verb:<9}"),
+            Style::default().fg(status_color(&a.status)),
         ),
-        Span::styled(format!("  {order}  {}  ", truncate(&label, label_w)), text),
+        Span::styled(
+            format!("{order}  {}", truncate_middle(label, label_w)),
+            body,
+        ),
     ];
-    for (n, (status, color)) in outcome.into_iter().enumerate() {
-        if n > 0 {
-            spans.push(dim(" · "));
-        }
-        spans.push(Span::styled(status, Style::default().fg(color)));
-    }
     if let Some(reason) = reason {
         spans.push(dim(format!(" · {}", truncate(&reason, reason_room))));
     }
@@ -963,7 +1041,7 @@ mod tests {
 
         let mut app = app_with(Vec::new());
         let text = terminal_text(&mut app, 120, 30);
-        assert!(text.contains("Engine running"), "{text}");
+        assert!(!text.contains("Engine not running"), "{text}");
         assert!(text.contains("No strategies configured."));
         assert!(text.contains("Add a [[strategy]] to"));
 
@@ -981,17 +1059,47 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_mode_verdict_and_record() {
+    fn the_engines_state_shows_on_every_tab() {
+        let mut app = app_with(vec![test_report("a", Mode::Paper)]);
+        app.active_tab = Tab::Markets;
+        let bar = |app: &mut App| {
+            let text = terminal_text(app, 140, 30);
+            text.lines().next().unwrap().to_string()
+        };
+        assert!(bar(&mut app).contains("● engine "), "{}", bar(&mut app));
+        app.strategies.running = false;
+        assert!(bar(&mut app).contains("● engine stopped"));
+        app.strategies.runs_on = Some("poly".into());
+        assert!(bar(&mut app).contains("● engine on poly"));
+    }
+
+    #[test]
+    fn the_list_sets_real_money_apart_from_paper() {
         let mut proven = test_report("rabbit", Mode::Live);
         proven.stats = trail(40, 30, 39);
         proven.live = trail(3, 2, 2);
-        let mut app = app_with(vec![proven, test_report("cohort", Mode::Off)]);
+        let mut bets = test_report("bets", Mode::Paper);
+        bets.stats = trail(40, 30, 39);
+        // Listed live first, whatever the order of the config.
+        let mut app = app_with(vec![bets, proven, test_report("cohort", Mode::Off)]);
+        app.strategies.selected = 1;
         let text = terminal_text(&mut app, 140, 30);
-        let row = text.lines().find(|l| l.contains("▸ rabbit")).unwrap();
-        for cell in ["follow", "LIVE", "proven", "40", "98%", "+34.00", "-3.00"] {
-            assert!(row.contains(cell), "{cell} missing from {row}");
-        }
+        let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}\n{text}"));
+        assert!(at("REAL MONEY") < at("▌ rabbit") && at("▌ rabbit") < at("PAPER"));
+        assert!(at("PAPER") < at("  bets"));
+        // Each by the record of the money it trades.
+        let below = |name: &str| {
+            let mut lines = text.lines().skip_while(|l| !l.contains(name));
+            (lines.next().unwrap(), lines.next().unwrap())
+        };
+        let (row, doing) = below("▌ rabbit");
+        assert!(row.contains("-3.00"), "{row}");
+        assert!(doing.contains("67% of 3 won · too short"), "{doing}");
+        let (row, doing) = below("  bets");
+        assert!(row.contains("+34.00"), "{row}");
+        assert!(doing.contains("98% of 40 won · proven"), "{doing}");
         // The detail pane is the selected strategy's.
+        assert!(text.contains("rabbit   LIVE "), "{text}");
         assert!(
             text.contains("40 closed · 39 won · +34.00 USD on $200.00"),
             "{text}"
@@ -999,11 +1107,10 @@ mod tests {
         assert!(text.contains("$5 per order · 20 orders/day"));
         // Off strategies are hidden until asked for.
         assert!(!text.contains("cohort"), "{text}");
-        assert!(text.contains("· 1 off hidden"), "{text}");
+        assert!(text.contains("1 off hidden"), "{text}");
         app.strategies.show_off = true;
         let text = terminal_text(&mut app, 140, 30);
-        let row = text.lines().find(|l| l.contains("cohort")).unwrap();
-        assert!(row.contains("off") && row.contains("too short"), "{row}");
+        assert!(text.contains("  OFF ") && text.contains("cohort"), "{text}");
         assert!(!text.contains("off hidden"), "{text}");
     }
 
@@ -1011,7 +1118,6 @@ mod tests {
     fn only_off_strategies_left_says_how_to_show_them() {
         let mut app = app_with(vec![test_report("cohort", Mode::Off)]);
         let text = terminal_text(&mut app, 120, 30);
-        assert!(text.contains("· 1 off hidden"), "{text}");
         assert!(
             text.contains("Every strategy is off — press o to show them."),
             "{text}"
@@ -1019,26 +1125,44 @@ mod tests {
     }
 
     #[test]
-    fn the_table_keeps_its_core_columns_at_80_columns() {
-        let mut r = test_report("a-rather-long-strategy-name", Mode::Paper);
-        r.stats = trail(40, 30, 40);
-        let mut app = app_with(vec![r]);
-        for w in [80, 100, 140] {
-            let text = terminal_text(&mut app, w, 24);
-            let head = text.lines().find(|l| l.contains("STRATEGY")).unwrap();
-            for col in ["MODE", "VERDICT", "CLOSED", "PAPER P&L", "OPEN"] {
-                assert!(head.contains(col), "{w}: {col} missing from {head}");
-            }
-            let row = text.lines().find(|l| l.contains("▸ a-rather")).unwrap();
-            assert!(
-                row.contains("paper") && row.contains("+40.00"),
-                "{w}: {row}"
-            );
+    fn a_narrow_window_shows_one_strategy_and_its_place_in_the_list() {
+        let reports = vec![
+            test_report("a-rather-long-strategy-name", Mode::Paper),
+            test_report("second", Mode::Paper),
+            test_report("off", Mode::Off),
+        ];
+        let mut app = app_with(reports);
+        let text = terminal_text(&mut app, 80, 24);
+        assert!(
+            text.contains("‹ 1 of 2 ›  ↑↓ next strategy · 1 off hidden"),
+            "{text}"
+        );
+        assert!(
+            text.contains("a-rather-long-strategy-name  paper"),
+            "{text}"
+        );
+        app.strategies.step(true);
+        let text = terminal_text(&mut app, 80, 24);
+        assert!(text.contains("‹ 2 of 2 ›"), "{text}");
+        assert!(text.contains("  second  paper"), "{text}");
+    }
+
+    #[test]
+    fn the_selected_strategy_shows_in_a_list_longer_than_the_window() {
+        let reports: Vec<_> = (0..30)
+            .map(|n| test_report(&format!("strategy-{n:02}"), Mode::Paper))
+            .collect();
+        let mut app = app_with(reports);
+        for selected in [0, 15, 29] {
+            app.strategies.selected = selected;
+            let text = terminal_text(&mut app, 120, 24);
+            let row = format!("▌ strategy-{selected:02}");
+            assert!(text.contains(&row), "{row}\n{text}");
         }
     }
 
     #[test]
-    fn latest_intents_show_status_and_reason() {
+    fn latest_intents_show_what_became_of_them_and_why() {
         let mut r = test_report("rabbit", Mode::Paper);
         r.recent = vec![IntentRow {
             ts: "2026-11-12T16:06:31.856325+00:00".into(),
@@ -1053,15 +1177,28 @@ mod tests {
             outcome: "Yes".into(),
         }];
         let mut app = app_with(vec![r]);
-        let text = terminal_text(&mut app, 140, 30);
+        let text = terminal_text(&mut app, 160, 30);
         let row = text.lines().find(|l| l.contains("Fed hikes")).unwrap();
-        assert!(row.contains("11-12 16:06"), "{row}");
-        assert!(row.contains("BUY    10.00 @ 0.750"), "{row}");
-        // The reason follows the status on the order's own line.
+        // In local time.
+        let at = local("2026-11-12T16:06:31Z");
         assert!(
-            row.contains("Fed hikes  rejected · order $7.50 exceeds the per-order cap $5.00"),
+            row.contains(&format!(
+                "{at}  refused  10 at 0.750  Fed hikes · order $7.50 exceeds the per-order cap \
+                 $5.00"
+            )),
             "{row}"
         );
+        // An order of the strategy's other mode says so.
+        app.strategies.reports[0].recent[0].mode = "live".into();
+        let text = terminal_text(&mut app, 160, 30);
+        assert!(text.contains("Fed hikes · live · order $7.50"), "{text}");
+    }
+
+    fn local(ts: &str) -> String {
+        let at: chrono::DateTime<chrono::Utc> = ts.parse().unwrap();
+        at.with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string()
     }
 
     /// An intent of a quote in market `id`, `secs` seconds into 19:52.
@@ -1092,67 +1229,99 @@ mod tests {
     }
 
     fn latest_text_at(recent: Vec<IntentRow>, w: u16, h: u16) -> Vec<String> {
-        let mut r = test_report("quotes", Mode::Paper);
-        r.recent = recent;
-        let mut app = app_with(vec![r]);
-        let text = terminal_text(&mut app, w, h);
+        let text = terminal_text(&mut app_with_recent(recent), w, h);
+        let heading = text.lines().find(|l| l.contains("ACTIVITY")).unwrap();
+        let from = heading.chars().take_while(|c| *c != 'A').count();
         text.lines()
-            .skip_while(|l| !l.contains("Latest orders it asked for"))
+            .skip_while(|l| !l.contains("ACTIVITY"))
             .skip(1)
-            .take_while(|l| l.contains("BUY") || l.contains("no longer"))
-            .map(str::to_string)
+            .map(|l| l.chars().skip(from).collect::<String>())
+            .take_while(|l| l.contains(" at 0."))
             .collect()
     }
 
     #[test]
     fn the_two_sides_of_a_quote_take_one_row_at_every_width() {
-        // Newest first, as the ledger hands them over: a requote at 19:52:40
-        // over the pair of 19:52:10, which it cancelled.
+        // Newest first, as the ledger hands them over.
         let recent = vec![
             quote("Lutnick", "No", 0.37, 40, "resting"),
             quote("Lutnick", "Yes", 0.57, 40, "resting"),
-            quote("Lutnick", "No", 0.47, 10, "cancelled"),
-            quote("Lutnick", "Yes", 0.47, 10, "cancelled"),
         ];
-        for w in [80, 100, 140] {
+        for w in [80, 100, 140, 160] {
             let rows = latest_text(recent.clone(), w);
-            assert_eq!(rows.len(), 2, "{w}: {rows:#?}");
+            assert_eq!(rows.len(), 1, "{w}: {rows:#?}");
             assert!(
-                rows[0].contains("BUY    50.00 @ 0.570 Yes / 0.370 No"),
+                rows[0].contains("quoted   50 at 0.570 Yes / 0.370 No  Will"),
                 "{w}: {}",
                 rows[0]
             );
-            assert!(rows[0].contains("  resting"), "{w}: {}", rows[0]);
-            assert!(
-                rows[1].contains("BUY    50.00 @ 0.470 Yes / 0.470 No"),
-                "{w}: {}",
-                rows[1]
-            );
-            assert!(rows[1].contains("  cancelled"), "{w}: {}", rows[1]);
             // The outcome is in the order, not repeated after the question.
             assert!(!rows[0].contains("— Yes") && !rows[0].contains("— No"));
         }
-        // With room, the question is whole and the reason follows the status.
         let wide = latest_text(recent, 160);
+        let at = local("2026-11-12T19:52:40Z");
+        assert!(wide[0].starts_with(&at), "{}", wide[0]);
+        assert!(wide[0].contains("before 2029?"), "{}", wide[0]);
+    }
+
+    #[test]
+    fn a_quote_that_only_moved_is_one_row_with_its_last_price() {
+        let pair = |yes, no, secs, status| {
+            [
+                quote("Lutnick", "No", no, secs, status),
+                quote("Lutnick", "Yes", yes, secs, status),
+            ]
+        };
+        // Moved twice: it was at 0.470 before.
+        let recent = [
+            pair(0.57, 0.37, 40, "resting"),
+            pair(0.47, 0.47, 20, "cancelled"),
+            pair(0.45, 0.49, 0, "cancelled"),
+        ]
+        .concat();
+        let rows = latest_text(recent.clone(), 160);
+        assert_eq!(rows.len(), 1, "{rows:#?}");
         assert!(
-            wide[1].contains("before 2029?  cancelled · no longer quoted"),
+            rows[0].contains("0.570 Yes / 0.370 No, was 0.470"),
             "{}",
-            wide[1]
+            rows[0]
         );
-        assert!(wide[0].contains("11-12 19:52"), "{}", wide[0]);
+
+        // Pulled for a reason of its own, it stays a row.
+        let mut pulled = recent.clone();
+        for side in &mut pulled[2..4] {
+            side.reason = Some("guard: a trade at 0.140".into());
+        }
+        let rows = latest_text(pulled, 160);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert!(rows[1].contains("pulled"), "{}", rows[1]);
+        assert!(rows[1].contains("guard: a trade at"), "{}", rows[1]);
+
+        // So does one pulled long before, and one of another market.
+        let mut old = recent.clone();
+        for side in &mut old[2..] {
+            side.ts = side.ts.replace("T19:52", "T18:52");
+        }
+        assert_eq!(latest_text(old, 160).len(), 2);
+        let mut other = recent;
+        for side in &mut other[2..] {
+            side.condition_id = "Rubio".into();
+        }
+        assert_eq!(latest_text(other, 160).len(), 2);
     }
 
     #[test]
     fn sides_that_fared_differently_are_each_named() {
         let mut refused = quote("Lutnick", "No", 0.37, 40, "rejected");
-        refused.reason = Some("strategy exposure $9.40 + $9.40 exceeds the cap $10.00".into());
+        refused.reason = Some("exposure over the cap $10.00".into());
         let rows = latest_text(
             vec![refused, quote("Lutnick", "Yes", 0.57, 40, "resting")],
-            160,
+            180,
         );
         assert_eq!(rows.len(), 1, "{rows:#?}");
         assert!(
-            rows[0].contains("Yes resting · No rejected · strategy exposure"),
+            rows[0].contains("quoted ")
+                && rows[0].contains("No refused · exposure over the cap $10.00"),
             "{}",
             rows[0]
         );
@@ -1162,7 +1331,7 @@ mod tests {
     fn only_the_two_sides_of_one_quote_are_merged() {
         // Two markets quoted in the same tick, and a lone order.
         let mut alone = quote("Bessent", "Yes", 0.60, 5, "filled");
-        alone.label = "Bessent out?".into();
+        alone.label = "Bessent out? — Yes".into();
         let rows = latest_text(
             vec![
                 quote("Rubio", "No", 0.26, 41, "resting"),
@@ -1171,24 +1340,16 @@ mod tests {
                 quote("Lutnick", "Yes", 0.57, 40, "resting"),
                 alone,
             ],
-            140,
+            160,
         );
         assert_eq!(rows.len(), 3, "{rows:#?}");
-        assert!(
-            rows[0].contains("0.640 Yes / 0.260 No  Will Rubio"),
-            "{}",
-            rows[0]
-        );
-        assert!(
-            rows[1].contains("0.570 Yes / 0.370 No  Will Lutnick"),
-            "{}",
-            rows[1]
-        );
-        assert!(
-            rows[2].contains("BUY    50.00 @ 0.600  Bessent out?  filled"),
-            "{}",
-            rows[2]
-        );
+        for (row, expected) in rows.iter().zip([
+            "0.640 Yes / 0.260 No  Will Rubio",
+            "0.570 Yes / 0.370 No  Will Lutnick",
+            "bought   50 Yes at 0.600  Bessent out?",
+        ]) {
+            assert!(row.contains(expected), "{row}");
+        }
         // The same market on a later tick is another quote, not the other side.
         let rows = latest_text(
             vec![
@@ -1212,20 +1373,18 @@ mod tests {
             })
             .collect();
         for w in [80u16, 100, 140] {
-            // A taller terminal shows more of them, down to the border.
+            // A taller terminal shows more of them, down to the status bar.
             let short = latest_text_at(recent.clone(), w, 30).len();
-            let tall = latest_text_at(recent.clone(), w, 50);
+            let tall = latest_text_at(recent.clone(), w, 45);
             assert!(short >= 8, "{w}: {short}");
-            assert_eq!(tall.len(), short + 20, "{w}");
-            let text = terminal_text(&mut app_with_recent(recent.clone()), w, 50);
-            let last = text.lines().rev().find(|l| l.contains('│')).unwrap();
-            assert!(last.contains("BUY"), "{w}: {last}");
-            let rows = tall;
-            for row in &rows {
-                assert!(row.contains("cancelled"), "{w}: {row}");
-                // Inside the pane's border, with nothing cut off by it.
-                assert!(row.trim_end().ends_with('│'), "{w}: {row}");
-                assert!(row.chars().count() <= w as usize, "{w}: {row}");
+            assert_eq!(tall.len(), short + 15, "{w}");
+            let text = terminal_text(&mut app_with_recent(recent.clone()), w, 45);
+            let last = text.lines().nth(43).unwrap();
+            assert!(last.contains("pulled"), "{w}: {last}");
+            for row in &tall {
+                assert!(row.contains("pulled   50 at 0.570 Yes"), "{w}: {row}");
+                // Free of the window's edge, so nothing is cut off by it.
+                assert!(row.ends_with(' '), "{w}: {row:?}");
             }
         }
     }
@@ -1262,8 +1421,8 @@ mod tests {
             "{text}"
         );
         // The record itself is untouched by it.
-        let row = text.lines().find(|l| l.contains("▸ quotes")).unwrap();
-        assert!(row.contains("too short") && row.contains("+0.00"), "{row}");
+        let row = text.lines().find(|l| l.contains("▌ quotes")).unwrap();
+        assert!(row.contains("+0.00"), "{row}");
     }
 
     #[test]
@@ -1321,35 +1480,28 @@ mod tests {
     #[test]
     fn a_live_rewards_strategy_has_a_row_and_a_panel_of_its_own() {
         let mut app = app_with_a_pilot();
-        for (width, status, live_col) in [(80, 30, true), (140, 51, true), (72, 30, false)] {
+        for width in [80, 100, 140] {
             let text = terminal_text(&mut app, width, 40);
-            let line = |part: &str| text.lines().find(|l| l.contains(part)).unwrap();
-            // What it does stands where others show a betting record, and
-            // the money columns stay in line with theirs.
-            let at = |row: &str, part: &str| {
-                let byte = row.find(part).unwrap_or_else(|| panic!("{part}\n{text}"));
-                row[..byte].chars().count()
-            };
-            let (head, row) = (line("STRATEGY"), line("▸ pilot"));
-            let doing = "quoting 1 · $0.13 of $1 today";
-            assert_eq!(at(row, doing), at(head, "VERDICT"), "{text}");
-            assert_eq!(at(row, "$18.60") + 6, at(head, "OPEN") + 4, "{text}");
-            if live_col {
-                // Rewards paid and fills, together.
-                assert_eq!(at(row, "-4.43") + 5, at(head, "LIVE P&L") + 8, "{text}");
-                let gap = at(head, "LIVE P&L") - at(head, "VERDICT");
-                assert_eq!(gap, status + 2, "{text}");
+            if width >= LIST_FROM {
+                // What it does stands where others show a betting record, and
+                // its P&L is rewards paid and fills together.
+                let mut lines = text.lines().skip_while(|l| !l.contains("▌ pilot"));
+                assert!(lines.next().unwrap().contains("-4.43"), "{text}");
+                let doing = lines.next().unwrap();
+                assert!(doing.contains("quoting 1 · $1.12/day"), "{text}");
             }
-            let other = line("  bets");
-            assert_eq!(at(other, "too short"), at(head, "VERDICT"), "{text}");
-
-            assert!(
-                text.contains("Now     quoting 1 market · $1.12/day"),
-                "{text}"
-            );
-            assert!(text.contains("$1.12/day  4.0% of $28/day  Dune?"), "{text}");
-            assert!(text.contains("Today   $0.13 estimated"), "{text}");
-            assert!(text.contains("Latest orders it asked for (UTC)"), "{text}");
+            for part in [
+                "pilot   LIVE   quoting 1 market · $1.12/day",
+                "Today   $0.13 of $1.00",
+                "QUOTING",
+                "ACTIVITY",
+            ] {
+                assert!(text.contains(part), "{part}\n{text}");
+            }
+            let quoted = text.lines().find(|l| l.contains("Dune?")).unwrap();
+            for cell in ["$1.12", "4.0%", "$28"] {
+                assert!(quoted.contains(cell), "{quoted}");
+            }
             for gone in ["Paper  ", "Payout", "Limits", "its own estimate"] {
                 assert!(!text.contains(gone), "{gone}\n{text}");
             }
@@ -1359,21 +1511,23 @@ mod tests {
     #[test]
     fn a_pilots_row_says_what_keeps_it_from_quoting() {
         let mut app = app_with_a_pilot();
+        // Its row and the one under it, without the pane beside them.
         let row = |app: &mut App| {
             let text = terminal_text(app, 100, 30);
-            text.lines()
-                .find(|l| l.contains("▸ pilot"))
-                .unwrap()
-                .to_string()
+            let lines = text.lines().skip_while(|l| !l.contains("▌ pilot"));
+            lines
+                .take(2)
+                .map(|l| l.chars().take(33).collect::<String>())
+                .collect::<String>()
         };
         // The payouts not read, what it made is not known.
         let paid = app.strategies.rewards_paid.take();
         let unread = row(&mut app);
-        assert!(unread.contains("—   $18.60"), "{unread}");
+        assert!(unread.contains(" — "), "{unread}");
         app.strategies.rewards_paid = paid;
 
         app.strategies.running = false;
-        assert!(row(&mut app).contains("stopped · $0.13 of $1 today"));
+        assert!(row(&mut app).contains("stopped"));
         app.strategies.running = true;
 
         let live = |app: &mut App| app.strategies.reports[0].live_rewards.clone().unwrap();
@@ -1381,7 +1535,7 @@ mod tests {
         idle.quoting.clear();
         idle.committed = 0.0;
         app.strategies.reports[0].live_rewards = Some(idle.clone());
-        assert!(row(&mut app).contains("idle · $0.13 of $1 today"));
+        assert!(row(&mut app).contains("idle"));
 
         idle.held = vec![Held {
             token_id: "t".into(),
@@ -1394,22 +1548,19 @@ mod tests {
         }];
         app.strategies.reports[0].live_rewards = Some(idle.clone());
         let holding = row(&mut app);
-        assert!(
-            holding.contains("holding 1 · $0.13 of $1 today"),
-            "{holding}"
-        );
-        assert!(holding.contains("-4.43    $2.80"), "{holding}");
+        assert!(holding.contains("holding 1"), "{holding}");
+        assert!(holding.contains("-4.43"), "{holding}");
 
         idle.held.clear();
         app.strategies.reports[0].live_rewards = Some(idle);
         app.strategies.reports[0].live_today = 1.61;
-        assert!(row(&mut app).contains("done · $1.61 today"));
+        assert!(row(&mut app).contains("done for today"));
 
         // Taken off live trading, it is a strategy like any other.
         app.strategies.reports[0].mode = Mode::Paper;
         let text = terminal_text(&mut app, 100, 30);
         assert!(text.contains("Limits  "), "{text}");
-        assert!(row(&mut app).contains("too short"));
+        assert!(row(&mut app).contains("nothing closed yet"));
     }
 
     #[test]
@@ -1506,7 +1657,7 @@ mod tests {
         ];
         r.upcoming_at = Some(chrono::Utc::now().to_rfc3339());
         let mut app = app_with(vec![r]);
-        let text = terminal_text(&mut app, 140, 40);
+        let text = terminal_text(&mut app, 160, 40);
         let bayern = chrono::DateTime::from_timestamp(now + 86_400 - 3600, 0)
             .unwrap()
             .with_timezone(&chrono::Local)

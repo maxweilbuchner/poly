@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -13,7 +13,7 @@ use super::{
         alerts, analytics, balance, detail, markets, order, positions, setup, strategies, viewer,
     },
     theme,
-    widgets::{status_bar, tab_bar},
+    widgets::{account_strip, status_bar, tab_bar},
     App, DateFilter, ProbFilter, Screen, SortMode, Tab, VolumeFilter,
 };
 
@@ -24,20 +24,32 @@ pub fn render(f: &mut Frame, app: &mut App) {
         f.area(),
     );
 
-    let area = f.area().inner(Margin {
-        horizontal: 2,
-        vertical: 1,
-    });
-
-    // Three-row layout: tab bar / content / status bar
-    let chunks = Layout::vertical([
+    // Tab bar / account strip / rule / content / status bar
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(1),
     ])
-    .split(area);
+    .split(f.area());
 
-    tab_bar::render(f, chunks[0], app);
+    tab_bar::render(f, rows[0], app);
+    account_strip::render(f, rows[1], app);
+    f.render_widget(
+        Block::new()
+            .borders(Borders::TOP)
+            .border_style(Style::default().fg(theme::BORDER)),
+        rows[2],
+    );
+    let chunks = [
+        rows[0],
+        rows[3].inner(Margin {
+            horizontal: 1,
+            vertical: 0,
+        }),
+        rows[4],
+    ];
     status_bar::render(f, chunks[2], app);
 
     // Render content based on active tab.
@@ -1065,34 +1077,32 @@ mod tests {
         let mut app = test_app();
         let text = screen_text(&mut app, 120, 40);
         assert!(
-            !text.contains("● list"),
+            !text.contains("● prices"),
             "no indicator before the feed starts:\n{text}"
         );
 
         app.list_ws_connected = Some(true);
         app.user_ws_connected = true;
         let text = screen_text(&mut app, 120, 40);
-        assert!(text.contains("● list live  ● user live"), "{text}");
+        assert!(text.contains("● prices  ● orders"), "{text}");
         assert!(!text.contains("prices from last reload"), "{text}");
-        // Too narrow for both: "live" gives way so the tab labels stay whole.
+        // No room beside the tabs: they stay whole, and what is fine goes.
         let text = screen_text(&mut app, 80, 24);
-        assert!(!text.contains("● list"), "{text}");
-        assert!(
-            text.contains("5 Viewer") && text.contains("● user live"),
-            "{text}"
-        );
+        assert!(text.contains("6 Strategies"), "{text}");
+        assert!(!text.contains("● prices"), "{text}");
 
         app.list_ws_connected = Some(false);
+        let text = screen_text(&mut app, 120, 40);
+        assert!(text.contains("● prices stale"), "{text}");
         for (w, h) in [(120, 40), (80, 24)] {
             let text = screen_text(&mut app, w, h);
-            assert!(text.contains("● list stale"), "{text}");
             assert!(text.contains("prices from last reload"), "{text}");
         }
 
         // Tabs whose rows the feed doesn't price don't show it.
         app.active_tab = Tab::Balance;
         let text = screen_text(&mut app, 120, 40);
-        assert!(!text.contains("● list"), "{text}");
+        assert!(!text.contains("● prices"), "{text}");
     }
 
     /// Every page of the help overlay at `w`x`h`, paging down to the end.
@@ -1187,7 +1197,7 @@ mod tests {
             app.screen_stack.push(Screen::MarketDetail);
             for (w, h) in [(80u16, 24u16), (140, 42)] {
                 let rows = screen_rows(&mut app, w, h);
-                let status = &rows[h as usize - 2];
+                let status = &rows[h as usize - 1];
                 assert!(
                     status.contains("←→ outcome") && status.contains("b buy"),
                     "{tab:?} {w}x{h}: {status}"
@@ -1209,7 +1219,7 @@ mod tests {
             app.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
             app.screen_stack.push(Screen::MarketDetail);
             let rows = screen_rows(&mut app, 140, 42);
-            let status = &rows[40];
+            let status = &rows[41];
             assert!(status.contains("loading market…"), "{tab:?}: {status}");
         }
     }
@@ -1388,7 +1398,7 @@ mod tests {
             app.positions_focus_orders = focus;
             app.positions_show_history = history;
             let rows = screen_rows(&mut app, 80, 24);
-            let bar = &rows[22];
+            let bar = &rows[23];
             for hint in hints.into_iter().chain(["? help"]) {
                 assert!(bar.contains(hint), "missing {hint:?}: {bar}");
             }
@@ -1399,7 +1409,7 @@ mod tests {
     fn strategies_hints_fit_80_columns() {
         let mut app = test_app();
         app.active_tab = Tab::Strategies;
-        let bar = &screen_rows(&mut app, 80, 24)[22];
+        let bar = &screen_rows(&mut app, 80, 24)[23];
         for hint in ["m mode", "K stop live", "o show off", "q menu"] {
             assert!(bar.contains(hint), "missing {hint:?}: {bar}");
         }
@@ -1495,14 +1505,14 @@ mod tests {
             let mut app = test_app();
             app.active_tab = tab.clone();
             let rows = screen_rows(&mut app, 80, 24);
-            assert!(rows[22].contains(": commands"), "{tab:?}: {}", rows[22]);
-            assert!(rows[22].contains("q menu"), "{tab:?}: {}", rows[22]);
+            assert!(rows[23].contains(": commands"), "{tab:?}: {}", rows[23]);
+            assert!(rows[23].contains("q menu"), "{tab:?}: {}", rows[23]);
         }
         // At 80x24 the help overlay itself covers the status bar.
         let mut app = test_app();
         app.screen_stack.push(Screen::Help);
         let rows = screen_rows(&mut app, 140, 42);
-        assert!(rows[40].contains(": commands"), "{}", rows[40]);
+        assert!(rows[41].contains(": commands"), "{}", rows[41]);
     }
 
     #[test]

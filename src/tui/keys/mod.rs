@@ -287,27 +287,7 @@ pub(super) fn handle_mouse(
         }
         MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Down(MouseButton::Left) => {
             if mouse.row == 0 && matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
-                // Tab bar clicked. Layout (each labelled span includes its
-                // own leading + trailing space, separators take 1 col):
-                // " 1 Markets │ 2 Positions │ 3 Balance │ 4 Analytics │ 5 Viewer │ 6 Strategies "
-                //  0         1         2         3         4         5         6         7
-                //  012345678901234567890123456789012345678901234567890123456789012345678901234567
-                let c = mouse.column;
-                let new_tab = if (1..=11).contains(&c) {
-                    Some(Tab::Markets)
-                } else if (13..=25).contains(&c) {
-                    Some(Tab::Positions)
-                } else if (27..=37).contains(&c) {
-                    Some(Tab::Balance)
-                } else if (39..=51).contains(&c) {
-                    Some(Tab::Analytics)
-                } else if (53..=62).contains(&c) {
-                    Some(Tab::Viewer)
-                } else if (64..=77).contains(&c) {
-                    Some(Tab::Strategies)
-                } else {
-                    None
-                };
+                let new_tab = crate::tui::widgets::tab_bar::tab_at(mouse.column as usize);
 
                 if let Some(t) = new_tab {
                     switch_tab(app, t, client, tx);

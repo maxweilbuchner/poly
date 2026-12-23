@@ -1804,7 +1804,7 @@ mod tests {
         }
     }
 
-    // At 80×24 the tab spans rows 2-21: summary 2-6, panels from row 7 on.
+    // At 80×24 the tab spans rows 3-22: summary 3-7, panels from row 8 on.
 
     // protects: every open order is visible when Positions has few rows;
     // fails_when: Orders keeps a fixed slot that hides the 2nd and 3rd order;
@@ -1817,7 +1817,7 @@ mod tests {
             .collect();
         let rows = window_rows(&mut app, 80, 24);
         let text = rows.join("\n");
-        assert!(rows[12].contains("Open Orders"), "{text}");
+        assert!(rows[13].contains("Open Orders"), "{text}");
         for cell in [
             "Order market 1",
             "Order market 2",
@@ -1844,8 +1844,8 @@ mod tests {
             .collect();
         let rows = window_rows(&mut app, 80, 24);
         let text = rows.join("\n");
-        assert!(rows[19].contains("Open Orders"), "{text}");
-        assert!(rows[20].contains("No open orders."), "{text}");
+        assert!(rows[20].contains("Open Orders"), "{text}");
+        assert!(rows[21].contains("No open orders."), "{text}");
         let listed = rows
             .iter()
             .filter(|r| r.contains("Position market"))
@@ -1863,9 +1863,9 @@ mod tests {
         app.fills = vec![one; 200];
         let rows = window_rows(&mut app, 80, 24);
         let text = rows.join("\n");
-        assert!(rows[7].contains("Positions"), "{text}");
-        assert!(rows[9].contains("Brisbane 3"), "{text}");
-        assert!(rows[11].contains("History"), "{text}");
+        assert!(rows[8].contains("Positions"), "{text}");
+        assert!(rows[10].contains("Brisbane 3"), "{text}");
+        assert!(rows[12].contains("History"), "{text}");
     }
 
     // protects: while loading both panels show it, split 50/50; fails_when:
@@ -1876,9 +1876,9 @@ mod tests {
         app.loading = true;
         let rows = window_rows(&mut app, 80, 24);
         let text = rows.join("\n");
-        assert!(rows[7].contains("Positions"), "{text}");
-        assert!(rows[8].contains("Loading…"), "{text}");
-        assert!(rows[15].contains("Open Orders"), "{text}");
-        assert!(rows[16].contains("Loading…"), "{text}");
+        assert!(rows[8].contains("Positions"), "{text}");
+        assert!(rows[9].contains("Loading…"), "{text}");
+        assert!(rows[16].contains("Open Orders"), "{text}");
+        assert!(rows[17].contains("Loading…"), "{text}");
     }
 }

@@ -15,6 +15,7 @@ pub mod screens {
 }
 
 pub mod widgets {
+    pub mod account_strip;
     pub mod order_book;
     pub mod status_bar;
     pub mod tab_bar;
@@ -216,6 +217,7 @@ async fn run_app(
     tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
     tasks::spawn_load_history(Arc::clone(&client), tx.clone());
     tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
+    tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
     tasks::request_analytics(&mut app, &tx, &client);
 
     // Run the strategy engine while the TUI is open, unless `poly engine run`
