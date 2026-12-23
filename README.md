@@ -62,11 +62,9 @@ Running `poly` with no subcommand opens the interactive dashboard.
 | Tab | Key | Description |
 |---|---|---|
 | Markets | `1` | Browse, search, filter, and star markets |
-| Positions | `2` | View open positions, orders and trade history with realized P&L, close/cancel/redeem |
-| Balance | `3` | Cash, positions (at the best bid), net worth and its change over 1d/7d/30d, plus a net-worth chart (1d/1w/1m/all) |
-| Analytics | `4` | What the hourly market snapshots have collected, and how often markets at each price resolved YES |
-| Viewer | `5` | Browse any wallet's portfolio by address |
-| Strategies | `6` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders; for a live `rewards` strategy, what it quotes now and how each day went |
+| Portfolio | `2` | Net worth with its change over 1d/7d/30d and a chart, positions, open orders and trade history; close, cancel, amend, redeem |
+| Strategies | `3` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders; for a live `rewards` strategy, what it quotes now and how each day went |
+| Research | `4` | Any wallet's portfolio by address, and what the hourly market snapshots have collected (`Tab` switches) |
 
 Prices on the Markets rows around the selection, on starred markets and on held positions update live from Polymarket's market feed; a list sorted by probability re-orders every couple of seconds as they move (not while you are moving the selection), keeping the cursor on its market. The tab bar shows `● prices` while it is connected and `● prices stale` when it is down — the list then shows prices from its last reload (about once a minute) until the feed reconnects.
 
@@ -79,8 +77,8 @@ The line under the tabs shows your account on every tab: net worth, cash, the ca
 - `?` shows every key of every screen, from the same list; it scrolls with `↑↓` / `PgUp`/`PgDn`
 
 **Navigation**
-- `1`–`6` switch tabs (from market detail, the open tab's digit goes back to its list), `Tab` cycles tabs/panels
-- `/` jumps to Markets search from every tab but Viewer, where it enters an address, and from market detail
+- `1`–`4` switch tabs (from market detail, the open tab's digit goes back to its list), `Tab` moves on within a tab, or to the next one
+- `/` jumps to Markets search from every tab but Research's wallets, where it enters an address, and from market detail
 - `↑↓` / `jk` navigate lists, `Enter` opens detail
 - `q` opens the menu (`q` or `y` again quits, `Esc` cancels), `?` opens help, `Esc` goes back, `Ctrl+C` force quits
 - While an error shows in the status bar, `c` copies it — except while you are typing, where `c` is the letter
@@ -99,7 +97,7 @@ The line under the tabs shows your account on every tab: net worth, cash, the ca
 - `b` buy, `s` sell, `c` copy the market link, `o` open the market on polymarket.com
 - `a` set a price alert on the selected outcome: `>0.65`, `<0.40`, or a bare `0.65` (above or below, whichever side of the current price it is on). It fires once, when the price reaches the level — status-bar message plus terminal bell — and is then kept as triggered; a level the price is already past is refused. Alerts survive restarts and their markets stay priced live while off screen. `A` lists them
 - `e` rules — the full description in a scrollable overlay (`↑↓` / `jk`, `PgUp`/`PgDn`, `Esc` closes)
-- `E` amend one of your resting orders in this market, as `e` does on the Open Orders panel. With one order the order form opens on it; with several a picker lists them (side, outcome, unfilled size @ price — `↑↓` / `jk` select, `Enter` amends, `Esc` closes). Leaving the form, or placing the amendment, returns to market detail
+- `E` amend one of your resting orders in this market, as `e` does on Portfolio's open orders. With one order the order form opens on it; with several a picker lists them (side, outcome, unfilled size @ price — `↑↓` / `jk` select, `Enter` amends, `Esc` closes). Leaving the form, or placing the amendment, returns to market detail
 - `v` select mode — releases the mouse to the terminal so text can be selected and copied natively. The screen stops updating while it is on so a selection isn't wiped by live prices, and scrolling doesn't change the outcome; press `v` again or navigate away to restore
 
 **Order Entry**
@@ -113,25 +111,21 @@ The line under the tabs shows your account on every tab: net worth, cash, the ca
 - Market orders, and limit orders priced at or through the other side of the book, fill at once: `Enter` first shows a confirmation with the estimated average and worst fill price, the number of book levels and the total cost. `y`/`Enter` sends, `Esc` goes back to the form
 - A market order is sent fill-or-kill at the deepest book level needed to fill its whole size, so it can take more than the best level. It is refused, with the reason, when the book cannot fill the size or when that level is more than `[tui] market_max_slippage` (default 0.02 = 2¢) from the best price. The price is taken from the book again when you confirm; if it got worse in the meantime the confirmation shows the new price and asks once more
 
-**Positions**
+**Portfolio**
+- `Tab` moves the keys between the positions and the orders. While they are on the positions, the two buys of a two-sided quote share a row (`Yes+No`, `.85 / .09`); on the orders each has its own. What a live strategy holds or quotes carries its name
+- `t` chart range (1d → 1w → 1m → all). The changes beside net worth include deposits and withdrawals. The line under it has the P&L of open positions, everything realized so far, and when the money held comes back
 - `b`/`s` buy more / sell, `x` close at market — priced like a market order: the whole position, fill-or-kill, down to the deepest bid it needs and within `market_max_slippage`
 - `c` cancel the highlighted order, `C` cancel all orders — both ask for confirmation
 - `e` amend the highlighted open order: the order form opens with its side, price and unfilled size, and `Enter` cancels the order and places the edited one. If the cancel fails nothing is placed; if the new order fails after the cancel, the status bar keeps saying that the order is cancelled and nothing replaced it. An amendment that would fill at once asks for confirmation like any other order, unchanged price and size do nothing, and a dry run only says what it would do
-- `R` redeem resolved position, `A` redeem all redeemable (won Protocol V2 holdings show `[auto]`: Polymarket redeems them itself)
-- `h` switch the bottom panel between open orders and trade history (latest 200 fills)
-- `l` show or hide settled losses (resolved against you, nothing to redeem); hidden by default, the panel title counts them, and the choice is remembered
-
-**Balance**
-- `t` chart range (1d → 1w → 1m → all), `r` refresh balance
-
-**Analytics**
-- `p` pull market snapshot, `r` recompute
-- `c` copy DB path, `o` open data folder
-
-**Viewer**
-- `/` enter address, `Enter` submit, `Esc` cancel
-- `↑↓` / `jk` navigate positions, `Enter` open market detail
+- `R` redeem a position marked `WON`, `A` redeem all (won Protocol V2 holdings show `won, auto`: Polymarket redeems them itself)
+- `h` switch between open orders and the whole trade history (latest 200 fills); a tall window shows the latest fills under the orders too
+- `l` show or hide settled losses (resolved against you, nothing to redeem) and leftovers (under 5 shares worth less than 1¢); hidden by default, a line under the positions counts them, and the choice is remembered
 - `r` refresh
+
+**Research**
+- `Tab` switches between wallets and market snapshots
+- Wallets: `/` enter address, `Enter` submit, `Esc` cancel; `↑↓` / `jk` navigate positions, `Enter` open market detail, `r` refresh
+- Snapshots: `p` pull market snapshot, `r` recompute, `c` copy DB path, `o` open data folder
 
 **Strategies**
 - `↑↓` / `jk` select a strategy. The list sets those trading real money apart from those on paper, each with its P&L; under 100 columns it shrinks to one line (`‹ 1 of 3 ›`). The pane shows the selected one's paper and live record, its limits and what became of its latest orders in local time, with the reason for each one that was refused; an order that only moved to another price is one row ("was 0.430"). A live `rewards` strategy has a pane of its own (see [Trading strategies](#trading-strategies))
@@ -207,13 +201,13 @@ poly --log-file                            # enable structured logging
 
 ### Collecting snapshots in the background
 
-The hourly market snapshots behind the Analytics tab are normally taken while the TUI is open. Each one records every open market that traded in the last 24 hours. `poly collect` takes them without it, into the same database, and prints one line per run:
+The hourly market snapshots behind the Research tab are normally taken while the TUI is open. Each one records every open market that traded in the last 24 hours. `poly collect` takes them without it, into the same database, and prints one line per run:
 
 ```
 2026-11-10 14:00:41  snapshot: 9812 markets, 14 new resolutions, 38.2s
 ```
 
-`poly collect` keeps running and snapshots every hour (`--interval-mins` changes that). `poly collect --once` takes one snapshot and exits, non-zero if it failed. The TUI and the collector can run at the same time: whichever starts an hour's snapshot second skips it, and the Analytics tab shows the collector's run as its last pull.
+`poly collect` keeps running and snapshots every hour (`--interval-mins` changes that). `poly collect --once` takes one snapshot and exits, non-zero if it failed. The TUI and the collector can run at the same time: whichever starts an hour's snapshot second skips it, and the Research tab shows the collector's run as its last pull.
 
 To run it hourly under launchd on macOS, save this as `~/Library/LaunchAgents/com.poly.collect.plist` (with your own home directory in the paths) and load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.poly.collect.plist`:
 
@@ -327,7 +321,7 @@ The ledger is `engine.db` in the data folder, and every proposed order is kept t
 id = "my-book"
 kind = "follow"
 [strategy.params]
-wallets = ["0x…"]               # proxy-wallet addresses (the Viewer tab takes the same)
+wallets = ["0x…"]               # proxy-wallet addresses (the Research tab takes the same)
 min_usd = 200                   # smallest buy, summed over the window, that counts
 window_mins = 30
 min_price = 0.70                # band for the wallet's average price and for the ask

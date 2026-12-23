@@ -194,6 +194,12 @@ impl Position {
         self.market_closed && self.won == Some(false)
     }
 
+    /// What a sale left behind: fewer shares than an order can sell, worth
+    /// less than a cent.
+    pub fn is_leftover(&self) -> bool {
+        !self.market_closed && self.size < 5.0 && self.size * self.current_price < 0.01
+    }
+
     /// A won Protocol V2 holding. Polymarket's AutoRedeemer pays these out;
     /// poly sends no redemption for them.
     pub fn auto_redeems(&self) -> bool {

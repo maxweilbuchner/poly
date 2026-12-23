@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::tui::{theme, App, Screen, Tab};
+use crate::tui::{theme, App, ResearchView, Screen, Tab};
 
 pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     // Check flash expiry and clear if needed.
@@ -44,11 +44,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         let what = match app.active_tab {
             _ if over_detail => "market",
             Tab::Markets => "markets",
-            Tab::Positions => "positions",
-            Tab::Balance => "balance",
-            Tab::Analytics => "analytics",
-            Tab::Viewer => "portfolio",
+            Tab::Portfolio => "portfolio",
             Tab::Strategies => "strategies",
+            Tab::Research => "wallet",
         };
         Some(format!(" {} loading {}…  ", spin, what))
     } else if app.markets_loading_more {
@@ -325,7 +323,7 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 push_hint(&mut s, ":", "commands");
             }
         }
-        Tab::Positions => {
+        Tab::Portfolio => {
             // Kept to what fits beside the version at 80 columns; the rest
             // (↑↓, A, Tab, r, q) is on the help screen.
             let h_label = if app.positions_show_history {
@@ -351,27 +349,24 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 push_hint(&mut s, "Tab", "positions");
             }
             push_hint(&mut s, "?", "help");
-        }
-        Tab::Balance => {
-            push_hint(&mut s, "t", "chart range");
-            push_hint(&mut s, "r", "refresh");
-            push_hint(&mut s, "q", "menu");
-            push_hint(&mut s, "?", "help");
+            // Past the edge at 80 columns, where the row is full.
+            push_hint(&mut s, "t", "range");
             push_hint(&mut s, ":", "commands");
         }
-        Tab::Analytics => {
+        Tab::Research if app.research_view == ResearchView::Snapshots => {
+            push_hint(&mut s, "Tab", "wallets");
             push_hint(&mut s, "r", "recompute");
             push_hint(&mut s, "p", "snapshot");
-            push_hint(&mut s, "o", "open folder");
             push_hint(&mut s, "q", "menu");
             push_hint(&mut s, ":", "commands");
         }
-        Tab::Viewer => {
+        Tab::Research => {
             if app.viewer_address_editing {
                 push_hint(&mut s, "Enter", "submit");
                 push_hint(&mut s, "Esc", "cancel");
             } else {
                 push_hint(&mut s, "/", "address");
+                push_hint(&mut s, "Tab", "snapshots");
                 if app.viewer_address.is_some() {
                     push_hint(&mut s, "↑↓", "navigate");
                     push_hint(&mut s, "Enter", "open");

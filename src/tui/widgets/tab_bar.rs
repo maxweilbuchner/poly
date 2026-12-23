@@ -58,6 +58,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             "Order",
             Style::default().fg(theme::CYAN).bg(theme::BG),
         ));
+    } else if app.active_tab == Tab::Research {
+        spans.push(Span::styled(" › ", on_bg(theme::VERY_DIM)));
+        spans.push(Span::styled(app.research_view.label(), on_bg(theme::CYAN)));
     }
 
     let width = |spans: &[Span]| {
@@ -100,7 +103,7 @@ fn ws_indicator_spans(app: &App, room: usize) -> Vec<Span<'static>> {
     }
     if let Some((label, color)) = book_ws_state(app) {
         states.push((format!("book {label}"), color));
-    } else if matches!(app.active_tab, Tab::Markets | Tab::Positions) {
+    } else if matches!(app.active_tab, Tab::Markets | Tab::Portfolio) {
         match app.list_ws_connected {
             Some(true) => states.push(("prices".into(), theme::GREEN)),
             Some(false) => states.push(("prices stale".into(), theme::YELLOW)),

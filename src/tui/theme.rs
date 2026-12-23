@@ -17,6 +17,8 @@ pub const VERY_DIM: Color = Color::Rgb(109, 112, 150);
 pub const HINT: Color = Color::Rgb(143, 147, 180);
 /// The unfilled part of a progress bar.
 pub const TRACK: Color = Color::Rgb(42, 44, 72);
+/// A filled chart area.
+pub const CHART: Color = Color::Rgb(44, 110, 140);
 /// Background of the selected row.
 pub const SELECTED_BG: Color = Color::Rgb(32, 38, 72);
 

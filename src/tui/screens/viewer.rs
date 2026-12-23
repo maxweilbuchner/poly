@@ -83,7 +83,7 @@ fn render_recent_list(f: &mut Frame, area: Rect, app: &App) {
 fn render_empty_prompt(f: &mut Frame, area: Rect, app: &App) {
     let block = Block::bordered()
         .title(Span::styled(
-            " Viewer ",
+            " Wallet ",
             Style::default()
                 .fg(theme::CYAN)
                 .add_modifier(Modifier::BOLD),
@@ -145,7 +145,7 @@ fn render_address_bar(f: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::bordered()
         .title(Span::styled(
-            " Viewer ",
+            " Wallet ",
             Style::default()
                 .fg(theme::CYAN)
                 .add_modifier(Modifier::BOLD),

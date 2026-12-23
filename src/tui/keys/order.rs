@@ -575,7 +575,7 @@ mod tests {
         // one it fetches, and a book left over for the token is not trusted.
         let mut app = test_app();
         app.balance = Some(1_000.0);
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.order_books = vec![("Yes".into(), yes.clone())];
         app.positions = vec![crate::types::Position {
             market_id: "0xabc".into(),
@@ -970,7 +970,7 @@ mod tests {
     /// `x` on a 250-share position, with `bids` as the book it fetched.
     fn closing(bids: &[(f64, f64)]) -> App {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.order_form.dry_run = true;
         // Left from an earlier visit to the market: not to be priced from.
         app.order_books = vec![("Yes".into(), sized(&[(0.99, 1000.0)], &[]))];
@@ -1051,12 +1051,12 @@ mod tests {
         }
     }
 
-    /// The Positions tab with the orders panel focused on `order`, whose
+    /// The Portfolio tab with the orders focused on `order`, whose
     /// token is held in a neg-risk market; `e` pressed, book arrived.
     fn amending(order: crate::types::Order) -> App {
         let mut app = test_app();
         app.balance = Some(1_000.0);
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions_focus_orders = true;
         app.positions = vec![crate::types::Position {
             market_id: "0xabc".into(),
@@ -1145,7 +1145,7 @@ mod tests {
         let mut app = detail_with(vec![order]);
         app.order_form.dry_run = true;
         press(&mut app, &[KeyCode::Char('E')]);
-        // Straight to the form, prefilled as from the Positions tab.
+        // Straight to the form, prefilled as from the Portfolio tab.
         assert_eq!(app.current_screen(), Some(&Screen::OrderEntry));
         let form = &app.order_form;
         assert_eq!(form.side, Some(Side::Sell));
@@ -1247,7 +1247,7 @@ mod tests {
     async fn an_order_whose_exchange_is_unknown_is_not_amended() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions_focus_orders = true;
         app.orders = vec![resting("o", Side::Buy, 0.64, 100.0, 0.0)];
         app.orders_list_state.select(Some(0));

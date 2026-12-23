@@ -75,13 +75,7 @@ pub(super) fn handle_viewer_key(
     }
 
     match key.code {
-        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
-        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
-        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => {} // already here
-        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
-        KeyCode::Tab => switch_tab(app, Tab::Strategies, client, tx),
+        KeyCode::Tab => switch_research_view(app, client, tx),
         KeyCode::Char('q') => {
             app.menu_index = 0;
             app.screen_stack.push(Screen::QuitConfirm);
@@ -172,5 +166,3 @@ pub(super) fn handle_viewer_key(
         _ => {}
     }
 }
-
-// ── Balance key handler ──────────────────────────────────────────────────────

@@ -7,13 +7,7 @@ pub(super) fn handle_analytics_key(
     tx: &UnboundedSender<AppEvent>,
 ) {
     match key.code {
-        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
-        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
-        KeyCode::Char('4') => {} // already here
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
-        KeyCode::Tab => switch_tab(app, Tab::Viewer, client, tx),
+        KeyCode::Tab => switch_research_view(app, client, tx),
         KeyCode::Char('r') => tasks::request_analytics(app, tx, &client),
         KeyCode::Char('p') => {
             if !app.snapshot_in_progress {

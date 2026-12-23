@@ -160,12 +160,6 @@ pub(super) fn handle_detail_key(
                 app.set_flash("Link copied to clipboard");
             }
         }
-        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
-        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
-        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
         _ => {}
     }
 }

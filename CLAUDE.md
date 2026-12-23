@@ -79,7 +79,7 @@ src/
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
 │   ├── theme.rs      Color constants
-│   ├── screens/      Tab content (markets, positions, balance, analytics, setup, etc.); `rewards.rs` is the standalone live view of `poly rewards`, with its own loop and keys
+│   ├── screens/      Tab content (markets, portfolio, strategies, viewer, analytics, setup, etc.); `rewards.rs` is the standalone live view of `poly rewards`, with its own loop and keys
 │   └── widgets/      Reusable components (order book, status bar, tab bar); `account_strip.rs` is the account line under the tabs, on every screen
 └── lib.rs
 ```
@@ -200,7 +200,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 
 **Key types in `state.rs`:**
 - `App` — all TUI state (markets, positions, balance, filters, UI state)
-- `Tab` — `Markets | Positions | Balance | Analytics | Viewer | Strategies`
+- `Tab` — `Markets | Portfolio | Strategies | Research`; `Tab::ALL` is the tab bar's order and each tab's digit. `ResearchView` — `Wallets | Snapshots`, Research's two views (`screens/viewer.rs`, `screens/analytics.rs`)
 - `Screen` — `MarketList | MarketDetail | OrderEntry | Help | QuitConfirm | Setup | ...`
 - `AppEvent` — all events (data loads, user actions, errors, WebSocket updates)
 
@@ -215,7 +215,7 @@ The TUI uses a message-passing event loop. No subcommand → launches TUI (`tui:
 3. Add variant to `Screen` enum in `state.rs`
 4. Wire rendering in `ui.rs` (match on screen/tab → call render)
 5. Add key handling in `keys/` (new submodule or the matching existing one; wire dispatch in `keys/mod.rs`)
-6. If tab: add variant to `Tab` enum, update `Tab::next()`/`Tab::prev()`, update tab bar widget
+6. If tab: add variant to `Tab` enum and a row to `Tab::ALL` (its place is its digit)
 
 ### Adding a Background Task
 
@@ -250,7 +250,7 @@ SQLite at `$XDG_DATA_HOME/poly/poly.db`. Tables: `snapshots`, `resolutions`, `ne
 ## Persistence (`persist.rs`)
 
 JSON files in `$XDG_DATA_HOME/poly/`:
-- `ui_state.json` — sort/filter/category preferences and the Positions settled-loss toggle (survives restarts)
+- `ui_state.json` — sort/filter/category preferences and the Portfolio settled-loss toggle (survives restarts)
 - `snapshot_meta.json` — last snapshot timestamp + count
 - `snapshot.lock` — `flock`ed while a snapshot pass runs, so the TUI and `poly collect` never snapshot the same hour twice (`claim_snapshot`; the kernel releases it when the pass is dropped or the process dies)
 - `watchlist.json` — starred condition IDs (versioned format)

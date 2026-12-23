@@ -9,12 +9,10 @@ use ratatui::{
 use super::{
     commands::{Command, Group, COMMANDS},
     root_menu_items,
-    screens::{
-        alerts, analytics, balance, detail, markets, order, positions, setup, strategies, viewer,
-    },
+    screens::{alerts, analytics, detail, markets, order, portfolio, setup, strategies, viewer},
     theme,
     widgets::{account_strip, status_bar, tab_bar},
-    App, DateFilter, ProbFilter, Screen, SortMode, Tab, VolumeFilter,
+    App, DateFilter, ProbFilter, ResearchView, Screen, SortMode, Tab, VolumeFilter,
 };
 
 pub fn render(f: &mut Frame, app: &mut App) {
@@ -68,11 +66,12 @@ pub fn render(f: &mut Frame, app: &mut App) {
         _ if over_detail => detail::render(f, content, app),
         _ => match &app.active_tab {
             Tab::Markets => render_markets_content(f, content, app),
-            Tab::Positions => positions::render(f, content, app),
-            Tab::Balance => balance::render(f, content, app),
-            Tab::Analytics => analytics::render(f, content, app),
-            Tab::Viewer => viewer::render(f, content, app),
+            Tab::Portfolio => portfolio::render(f, content, app),
             Tab::Strategies => strategies::render(f, content, app),
+            Tab::Research => match app.research_view {
+                ResearchView::Wallets => viewer::render(f, content, app),
+                ResearchView::Snapshots => analytics::render(f, content, app),
+            },
         },
     }
 
@@ -1055,7 +1054,7 @@ mod tests {
 
     // Smoke-test the render paths touched by the ratatui 0.30 bump: the
     // top-level layout (`Frame::area`), every tab's content dispatch (incl.
-    // the Balance net-worth panel's right-aligned `Line` title), and the
+    // the net-worth line), and the
     // OrderEntry overlay (`set_cursor_position`). Asserts only that drawing a
     // frame does not panic — rendering has no other automated coverage.
     fn render_ok(app: &mut App) {
@@ -1086,10 +1085,9 @@ mod tests {
         let text = screen_text(&mut app, 120, 40);
         assert!(text.contains("● prices  ● orders"), "{text}");
         assert!(!text.contains("prices from last reload"), "{text}");
-        // No room beside the tabs: they stay whole, and what is fine goes.
+        // The tabs stay whole in a small window.
         let text = screen_text(&mut app, 80, 24);
-        assert!(text.contains("6 Strategies"), "{text}");
-        assert!(!text.contains("● prices"), "{text}");
+        assert!(text.contains("4 Research"), "{text}");
 
         app.list_ws_connected = Some(false);
         let text = screen_text(&mut app, 120, 40);
@@ -1100,7 +1098,7 @@ mod tests {
         }
 
         // Tabs whose rows the feed doesn't price don't show it.
-        app.active_tab = Tab::Balance;
+        app.active_tab = Tab::Research;
         let text = screen_text(&mut app, 120, 40);
         assert!(!text.contains("● prices"), "{text}");
     }
@@ -1173,7 +1171,7 @@ mod tests {
                 .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
                 .collect();
             assert!(
-                text.contains("2 Positions"),
+                text.contains("2 Portfolio"),
                 "tab bar hidden at {w}x{h}:\n{text}"
             );
             assert!(
@@ -1190,7 +1188,7 @@ mod tests {
     /// Market detail on top: its hints, whichever tab it was opened from.
     #[test]
     fn detail_shows_its_own_hints_over_every_tab() {
-        for tab in [Tab::Markets, Tab::Positions, Tab::Viewer] {
+        for tab in [Tab::Markets, Tab::Portfolio, Tab::Research] {
             let mut app = test_app();
             app.active_tab = tab.clone();
             app.selected_market = Some(crate::tui::test_market("0xabc", "Q?", 1.0));
@@ -1212,7 +1210,7 @@ mod tests {
 
     #[test]
     fn loading_label_names_the_market_over_detail() {
-        for tab in [Tab::Markets, Tab::Positions, Tab::Viewer] {
+        for tab in [Tab::Markets, Tab::Portfolio, Tab::Research] {
             let mut app = test_app();
             app.active_tab = tab.clone();
             app.loading = true;
@@ -1347,7 +1345,7 @@ mod tests {
     #[test]
     fn cancel_order_confirm_names_the_order() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions_focus_orders = true;
         app.orders = vec![crate::types::Order {
             id: "order-1".into(),
@@ -1394,7 +1392,7 @@ mod tests {
             (true, true, ["↑↓ scroll", "h orders", "r refresh"]),
         ] {
             let mut app = test_app();
-            app.active_tab = Tab::Positions;
+            app.active_tab = Tab::Portfolio;
             app.positions_focus_orders = focus;
             app.positions_show_history = history;
             let rows = screen_rows(&mut app, 80, 24);
@@ -1501,12 +1499,13 @@ mod tests {
 
     #[test]
     fn palette_hint_shows_where_the_status_bar_has_room_at_80_columns() {
-        for tab in [Tab::Balance, Tab::Analytics, Tab::Viewer] {
+        for view in [ResearchView::Wallets, ResearchView::Snapshots] {
             let mut app = test_app();
-            app.active_tab = tab.clone();
+            app.active_tab = Tab::Research;
+            app.research_view = view;
             let rows = screen_rows(&mut app, 80, 24);
-            assert!(rows[23].contains(": commands"), "{tab:?}: {}", rows[23]);
-            assert!(rows[23].contains("q menu"), "{tab:?}: {}", rows[23]);
+            assert!(rows[23].contains(": commands"), "{view:?}: {}", rows[23]);
+            assert!(rows[23].contains("q menu"), "{view:?}: {}", rows[23]);
         }
         // At 80x24 the help overlay itself covers the status bar.
         let mut app = test_app();
@@ -1517,17 +1516,13 @@ mod tests {
 
     #[test]
     fn every_tab_renders_without_panic() {
-        for tab in [
-            Tab::Markets,
-            Tab::Positions,
-            Tab::Balance,
-            Tab::Analytics,
-            Tab::Viewer,
-        ] {
-            let mut app = test_app();
-            app.active_tab = tab;
-            app.screen_stack = vec![Screen::MarketList];
-            render_ok(&mut app);
+        for (tab, _) in Tab::ALL {
+            for view in [ResearchView::Wallets, ResearchView::Snapshots] {
+                let mut app = test_app();
+                app.active_tab = tab.clone();
+                app.research_view = view;
+                render_ok(&mut app);
+            }
         }
     }
 
@@ -1541,7 +1536,8 @@ mod tests {
     #[test]
     fn analytics_fits_every_calibration_bucket_at_80x24() {
         let mut app = test_app();
-        app.active_tab = Tab::Analytics;
+        app.active_tab = Tab::Research;
+        app.research_view = ResearchView::Snapshots;
         app.screen_stack = vec![Screen::MarketList];
         app.analytics_stats = Some(crate::tui::AnalyticsStats {
             calibration: [(1, 2); 10],

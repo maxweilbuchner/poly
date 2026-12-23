@@ -10,14 +10,14 @@ use crate::types::{Exchange, OrderType, PlaceOrderParams, Side};
 use super::commands;
 use super::screens;
 use super::state::{
-    App, AppEvent, FilterKind, FilterPrompt, OrderForm, RemoteSearch, Screen, Tab, CHART_RANGES,
+    App, AppEvent, FilterKind, FilterPrompt, OrderForm, RemoteSearch, ResearchView, Screen, Tab,
+    CHART_RANGES,
 };
 use super::tasks;
 use super::theme;
 
 mod alerts;
 mod analytics;
-mod balance;
 mod detail;
 mod markets;
 mod modals;
@@ -31,7 +31,6 @@ pub use modals::root_menu_items;
 
 use alerts::{handle_alert_prompt_key, handle_alerts_key, open_alerts};
 use analytics::handle_analytics_key;
-use balance::handle_balance_key;
 use detail::{handle_amend_picker_key, handle_detail_key, handle_rules_key};
 use markets::handle_markets_key;
 use modals::{handle_help_key, handle_quit_confirm_key, handle_setup_key};
@@ -135,47 +134,62 @@ pub(super) fn handle_key(
     }
 
     // Global `/` — jump to Markets search from market detail and from every
-    // tab but Markets (searches itself) and Viewer (`/` enters an address).
+    // tab but Markets (searches itself) and Research's wallets (`/` enters an
+    // address).
     if key.code == KeyCode::Char('/')
         && (matches!(app.current_screen(), Some(Screen::MarketDetail))
-            || (app.active_tab != Tab::Markets && app.active_tab != Tab::Viewer))
+            || !(app.active_tab == Tab::Markets || showing_wallets(app)))
     {
         switch_tab(app, Tab::Markets, Arc::clone(&client), tx);
         app.begin_search();
         return false;
     }
 
-    // MarketDetail can be pushed from any tab (Markets or Positions).
+    // The digits switch tabs wherever they are not typed.
+    if let (KeyCode::Char(c), false) = (key.code, commands::keys_are_text(app)) {
+        let nth = c.to_digit(10).and_then(|n| (n as usize).checked_sub(1));
+        if let Some((tab, _)) = nth.and_then(|n| Tab::ALL.into_iter().nth(n)) {
+            switch_tab(app, tab, client, tx);
+            return false;
+        }
+    }
+
+    // MarketDetail can be pushed from any tab (Markets or Portfolio).
     if let Some(Screen::MarketDetail) = app.current_screen() {
         handle_detail_key(app, key, client, tx);
         return false;
     }
 
-    match &app.active_tab.clone() {
-        Tab::Positions => {
-            handle_positions_key(app, key, client, tx);
-            false
-        }
-        Tab::Balance => {
-            handle_balance_key(app, key, client, tx);
-            false
-        }
-        Tab::Analytics => {
-            handle_analytics_key(app, key, client, tx);
-            false
-        }
-        Tab::Markets => {
-            handle_markets_key(app, key, client, tx);
-            false
-        }
-        Tab::Viewer => {
-            handle_viewer_key(app, key, client, tx);
-            false
-        }
-        Tab::Strategies => {
-            handle_strategies_key(app, key, client, tx);
-            false
-        }
+    match (&app.active_tab, app.research_view) {
+        (Tab::Markets, _) => handle_markets_key(app, key, client, tx),
+        (Tab::Portfolio, _) => handle_positions_key(app, key, client, tx),
+        (Tab::Strategies, _) => handle_strategies_key(app, key, client, tx),
+        (Tab::Research, ResearchView::Wallets) => handle_viewer_key(app, key, client, tx),
+        (Tab::Research, ResearchView::Snapshots) => handle_analytics_key(app, key, client, tx),
+    }
+    false
+}
+
+fn showing_wallets(app: &App) -> bool {
+    app.active_tab == Tab::Research && app.research_view == ResearchView::Wallets
+}
+
+/// `Tab` on Research: wallets ↔ market snapshots.
+fn switch_research_view(app: &mut App, client: Arc<PolyClient>, tx: &UnboundedSender<AppEvent>) {
+    app.research_view = app.research_view.next();
+    // A wallet still loading says so in its own view only.
+    app.loading = false;
+    load_snapshot_stats(app, &client, tx);
+}
+
+/// Only computed when first shown; later visits show the cached figures at
+/// once, and `r` reads them again.
+fn load_snapshot_stats(app: &mut App, client: &Arc<PolyClient>, tx: &UnboundedSender<AppEvent>) {
+    if app.research_view == ResearchView::Snapshots
+        && app.analytics_stats.is_none()
+        && !app.analytics_running
+    {
+        tasks::request_analytics(app, tx, client);
     }
 }
 
@@ -198,20 +212,9 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
     }
     stop_ws(app); // disconnect WS when leaving detail screen via tab switch
     app.last_error = None; // clear stale errors from previous tab
-                           // Refresh balance + positions when leaving the Balance tab so other tabs see fresh values.
-    if app.active_tab == Tab::Balance {
-        tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
-        tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
-    }
     app.active_tab = tab.clone();
-    app.screen_stack = match &tab {
-        Tab::Markets => vec![Screen::MarketList],
-        Tab::Positions => vec![Screen::MarketList], // reuse stack slot; render uses active_tab
-        Tab::Balance => vec![Screen::MarketList],
-        Tab::Analytics => vec![Screen::MarketList],
-        Tab::Viewer => vec![Screen::MarketList],
-        Tab::Strategies => vec![Screen::MarketList],
-    };
+    // Every tab's root; rendering goes by `active_tab`.
+    app.screen_stack = vec![Screen::MarketList];
 
     match tab {
         Tab::Markets => {
@@ -220,36 +223,23 @@ fn switch_tab(app: &mut App, tab: Tab, client: Arc<PolyClient>, tx: &UnboundedSe
                 tasks::spawn_load_markets(client, tx.clone(), app.max_markets);
             }
         }
-        Tab::Positions => {
-            // Skip reload if already preloaded; auto-refresh will keep it fresh.
+        Tab::Portfolio => {
+            // Preloaded at start-up; the timer keeps orders and history fresh.
             if app.positions_refreshed_at.is_none() {
                 app.loading = true;
-                tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
                 tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
-                tasks::spawn_load_history(client, tx.clone());
-            }
-        }
-        Tab::Balance => {
-            if app.balance.is_none() {
-                app.loading = true;
+                tasks::spawn_load_history(Arc::clone(&client), tx.clone());
             }
             tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
             tasks::spawn_load_positions(client, tx.clone());
         }
-        Tab::Analytics => {
-            // Only compute on first visit; cached stats are shown instantly on
-            // subsequent switches.  User can press 'r' to force a refresh.
-            if app.analytics_stats.is_none() && !app.analytics_running {
-                tasks::request_analytics(app, tx, &client);
-            }
-        }
-        Tab::Viewer => {}
         Tab::Strategies => {
             if !app.strategies.loaded {
                 app.loading = true;
             }
             tasks::spawn_load_strategies(tx.clone(), app.strategies.paths.clone());
         }
+        Tab::Research => load_snapshot_stats(app, &client, tx),
     }
 }
 
@@ -429,15 +419,15 @@ mod tests {
     async fn digit_switches_tab_and_resets_screen_stack() {
         let mut app = test_app();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        handle_key(&mut app, key(KeyCode::Char('5')), test_client(), &tx);
-        assert_eq!(app.active_tab, Tab::Viewer);
+        handle_key(&mut app, key(KeyCode::Char('4')), test_client(), &tx);
+        assert_eq!(app.active_tab, Tab::Research);
         assert_eq!(app.screen_stack, vec![Screen::MarketList]);
     }
 
     #[tokio::test]
     async fn protocol_v2_position_opens_trade_forms() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions = vec![crate::types::Position {
             market_id: "0xv2".into(),
             market_question: "q".into(),
@@ -471,7 +461,7 @@ mod tests {
     #[tokio::test]
     async fn redeem_on_a_won_protocol_v2_position_says_it_redeems_itself() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions = vec![crate::types::Position {
             market_id: "0xv2".into(),
             market_question: "q".into(),
@@ -518,7 +508,7 @@ mod tests {
             protocol_v2: false,
         };
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions = vec![
             p("lost1", true, Some(false)),
             p("open", false, None),
@@ -612,10 +602,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn t_on_balance_cycles_the_chart_range() {
+    async fn t_on_portfolio_cycles_the_chart_range() {
         use crate::tui::ChartRange;
         let mut app = test_app();
-        app.active_tab = Tab::Balance;
+        app.active_tab = Tab::Portfolio;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         assert_eq!(app.net_worth_range, ChartRange::All);
         for expected in [
@@ -632,7 +622,7 @@ mod tests {
     #[tokio::test]
     async fn h_swaps_orders_for_history_and_scrolls_it() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.fills = (0..3)
             .map(|i| crate::types::Fill {
                 timestamp: i,
@@ -674,7 +664,7 @@ mod tests {
     #[tokio::test]
     async fn global_slash_jumps_to_markets_search_from_other_tab() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         handle_key(&mut app, key(KeyCode::Char('/')), test_client(), &tx);
         assert_eq!(app.active_tab, Tab::Markets);
@@ -775,7 +765,7 @@ mod tests {
 
     fn app_with_open_order() -> App {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.positions_focus_orders = true;
         app.orders = vec![crate::types::Order {
             id: "order-1".into(),
@@ -863,7 +853,7 @@ mod tests {
         assert_eq!(alert, "c");
         let address = typed(
             |a| {
-                a.active_tab = Tab::Viewer;
+                a.active_tab = Tab::Research;
                 a.viewer_address_editing = true;
             },
             |a| a.viewer_address_input.clone(),
@@ -894,11 +884,9 @@ mod tests {
         };
         for (tab, digit) in [
             (Tab::Markets, '1'),
-            (Tab::Positions, '2'),
-            (Tab::Balance, '3'),
-            (Tab::Analytics, '4'),
-            (Tab::Viewer, '5'),
-            (Tab::Strategies, '6'),
+            (Tab::Portfolio, '2'),
+            (Tab::Strategies, '3'),
+            (Tab::Research, '4'),
         ] {
             // The digit of the tab detail was opened from goes back to it.
             let mut app = on_detail(tab.clone());
@@ -918,13 +906,13 @@ mod tests {
     #[tokio::test]
     async fn help_overlay_takes_precedence_over_tab_handler() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
+        app.active_tab = Tab::Portfolio;
         app.screen_stack.push(Screen::Help);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         // 'q' closes Help instead of opening the quit menu or hitting the tab handler.
         let quit = handle_key(&mut app, key(KeyCode::Char('q')), test_client(), &tx);
         assert!(!quit);
         assert_eq!(app.current_screen(), Some(&Screen::MarketList));
-        assert_eq!(app.active_tab, Tab::Positions);
+        assert_eq!(app.active_tab, Tab::Portfolio);
     }
 }

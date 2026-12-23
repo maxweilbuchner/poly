@@ -7,7 +7,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::state::{App, Screen, Tab};
+use super::state::{App, ResearchView, Screen, Tab};
 
 /// A state of the TUI with its own set of keys: what `keys::handle_key`
 /// dispatches on.
@@ -32,16 +32,15 @@ pub enum Ctx {
     /// Order, cancel-order, cancel-all, redeem and go-live confirmations.
     Confirm,
     CloseConfirm,
-    /// Positions tab, positions panel focused.
+    /// Portfolio tab, positions focused.
     Positions,
-    /// Positions tab, open orders focused.
+    /// Portfolio tab, open orders focused.
     Orders,
-    /// Positions tab, trade history focused.
+    /// Portfolio tab, trade history focused.
     History,
-    Balance,
     Analytics,
     Viewer,
-    /// Typing a wallet address on the Viewer tab.
+    /// Typing a wallet address on the Research tab.
     ViewerAddress,
     Strategies,
     QuitMenu,
@@ -91,13 +90,12 @@ impl Ctx {
             Tab::Markets if app.filter_prompt.is_some() => Ctx::FilterPrompt,
             Tab::Markets if app.search_mode => Ctx::Search,
             Tab::Markets => Ctx::Markets,
-            Tab::Positions if !app.positions_focus_orders => Ctx::Positions,
-            Tab::Positions if app.positions_show_history => Ctx::History,
-            Tab::Positions => Ctx::Orders,
-            Tab::Balance => Ctx::Balance,
-            Tab::Analytics => Ctx::Analytics,
-            Tab::Viewer if app.viewer_address_editing => Ctx::ViewerAddress,
-            Tab::Viewer => Ctx::Viewer,
+            Tab::Portfolio if !app.positions_focus_orders => Ctx::Positions,
+            Tab::Portfolio if app.positions_show_history => Ctx::History,
+            Tab::Portfolio => Ctx::Orders,
+            Tab::Research if app.research_view == ResearchView::Snapshots => Ctx::Analytics,
+            Tab::Research if app.viewer_address_editing => Ctx::ViewerAddress,
+            Tab::Research => Ctx::Viewer,
             Tab::Strategies => Ctx::Strategies,
         }
     }
@@ -111,7 +109,6 @@ pub enum Group {
     Detail,
     Order,
     Positions,
-    Balance,
     Analytics,
     Viewer,
     Strategies,
@@ -123,13 +120,12 @@ pub enum Group {
 
 impl Group {
     /// Every group, in the order help shows them.
-    pub const ALL: [Group; 13] = [
+    pub const ALL: [Group; 12] = [
         Group::Navigation,
         Group::Markets,
         Group::Detail,
         Group::Order,
         Group::Positions,
-        Group::Balance,
         Group::Analytics,
         Group::Viewer,
         Group::Strategies,
@@ -145,10 +141,9 @@ impl Group {
             Group::Markets => "Markets",
             Group::Detail => "Market Detail",
             Group::Order => "Order Entry",
-            Group::Positions => "Positions",
-            Group::Balance => "Balance",
-            Group::Analytics => "Analytics",
-            Group::Viewer => "Viewer",
+            Group::Positions => "Portfolio",
+            Group::Analytics => "Research: Snapshots",
+            Group::Viewer => "Research: Wallets",
             Group::Strategies => "Strategies",
             Group::Alerts => "Price Alerts",
             Group::Dialogs => "Confirmations",
@@ -176,9 +171,9 @@ use Ctx::*;
 
 /// Screens with the tab keys, help and the menu.
 const MAIN: &[Ctx] = &[
-    Markets, Detail, Positions, Orders, History, Balance, Analytics, Viewer, Strategies,
+    Markets, Detail, Positions, Orders, History, Analytics, Viewer, Strategies,
 ];
-/// The three focus states of the Positions tab.
+/// The three focus states of the Portfolio tab.
 const POS: &[Ctx] = &[Positions, Orders, History];
 const ORDER: &[Ctx] = &[Order, OrderPrice];
 const ANY: &[Ctx] = &[
@@ -197,7 +192,6 @@ const ANY: &[Ctx] = &[
     Positions,
     Orders,
     History,
-    Balance,
     Analytics,
     Viewer,
     ViewerAddress,
@@ -249,42 +243,26 @@ pub static COMMANDS: &[Command] = &[
         Group::Navigation,
     ),
     cmd(
-        "tab.positions",
-        "Go to Positions",
+        "tab.portfolio",
+        "Go to Portfolio",
         "2",
         ch('2'),
         MAIN,
         Group::Navigation,
     ),
     cmd(
-        "tab.balance",
-        "Go to Balance",
+        "tab.strategies",
+        "Go to Strategies",
         "3",
         ch('3'),
         MAIN,
         Group::Navigation,
     ),
     cmd(
-        "tab.analytics",
-        "Go to Analytics",
+        "tab.research",
+        "Go to Research",
         "4",
         ch('4'),
-        MAIN,
-        Group::Navigation,
-    ),
-    cmd(
-        "tab.viewer",
-        "Go to Viewer",
-        "5",
-        ch('5'),
-        MAIN,
-        Group::Navigation,
-    ),
-    cmd(
-        "tab.strategies",
-        "Go to Strategies",
-        "6",
-        ch('6'),
         MAIN,
         Group::Navigation,
     ),
@@ -293,7 +271,15 @@ pub static COMMANDS: &[Command] = &[
         "Next tab",
         "Tab",
         KeyCode::Tab,
-        &[Markets, Balance, Analytics, Viewer, Strategies],
+        &[Markets, Strategies],
+        Group::Navigation,
+    ),
+    cmd(
+        "research.view",
+        "Wallets ↔ market snapshots",
+        "Tab",
+        KeyCode::Tab,
+        &[Viewer, Analytics],
         Group::Navigation,
     ),
     cmd(
@@ -358,7 +344,7 @@ pub static COMMANDS: &[Command] = &[
         "/",
         ch('/'),
         &[
-            Markets, Detail, Positions, Orders, History, Balance, Analytics, Strategies,
+            Markets, Detail, Positions, Orders, History, Analytics, Strategies,
         ],
         Group::Navigation,
     ),
@@ -859,7 +845,7 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd(
         "pos.settled",
-        "Show / hide settled losses",
+        "Show / hide losses and leftovers",
         "l",
         ch('l'),
         POS,
@@ -875,28 +861,19 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd(
         "pos.refresh",
-        "Refresh positions and orders",
+        "Refresh balance, positions and orders",
         "r",
         ch('r'),
         POS,
         Group::Positions,
     ),
-    // ── Balance ───────────────────────────────────────────────────────────
     cmd(
-        "balance.range",
-        "Chart range 1d/1w/1m/all",
+        "pos.range",
+        "Net-worth chart range 1d/1w/1m/all",
         "t",
         ch('t'),
-        &[Balance],
-        Group::Balance,
-    ),
-    cmd(
-        "balance.refresh",
-        "Refresh balance",
-        "r",
-        ch('r'),
-        &[Balance],
-        Group::Balance,
+        POS,
+        Group::Positions,
     ),
     // ── Analytics ─────────────────────────────────────────────────────────
     cmd(
@@ -1187,15 +1164,9 @@ impl Command {
         // The digit of the tab already open does nothing on the tab itself;
         // from a screen pushed over it, it goes back to the tab.
         let on_tab_root = app.screen_stack.len() == 1;
-        let own_digit = match app.active_tab {
-            Tab::Markets => '1',
-            Tab::Positions => '2',
-            Tab::Balance => '3',
-            Tab::Analytics => '4',
-            Tab::Viewer => '5',
-            Tab::Strategies => '6',
-        };
-        !(on_tab_root && self.group == Group::Navigation && self.key == ch(own_digit))
+        let own = Tab::ALL.iter().position(|(tab, _)| *tab == app.active_tab);
+        let own_digit = own.and_then(|n| char::from_digit(n as u32 + 1, 10));
+        !(on_tab_root && self.group == Group::Navigation && own_digit.map(ch) == Some(self.key))
     }
 }
 
@@ -1222,7 +1193,7 @@ pub fn keys_are_text(app: &App) -> bool {
         // Size and price are typed; the order-type field is not.
         Order => app.order_form.focused_field != 2,
         Markets | Detail | Rules | Alerts | AmendPicker | Confirm | CloseConfirm | Positions
-        | Orders | History | Balance | Analytics | Viewer | Strategies | QuitMenu | Help => false,
+        | Orders | History | Analytics | Viewer | Strategies | QuitMenu | Help => false,
     }
 }
 
@@ -1457,12 +1428,12 @@ mod tests {
             Order => order(&mut app, 0),
             OrderPrice => order(&mut app, 1),
             Confirm => {
-                app.active_tab = Tab::Positions;
+                app.active_tab = Tab::Portfolio;
                 app.positions_focus_orders = true;
                 app.screen_stack.push(Screen::CancelAllConfirm);
             }
             CloseConfirm => {
-                app.active_tab = Tab::Positions;
+                app.active_tab = Tab::Portfolio;
                 app.close_confirm_pos_idx = Some(0);
                 app.order_form = OrderForm {
                     side: Some(Side::Sell),
@@ -1476,21 +1447,23 @@ mod tests {
                 };
                 app.screen_stack.push(Screen::CloseConfirm);
             }
-            Positions => app.active_tab = Tab::Positions,
+            Positions => app.active_tab = Tab::Portfolio,
             Orders => {
-                app.active_tab = Tab::Positions;
+                app.active_tab = Tab::Portfolio;
                 app.positions_focus_orders = true;
             }
             History => {
-                app.active_tab = Tab::Positions;
+                app.active_tab = Tab::Portfolio;
                 app.positions_focus_orders = true;
                 app.positions_show_history = true;
             }
-            Balance => app.active_tab = Tab::Balance,
-            Analytics => app.active_tab = Tab::Analytics,
-            Viewer => app.active_tab = Tab::Viewer,
+            Analytics => {
+                app.active_tab = Tab::Research;
+                app.research_view = ResearchView::Snapshots;
+            }
+            Viewer => app.active_tab = Tab::Research,
             ViewerAddress => {
-                app.active_tab = Tab::Viewer;
+                app.active_tab = Tab::Research;
                 app.viewer_address_editing = true;
             }
             Strategies => {
@@ -1521,7 +1494,10 @@ mod tests {
     fn fingerprint(app: &App) -> String {
         let form = &app.order_form;
         [
-            format!("{:?} {:?}", app.screen_stack, app.active_tab),
+            format!(
+                "{:?} {:?} {:?}",
+                app.screen_stack, app.active_tab, app.research_view
+            ),
             format!("{:?}", app.flash.as_ref().map(|(m, _, e)| (m, e))),
             format!("{} {:?}", app.loading, app.palette),
             format!("{} {:?}", app.search_mode, app.filter_prompt),
@@ -1780,7 +1756,6 @@ mod tests {
                     | Positions
                     | Orders
                     | History
-                    | Balance
                     | Analytics
                     | Viewer
                     | Strategies
@@ -1817,7 +1792,7 @@ mod tests {
         assert_eq!(all.last().unwrap().id, "quit.force");
         assert!(all.iter().all(|c| c.id != PALETTE_ID));
         assert!(all.iter().all(|c| c.id != "tab.markets"), "already there");
-        assert!(all.iter().any(|c| c.id == "tab.positions"));
+        assert!(all.iter().any(|c| c.id == "tab.portfolio"));
         assert!(all.iter().all(|c| c.id != "pos.close"), "other screen");
 
         // Keys typed here are text: `q` must not open the menu, `s` not sort.
@@ -1903,7 +1878,7 @@ mod tests {
         assert_eq!(fingerprint(&app), before);
 
         // A command that quits hands that back to the run loop.
-        let mut app = app_in(Balance);
+        let mut app = app_in(Analytics);
         type_text(&mut app, ":immediately", &tx);
         assert!(press(&mut app, enter, &tx));
     }

@@ -1,12 +1,11 @@
 pub mod screens {
     pub mod alerts;
     pub mod analytics;
-    pub mod balance;
     pub mod detail;
     pub mod live_rewards;
     pub mod markets;
     pub mod order;
-    pub mod positions;
+    pub mod portfolio;
     pub mod rewards;
     pub mod setup;
     pub mod strategies;
@@ -350,6 +349,7 @@ use std::collections::HashSet;
 pub fn test_app() -> App {
     App {
         active_tab: Tab::Markets,
+        research_view: ResearchView::default(),
         screen_stack: vec![Screen::MarketList],
         markets: Vec::new(),
         search_query: String::new(),
@@ -534,12 +534,10 @@ mod tests {
     #[test]
     fn tab_switching() {
         let mut app = test_app();
-        app.active_tab = Tab::Positions;
-        assert_eq!(app.active_tab, Tab::Positions);
-        app.active_tab = Tab::Balance;
-        assert_eq!(app.active_tab, Tab::Balance);
-        app.active_tab = Tab::Analytics;
-        assert_eq!(app.active_tab, Tab::Analytics);
+        app.active_tab = Tab::Portfolio;
+        assert_eq!(app.active_tab, Tab::Portfolio);
+        app.active_tab = Tab::Research;
+        assert_eq!(app.active_tab, Tab::Research);
     }
 
     // ── Screen stack ─────────────────────────────────────────────────────────
@@ -1470,7 +1468,7 @@ mod tests {
         assert!(app.price_history_failed.is_empty());
     }
 
-    // ── Viewer tab ───────────────────────────────────────────────────────────
+    // ── Research tab ─────────────────────────────────────────────────────────
 
     #[test]
     fn viewer_tab_keeps_global_keys_until_slash() {
@@ -1486,8 +1484,8 @@ mod tests {
         };
 
         let mut app = test_app();
-        press(&mut app, '5');
-        assert_eq!(app.active_tab, Tab::Viewer);
+        press(&mut app, '4');
+        assert_eq!(app.active_tab, Tab::Research);
         press(&mut app, '?');
         assert_eq!(app.current_screen(), Some(&Screen::Help));
         assert!(app.viewer_address_input.is_empty());

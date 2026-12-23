@@ -39,7 +39,7 @@ pub(super) fn handle_event(
             } else {
                 app.refresh_interval_secs
             };
-            if app.active_tab == Tab::Positions
+            if app.active_tab == Tab::Portfolio
                 && !app.loading
                 && !matches!(
                     app.current_screen(),
@@ -53,10 +53,12 @@ pub(super) fn handle_event(
                 tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
                 tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
                 tasks::spawn_load_history(Arc::clone(&client), tx.clone());
+                tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
             }
 
-            // Elsewhere the account strip shows them: once a minute.
-            if app.active_tab != Tab::Balance
+            // Elsewhere the account strip shows cash and positions: once a
+            // minute.
+            if app.active_tab != Tab::Portfolio
                 && app.has_credentials
                 && app
                     .balance_refreshed_at
@@ -64,22 +66,6 @@ pub(super) fn handle_event(
             {
                 tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
                 tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
-                app.balance_refreshed_at = Some(Instant::now());
-            }
-
-            // Balance tab: refresh balance + positions every 2s while visible.
-            if app.active_tab == Tab::Balance
-                && !matches!(
-                    app.current_screen(),
-                    Some(Screen::QuitConfirm) | Some(Screen::Help)
-                )
-                && app
-                    .balance_refreshed_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
-            {
-                tasks::spawn_load_balance(Arc::clone(&client), tx.clone());
-                tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
-                // Reset timer optimistically so we don't double-spawn before reply arrives.
                 app.balance_refreshed_at = Some(Instant::now());
             }
 
@@ -357,7 +343,7 @@ pub(super) fn handle_event(
             app.positions = positions;
             app.positions_refreshed_at = Some(Instant::now());
             // As for the balance.
-            if matches!(app.active_tab, Tab::Positions | Tab::Balance) {
+            if app.active_tab == Tab::Portfolio {
                 app.last_error = None;
             }
             // Keep the cursor on its row, pulled back onto the rows now listed.
@@ -392,7 +378,7 @@ pub(super) fn handle_event(
             app.orders = orders;
             // Only clear the shared loading spinner when we're on the tab that
             // triggered this load; background preloads must not clobber it.
-            if app.active_tab == Tab::Positions {
+            if app.active_tab == Tab::Portfolio {
                 app.loading = false;
             }
             app.last_error = None;
@@ -422,11 +408,6 @@ pub(super) fn handle_event(
             app.balance = balance.or(app.balance).or(Some(0.0));
             app.allowance = allowance.or(app.allowance).or(Some(0.0));
             app.balance_refreshed_at = Some(Instant::now());
-            // Read in the background, it says nothing about another tab's error.
-            if app.active_tab == Tab::Balance {
-                app.loading = false;
-                app.last_error = None;
-            }
         }
 
         AppEvent::OrderPlaced(order_id) => {
@@ -604,7 +585,7 @@ pub(super) fn handle_event(
                 n, app.resolutions_new_last_run
             ));
             // Re-run analytics if the dashboard has been viewed this session.
-            if app.analytics_stats.is_some() || app.active_tab == Tab::Analytics {
+            if app.analytics_stats.is_some() {
                 tasks::request_analytics(app, tx, &client);
             }
         }
@@ -787,7 +768,7 @@ pub(super) fn handle_event(
                 va.total_cmp(&vb)
             });
             app.viewer_positions = positions;
-            if app.active_tab == Tab::Viewer {
+            if app.active_tab == Tab::Research {
                 app.loading = false;
             }
             if app.viewer_list_state.selected().is_none() && !app.viewer_positions.is_empty() {

@@ -1314,7 +1314,7 @@ mod tests {
             let mut app = form_app(Side::Buy, "100", "0.40");
             let text = rows(&mut app, w, h).join("\n");
             for want in [
-                "2 Positions",
+                "2 Portfolio",
                 "Enter submit",
                 "Esc cancel",
                 "Cash: $250.00",
@@ -1396,7 +1396,7 @@ mod tests {
     fn close_dialog_shows_the_sweep_or_why_nothing_is_sent() {
         for (w, h) in SIZES {
             let mut app = form_app(Side::Sell, "400.00", "");
-            app.active_tab = crate::tui::Tab::Positions;
+            app.active_tab = crate::tui::Tab::Portfolio;
             app.screen_stack = vec![Screen::MarketList, Screen::CloseConfirm];
             app.order_form.market_order = true;
             app.order_form.close_position = true;
@@ -1524,7 +1524,7 @@ mod tests {
             app.screen_stack.push(Screen::OrderConfirm);
             let text = rows(&mut app, w, h).join("\n");
             for want in [
-                "2 Positions",
+                "2 Portfolio",
                 " Confirm Order ",
                 "BUY 100.00 Yes",
                 "Market (FOK) @ 0.4300",

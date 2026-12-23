@@ -1,4 +1,4 @@
-//! Analytics tab: what the snapshot collector has gathered, and how well
+//! Research, snapshots: what the snapshot collector has gathered, and how well
 //! market prices predicted outcomes. Deliberately simple — the data is kept
 //! for later analysis; this tab only shows it is there and growing.
 

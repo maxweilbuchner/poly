@@ -34,23 +34,44 @@ pub const DEFAULT_MARKET_MAX_SLIPPAGE: f64 = 0.02;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tab {
     Markets,
-    Positions,
-    Balance,
-    Analytics,
-    Viewer,
+    Portfolio,
     Strategies,
+    Research,
+}
+
+/// What the Research tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ResearchView {
+    /// Any wallet's portfolio, by address.
+    #[default]
+    Wallets,
+    /// What the hourly market snapshots have collected.
+    Snapshots,
+}
+
+impl ResearchView {
+    pub fn next(self) -> Self {
+        match self {
+            ResearchView::Wallets => ResearchView::Snapshots,
+            ResearchView::Snapshots => ResearchView::Wallets,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ResearchView::Wallets => "Wallets",
+            ResearchView::Snapshots => "Snapshots",
+        }
+    }
 }
 
 impl Tab {
     /// Every tab with its label, in the order of the tab bar. A tab's digit
     /// is its place in it.
-    pub const ALL: [(Tab, &str); 6] = [
+    pub const ALL: [(Tab, &str); 4] = [
         (Tab::Markets, "Markets"),
-        (Tab::Positions, "Positions"),
-        (Tab::Balance, "Balance"),
-        (Tab::Analytics, "Analytics"),
-        (Tab::Viewer, "Viewer"),
+        (Tab::Portfolio, "Portfolio"),
         (Tab::Strategies, "Strategies"),
+        (Tab::Research, "Research"),
     ];
 }
 
@@ -346,7 +367,7 @@ pub enum RemoteSearch {
     Failed,
 }
 
-/// Time window of the Balance tab's net-worth chart.
+/// Time window of the Portfolio tab's net-worth chart.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum ChartRange {
     Day,
@@ -357,6 +378,13 @@ pub enum ChartRange {
 }
 
 impl ChartRange {
+    pub const ALL: [ChartRange; 4] = [
+        ChartRange::Day,
+        ChartRange::Week,
+        ChartRange::Month,
+        ChartRange::All,
+    ];
+
     pub fn next(&self) -> Self {
         match self {
             ChartRange::Day => ChartRange::Week,
@@ -460,7 +488,7 @@ impl OrderForm {
 /// calibration. Fixed so stored `calibration_price` rows stay comparable.
 pub const CALIBRATION_HOURS: u64 = 3;
 
-/// What the Analytics tab shows: the collected dataset and how well market
+/// What Research's snapshots show: the collected dataset and how well market
 /// prices predicted outcomes.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyticsStats {
@@ -493,6 +521,7 @@ pub enum ListRow {
 
 pub struct App {
     pub active_tab: Tab,
+    pub research_view: ResearchView,
     pub screen_stack: Vec<Screen>,
 
     // Markets
@@ -539,10 +568,10 @@ pub struct App {
     pub positions_list_state: ratatui::widgets::ListState,
     pub orders_list_state: ratatui::widgets::ListState,
     /// List settled losses (resolved against the held outcome) on the
-    /// Positions tab. Off by default; persisted in `ui_state.json`.
+    /// Portfolio tab. Off by default; persisted in `ui_state.json`.
     pub show_settled_losses: bool,
 
-    // Trade history — the Positions tab's bottom panel shows it in place of
+    // Trade history — the Portfolio tab's lower list shows it in place of
     // open orders while `positions_show_history` is set.
     pub positions_show_history: bool,
     pub fills: Vec<crate::types::Fill>,
@@ -565,10 +594,10 @@ pub struct App {
     pub net_worth_last_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Whether a net worth log task is currently in-flight
     pub net_worth_in_progress: bool,
-    /// How far back the Balance chart looks.
+    /// How far back the net-worth chart looks.
     pub net_worth_range: ChartRange,
-    /// Best bid per held token at the last net worth log: the Balance
-    /// summary values positions at it, as the logged history does.
+    /// Best bid per held token at the last net worth log: net worth
+    /// values positions at it, as the logged history does.
     pub position_bids: HashMap<String, f64>,
 
     // Flash message — (text, shown_at, is_error). Errors stay 5s; others 3s.
@@ -680,7 +709,7 @@ pub struct App {
     // When positions data last arrived — used for auto-refresh timer and "Xs ago" display
     pub positions_refreshed_at: Option<Instant>,
 
-    // When balance data last arrived — used for Balance tab 2s auto-refresh
+    // When balance data last arrived — paces the refresh
     pub balance_refreshed_at: Option<Instant>,
 
     // When the last full markets page arrived — used for Tick auto-refresh + Weather header freshness
@@ -730,7 +759,7 @@ pub struct App {
     /// Set to true after setup completes — signals the event loop to exit for restart.
     pub setup_complete: bool,
 
-    // Viewer tab — browse any user's portfolio by address
+    // Research, wallets — browse any user's portfolio by address
     pub viewer_address_input: String,
     pub viewer_address_editing: bool,
     pub viewer_address: Option<String>,
@@ -913,6 +942,7 @@ impl App {
     pub fn new() -> Self {
         Self {
             active_tab: Tab::Markets,
+            research_view: ResearchView::default(),
             screen_stack: vec![Screen::MarketList],
 
             markets: Vec::new(),
@@ -1160,12 +1190,15 @@ impl App {
         true
     }
 
-    /// The rows the Positions tab lists, as indices into `positions`: all of
-    /// them, minus settled losses unless `show_settled_losses`. The list
+    /// The rows the Portfolio tab lists, as indices into `positions`: all of
+    /// them, minus settled losses and leftovers unless `show_settled_losses`. The list
     /// cursor (`positions_list_state`) counts these rows, not `positions`.
     pub fn visible_positions(&self) -> Vec<usize> {
         (0..self.positions.len())
-            .filter(|&i| self.show_settled_losses || !self.positions[i].is_settled_loss())
+            .filter(|&i| {
+                let p = &self.positions[i];
+                self.show_settled_losses || !(p.is_settled_loss() || p.is_leftover())
+            })
             .collect()
     }
 
@@ -1766,18 +1799,6 @@ pub(crate) fn format_signed_pnl(v: f64) -> String {
     }
 }
 
-/// Format a signed dollar amount to the cent: `+$1.90`, `-$11.00`. Amounts
-/// that round to zero render as `$0.00` rather than `-$0.00`.
-pub(crate) fn format_signed_usd(v: f64) -> String {
-    if v.abs() < 0.005 {
-        "$0.00".to_string()
-    } else if v > 0.0 {
-        format!("+${:.2}", v)
-    } else {
-        format!("-${:.2}", -v)
-    }
-}
-
 pub(crate) fn market_category(m: &crate::types::Market) -> Option<&'static str> {
     market_category_from_parts(&m.question, &m.slug)
 }
@@ -2137,7 +2158,7 @@ pub enum AppEvent {
     /// Startup-only: net worth history loaded from DB (no new data point written).
     NetWorthHistoryLoaded(Vec<(f64, f64)>),
 
-    /// Viewer tab: positions loaded for an arbitrary address.
+    /// Research: positions loaded for an arbitrary address.
     ViewerPositionsLoaded(Vec<Position>),
     /// The Strategies tab's data: whether an engine runs, the other machine
     /// it is pinned to if any, why the config or ledger could not be read,

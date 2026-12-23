@@ -8,13 +8,7 @@ pub(super) fn handle_strategies_key(
     tx: &UnboundedSender<AppEvent>,
 ) {
     match key.code {
-        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('2') => switch_tab(app, Tab::Positions, client, tx),
-        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
-        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => {} // already here
-        KeyCode::Tab => switch_tab(app, Tab::Markets, client, tx),
+        KeyCode::Tab => switch_tab(app, Tab::Research, client, tx),
         KeyCode::Down | KeyCode::Char('j') => app.strategies.step(true),
         KeyCode::Up | KeyCode::Char('k') => app.strategies.step(false),
         KeyCode::Char('r') => {

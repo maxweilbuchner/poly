@@ -8,12 +8,6 @@ pub(super) fn handle_positions_key(
     tx: &UnboundedSender<AppEvent>,
 ) {
     match key.code {
-        KeyCode::Char('1') => switch_tab(app, Tab::Markets, client, tx),
-        KeyCode::Char('2') => {} // already here
-        KeyCode::Char('3') => switch_tab(app, Tab::Balance, client, tx),
-        KeyCode::Char('4') => switch_tab(app, Tab::Analytics, client, tx),
-        KeyCode::Char('5') => switch_tab(app, Tab::Viewer, client, tx),
-        KeyCode::Char('6') => switch_tab(app, Tab::Strategies, client, tx),
         KeyCode::Tab => {
             app.positions_focus_orders = !app.positions_focus_orders;
         }
@@ -28,9 +22,14 @@ pub(super) fn handle_positions_key(
             app.loading = true;
             tasks::spawn_load_positions(Arc::clone(&client), tx.clone());
             tasks::spawn_load_orders(Arc::clone(&client), tx.clone());
-            tasks::spawn_load_history(client, tx.clone());
+            tasks::spawn_load_history(Arc::clone(&client), tx.clone());
+            tasks::spawn_load_balance(client, tx.clone());
         }
-        // l — show or hide settled losses; the cursor stays on its position
+        // t — net-worth chart range: 1d → 1w → 1m → all
+        KeyCode::Char('t') => {
+            app.net_worth_range = app.net_worth_range.next();
+        }
+        // l — show or hide settled losses and leftovers; the cursor stays on its position
         KeyCode::Char('l') => {
             let selected = app.selected_position();
             app.show_settled_losses = !app.show_settled_losses;
@@ -398,8 +397,6 @@ pub(super) fn open_amend(
     };
     open_order_form(app, client, tx, form);
 }
-
-// ── Viewer key handler ───────────────────────────────────────────────────────
 
 pub(super) fn handle_cancel_order_confirm_key(
     app: &mut App,

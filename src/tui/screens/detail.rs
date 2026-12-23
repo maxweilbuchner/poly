@@ -7,7 +7,6 @@ use ratatui::{
     Frame,
 };
 
-use super::balance::{make_gridline_values, make_time_labels};
 use crate::tui::widgets::order_book;
 use crate::tui::{theme, App, CHART_RANGES};
 use crate::types::{PricePoint, Side};
@@ -992,6 +991,35 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     lines
 }
 
+fn make_time_labels(x_min: f64, x_max: f64) -> Vec<Span<'static>> {
+    use chrono::{Local, TimeZone};
+    let fmt = if (x_max - x_min) > 86400.0 {
+        "%b %d"
+    } else {
+        "%H:%M"
+    };
+    let mid = (x_min + x_max) / 2.0;
+    [x_min, mid, x_max]
+        .iter()
+        .map(|&ts| {
+            let label = Local
+                .timestamp_opt(ts as i64, 0)
+                .single()
+                .map(|dt| dt.format(fmt).to_string())
+                .unwrap_or_default();
+            Span::styled(label, Style::default().fg(theme::VERY_DIM))
+        })
+        .collect()
+}
+
+fn make_gridline_values(y_lo: f64, y_hi: f64, n: usize) -> Vec<f64> {
+    if n < 2 {
+        return vec![y_lo, y_hi];
+    }
+    let step = (y_hi - y_lo) / (n - 1) as f64;
+    (0..n).map(|i| y_lo + step * i as f64).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1253,8 +1281,10 @@ mod tests {
                 assert!(labelled, "{label} missing at {w}x{h}:\n{text}");
             }
             let (start, end) = (at(1_794_240_000), at(1_794_240_000 + 29 * 2_880));
+            // Below the title: the clock in the tab bar can read the same.
             let axis = text
                 .lines()
+                .skip(top)
                 .find(|r| r.trim_end().trim_end_matches('│').ends_with(&end));
             let axis = axis.unwrap_or_else(|| panic!("{end} missing at {w}x{h}:\n{text}"));
             assert!(axis.contains(&start), "{start} missing at {w}x{h}:\n{text}");

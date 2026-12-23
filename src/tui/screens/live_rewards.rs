@@ -665,7 +665,7 @@ fn day_lines(
 }
 
 /// "+2.00", "-0.40" or "0.00", in its color. A loss of nothing is not a loss.
-fn signed(v: f64) -> (String, Style) {
+pub(super) fn signed(v: f64) -> (String, Style) {
     if v.abs() < 0.005 {
         return ("0.00".to_string(), fg(theme::DIM));
     }
