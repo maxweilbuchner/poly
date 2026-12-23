@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-23
+
 ### Added
 - **Scripts to run the engine on a server.** `scripts/server-setup.sh` prepares a fresh Ubuntu server, and `scripts/deploy.sh` builds the pushed code there and restarts the engine. The README's "Running the engine on a server" walks through moving the engine.
 - **`[engine] host` keeps the engine on one machine.** Set it to a hostname in `strategies.toml`, and on any other machine `poly engine run` refuses to start the engine and the TUI starts none, so a second computer can't quote the same wallet. There, the Strategies tab and `poly engine status` say where the engine runs.
@@ -526,7 +528,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.0...HEAD
+[0.14.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...v0.14.0
 [0.13.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...v0.13.0
 [0.12.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...v0.12.0
 [0.11.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...v0.11.1
