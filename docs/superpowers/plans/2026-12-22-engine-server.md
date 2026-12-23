@@ -13,6 +13,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-22-engine-server-design.md`
 
+**Status (2026-12-23):** paused after Task 3. Max hosts the server only if the next few days of `rewards-live` on the Mac are positive. Resume at Task 1, step 4, once Max has created the server and sent its IPv4 address.
+
 ## Global Constraints
 
 - Server location: `GET https://polymarket.com/api/geoblock` from the box must return `"blocked": false` and `"country": "FI"`, checked before anything else is installed.
@@ -46,10 +48,10 @@
 
 **Files (outside the repo):** create `~/.ssh/id_ed25519_poly` and `~/.ssh/id_ed25519_poly.pub`; append to `~/.ssh/config`.
 
-- [ ] **Step 1: Get Max's yes to create the key.**
-- [ ] **Step 2: Create the key.** Run `ssh-keygen -q -t ed25519 -N "" -C poly-engine-server -f ~/.ssh/id_ed25519_poly`.
+- [x] **Step 1: Get Max's yes to create the key.**
+- [x] **Step 2: Create the key.** Run `ssh-keygen -q -t ed25519 -N "" -C poly-engine-server -f ~/.ssh/id_ed25519_poly`.
   It has no passphrase, because the wallet key already sits unencrypted in `~/.poly/config.toml` and deploys must run unattended.
-- [ ] **Step 3: Show Max the public key** (`.pub` only) and the Hetzner steps:
+- [x] **Step 3: Show Max the public key** (`.pub` only) and the Hetzner steps:
   - Cloud → new project → Add server.
   - Location Helsinki, image Ubuntu 24.04, a 4 GB type (CAX11 or CX23).
   - SSH key: paste. Backups on. Name `poly`.
@@ -73,7 +75,9 @@
   - `fn this_host() -> String`: the trimmed stdout of the `hostname` command, `""` on any failure, with no new dependency.
   - `run()` returns `Err(format!("the engine runs on {host}, not on {here}"))` before it claims the lock.
 
-- [ ] **Step 1: Write the failing tests** in `engine::tests`.
+**As built (d27cff3):** also `pub fn runs_elsewhere(cfg: &EngineConfig) -> Option<String>`. On another machine the TUI starts no engine, and the Strategies tab and `poly engine status` (JSON `runs_on`) say "Engine runs on <host>". The run test checks that no lock file or ledger was created.
+
+- [x] **Step 1: Write the failing tests** in `engine::tests`.
   - `the_engine_runs_only_on_its_host`:
     - `runs_here(None, "x")` is true.
     - `runs_here(Some("poly"), "poly")` is true.
@@ -86,17 +90,17 @@
     - Run it with no instances, `PolyClient::new_test("http://127.0.0.1:9", …)` and `max_ticks = Some(1)`.
     - The error contains `"runs on no-such-host"`, and `claim(&paths.lock)` succeeds afterwards.
   - `the_engine_table_reads_host`: `load_instances` on a `strategies.toml` holding `[engine]\nhost = "poly"` gives `cfg.host == Some("poly")`.
-- [ ] **Step 2: Run the tests to see them fail.** `cargo test --lib engine::tests::the_engine` and `cargo test --lib engine::tests::run_refuses` fail to compile, because neither `host` nor `runs_here` exists yet.
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run the tests to see them fail.** `cargo test --lib engine::tests::the_engine` and `cargo test --lib engine::tests::run_refuses` fail to compile, because neither `host` nor `runs_here` exists yet.
+- [x] **Step 3: Implement.**
   - Add the field with a doc comment.
   - `runs_here` compares the text before the first `.` of each name, case-insensitively.
   - The check is the first statement of `run`.
-- [ ] **Step 4: Run the tests to see them pass**, then `cargo test --lib engine` (104+ pass) and `cargo fmt`.
-- [ ] **Step 5: Docs.**
+- [x] **Step 4: Run the tests to see them pass**, then `cargo test --lib engine` (104+ pass) and `cargo fmt`.
+- [x] **Step 5: Docs.**
   - README: add `host = "poly"   # run only on the machine with this hostname; unset: any` to the `[engine]` block.
   - CHANGELOG Added: "**`[engine] host` pins the engine to one machine.** Elsewhere `poly engine run` and the TUI refuse to start it, so a second machine can't trade the same wallet."
   - CLAUDE.md: mention `[engine] host` beside the single-runner lock.
-- [ ] **Step 6: Commit, push and install.**
+- [x] **Step 6: Commit, push and install.**
   - `git add -- src/engine/registry.rs src/engine/mod.rs README.md CHANGELOG.md CLAUDE.md`
   - `git commit -m "feat(engine): pin the engine to one machine with [engine] host"`
   - Push (the hook runs CI), then run `cargo install --path . --locked --target-dir target`.
@@ -109,11 +113,13 @@
 - Docs: README (a new "Running the engine on a server" section after the strategies config), CLAUDE.md (one line under Workflow), CHANGELOG Added.
 
 **Interfaces:**
-- `server-setup.sh` runs as root on the box: `ssh poly-root 'bash -s' < scripts/server-setup.sh`. It is idempotent, and on success its last line is `SETUP_OK`.
+- `server-setup.sh` runs as root on the box: `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`. It is idempotent, and on success its last line is `SETUP_OK`.
 - `deploy.sh [ssh-host]`, default `poly`, runs on the Mac. Its last line is `DEPLOYED <short-sha> <poly --version>`.
 
-- [ ] **Step 1: Write the refusal test.** In a throwaway clone (`git clone -q . "$T" && cd "$T" && git commit -q --allow-empty -m t`), `scripts/deploy.sh` must exit non-zero, print `HEAD is not on origin/main`, and make no SSH call.
-- [ ] **Step 2: Write `server-setup.sh`, in this order:**
+**As built (d497ea6):** the unit has no `network-online.target` (a user unit can't order itself on a system target, and the engine retries without network anyway). `cmake` is installed in case `aws-lc-sys` needs it. The setup script is copied over and run rather than piped into `bash -s`, where a command that reads stdin could swallow the rest of it.
+
+- [x] **Step 1: Write the refusal test.** In a throwaway clone (`git clone -q . "$T" && cd "$T" && git commit -q --allow-empty -m t`), `scripts/deploy.sh` must exit non-zero, print `HEAD is not on origin/main`, and make no SSH call.
+- [x] **Step 2: Write `server-setup.sh`, in this order:**
   1. `timedatectl set-timezone Europe/Vienna`.
   2. `apt-get` update and upgrade, then install `build-essential pkg-config sqlite3 unattended-upgrades ufw logrotate curl ca-certificates`, non-interactive.
   3. Turn unattended-upgrades on.
@@ -132,23 +138,23 @@
 
       Run `daemon-reload`, but do not enable it.
   11. Write `/etc/logrotate.d/poly-engine`: weekly, rotate 8, compress, copytruncate, missingok.
-- [ ] **Step 3: Write `deploy.sh`, in this order:**
+- [x] **Step 3: Write `deploy.sh`, in this order:**
   1. `git merge-base --is-ancestor HEAD origin/main`, or refuse.
   2. `git archive HEAD | ssh $H 'rm -rf ~/src/poly-v2 && mkdir -p ~/src/poly-v2 && tar -x -C ~/src/poly-v2'`.
   3. `ssh $H 'cd ~/src/poly-v2 && ~/.cargo/bin/cargo install --path . --locked --force --target-dir ~/target'`.
   4. If `systemctl --user is-enabled poly-engine`, restart it and check `is-active` after 5 s. Otherwise say "installed; the engine service is not enabled".
-- [ ] **Step 4: Verify.**
+- [x] **Step 4: Verify.**
   - `bash -n` passes on both scripts.
   - The Step 1 refusal test passes.
   - `scripts/deploy.sh no-such-host` from this checkout (HEAD pushed) gets past the check and fails at ssh.
-- [ ] **Step 5: Docs, then commit and push.** Commit as `feat(scripts): set up and deploy the engine on a server`.
+- [x] **Step 5: Docs, then commit and push.** Commit as `feat(scripts): set up and deploy the engine on a server`.
 
 ### Task 4: Provision the server (engine not started)
 
 - [ ] **Step 1: Geoblock check, before anything else.** Run `ssh poly-root 'curl -s https://polymarket.com/api/geoblock'` and print only `blocked` and `country`.
   - It must show false and FI. Otherwise stop and tell Max: delete the server and try UpCloud Helsinki.
   - Also, `curl -s https://clob.polymarket.com/time` answers.
-- [ ] **Step 2: Run the setup.** Run `ssh poly-root 'bash -s' < scripts/server-setup.sh`; the last line is `SETUP_OK`.
+- [ ] **Step 2: Run the setup.** Run `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`; the last line is `SETUP_OK`.
   - `ssh poly true` works.
   - `sshd -T` shows `passwordauthentication no` and `permitrootlogin without-password`.
   - `ufw status` shows OpenSSH only.
