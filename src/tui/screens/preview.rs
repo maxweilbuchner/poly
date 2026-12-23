@@ -215,7 +215,7 @@ fn book_lines(book: &OrderBook, levels: usize, width: usize) -> Vec<Line<'static
         .map(|l| cents(l.price).chars().count())
         .max()
         .unwrap_or(0);
-    const SIZE_W: usize = 6;
+    const SIZE_W: usize = 7;
     // Half the pane, less the size, the price and the space around the bar.
     let bar_w = (width / 2).saturating_sub(SIZE_W + price_w + 3);
     let bar = |l: &PriceLevel| {
