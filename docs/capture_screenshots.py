@@ -33,14 +33,14 @@ import math
 import pyte
 from PIL import Image, ImageDraw
 
-COLS, ROWS = 120, 34
+COLS, ROWS = 150, 38
 DOCS = os.path.dirname(os.path.abspath(__file__))
 BG = "#0a0a12"  # theme::BG
 TEXT = (196, 196, 196)  # freeze's default text colour
 
 # freeze's layout, in its own units: where the first cell starts and the size
 # of a cell at --font.size 13, --line-height 1.3, --padding 20 with --window.
-# freeze's font has no braille (the price chart) and no star, and its PNG
+# freeze's font has no braille (the price chart), star or Enter arrow, and its PNG
 # renderer takes no other font, so those cells are drawn here instead.
 FONT_SIZE, LINE_HEIGHT, PADDING = 13, 1.3, 20
 CELL_W, CELL_H = FONT_SIZE * 0.6, FONT_SIZE * LINE_HEIGHT
@@ -66,11 +66,11 @@ def rgb(colour):
 
 
 def hand_drawn(data):
-    return data == "\u2605" or "\u2800" < data <= "\u28ff"
+    return data in ("\u2605", "\u21b5") or "\u2800" < data <= "\u28ff"
 
 
 def draw_missing_glyphs(path, cells):
-    """Draw the braille and star cells freeze left blank onto its PNG."""
+    """Draw the braille, star and Enter-arrow cells freeze left blank onto its PNG."""
     im = Image.open(path).convert("RGB")
     scale = im.width / (2 * PADDING + COLS * CELL_W)
     draw = ImageDraw.Draw(im)
@@ -86,6 +86,15 @@ def draw_missing_glyphs(path, cells):
                 rr = r if i % 2 == 0 else r * 0.4
                 points.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
             draw.polygon(points, fill=colour)
+            continue
+        if data == "\u21b5":
+            left, right, mid = x0 + w * 0.1, x0 + w * 0.85, y0 + h * 0.6
+            line = max(1, round(w * 0.1))
+            draw.line([(right, y0 + h * 0.3), (right, mid), (left, mid)],
+                      fill=colour, width=line)
+            head = w * 0.3
+            draw.polygon([(left, mid), (left + head, mid - head),
+                          (left + head, mid + head)], fill=colour)
             continue
         bits, r = ord(data) - 0x2800, w * 0.13
         for n, (dx, dy) in enumerate(BRAILLE_DOTS):
@@ -189,6 +198,7 @@ def main():
         keys(b"\x1b", 1)        # dismiss the first-run setup wizard
         pump(8)                 # markets load
         keys(b"ddddd", 1)       # date filter → 24h: a livelier mix than the default
+        keys(b"p", 5)           # price filter → 5–95¢: markets still open; preview loads
         shot("screenshot.png")
         keys(b"\r", 5)          # open the top market; book + history load
         shot("screenshot-detail.png")
