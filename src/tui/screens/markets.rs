@@ -219,7 +219,7 @@ struct MRow {
     /// Shown after the question and never cut: an event's market count.
     tail: String,
     /// What tells a market from the others of its event ("100,000"), shown
-    /// as the tail when the question is cut.
+    /// as the tail when the question loses it by being cut.
     label: String,
     starred: bool,
     /// Has a price alert waiting to fire.
@@ -415,8 +415,8 @@ fn render_rows(f: &mut Frame, head: Rect, body: Rect, app: &mut App) {
     let items: Vec<ListItem> = rows
         .into_iter()
         .map(|mut r| {
-            let cut = r.question.chars().count() + r.tail.chars().count() > name_w;
-            if cut && r.tail.is_empty() && (1..=LABEL_MAX).contains(&r.label.chars().count()) {
+            let lost = !truncate_middle(&r.question, name_w).contains(&r.label);
+            if lost && r.tail.is_empty() && r.label.chars().count() <= LABEL_MAX {
                 r.tail = format!(" · {}", r.label);
             }
             let tail_w = r.tail.chars().count();
@@ -802,6 +802,10 @@ mod tests {
                 assert!(text.contains(level), "{w}x{h} lacks {level:?}:\n{text}");
             }
         }
+        // Only what the cut takes away is added.
+        app.markets[0].group_item_title = "December 23".into();
+        assert!(!screen_text(&mut app, 80, 24).contains(" · December 23"));
+        app.markets[0].group_item_title = "96,000".into();
         // A name that fits needs no label.
         assert!(!screen_text(&mut app, 127, 30).contains(" · 96,000"));
     }
