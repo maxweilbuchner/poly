@@ -31,6 +31,11 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+/// A price in cents, as fine as it is: "57¢", "99.6¢".
+pub(super) fn cents(p: f64) -> String {
+    format!("{}¢", (p * 10_000.0).round() / 100.0)
+}
+
 /// Cuts the middle out of `s`, for names that differ only near their end.
 pub(super) fn truncate_middle(s: &str, max: usize) -> String {
     let len = s.chars().count();

@@ -1,5 +1,7 @@
+use super::positions::open_order_from_position;
 use super::*;
 use crate::tui::ListRow;
+use crate::types::Position;
 
 // ── Markets screen key handler ────────────────────────────────────────────────
 
@@ -117,6 +119,47 @@ pub(super) fn handle_markets_key(
             });
         }
         KeyCode::Char('A') => open_alerts(app),
+        KeyCode::Char('b') => match app.selected_row_lead() {
+            Some((market, idx)) => {
+                if let Some(outcome) = market.outcomes.get(idx) {
+                    let form = OrderForm {
+                        side: Some(Side::Buy),
+                        token_id: outcome.token_id.clone(),
+                        outcome_name: outcome.name.clone(),
+                        neg_risk: market.neg_risk,
+                        ..Default::default()
+                    };
+                    // Any book still held for this token is from an earlier
+                    // visit to its market.
+                    app.order_books.retain(|(_, b)| b.token_id != form.token_id);
+                    open_order_form(app, &client, tx, form);
+                }
+            }
+            None if app.selected_row().is_some() => {
+                app.set_flash("Open the event with Enter to buy in one of its markets")
+            }
+            None => {}
+        },
+        // S — sell what is held here; `s` sorts.
+        KeyCode::Char('S') => {
+            let id = app.selected_row_lead().map(|(m, _)| m.condition_id.clone());
+            let held = |p: &Position| {
+                p.size > 0.0 && !p.market_closed && Some(&p.market_id) == id.as_ref()
+            };
+            match app.positions.iter().position(held) {
+                Some(i) => open_order_from_position(app, &client, tx, i, Side::Sell, false),
+                None if id.is_some() => app.set_flash("You hold no shares in this market"),
+                None if app.selected_row().is_some() => {
+                    app.set_flash("Open the event with Enter to sell in one of its markets")
+                }
+                None => {}
+            }
+        }
+        KeyCode::Esc if app.list_filtered() => {
+            app.clear_filters();
+            app.market_list_state.select(Some(0));
+            app.save_ui_state();
+        }
         KeyCode::Char('a') => app.open_list_alert_prompt(),
         KeyCode::Char('c') => {
             let cats = app.cached_categories.clone();
@@ -431,6 +474,74 @@ mod tests {
         app.market_list_state.select(Some(4));
         press(&mut app, KeyCode::Char('*'), &tx);
         assert_eq!(starred(&app), ["e1"]);
+    }
+
+    #[tokio::test]
+    async fn b_and_shift_s_trade_in_the_selected_market() {
+        let mut app = grouped_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for m in &mut app.markets {
+            m.outcomes[1].token_id = format!("{}-no", m.condition_id);
+            (m.outcomes[0].price, m.outcomes[1].price) = (0.2, 0.8);
+        }
+
+        // An event row is not a market.
+        app.market_list_state.select(Some(1));
+        for c in ['b', 'S'] {
+            app.flash = None;
+            press(&mut app, KeyCode::Char(c), &tx);
+            assert_eq!(app.screen_stack, vec![Screen::MarketList]);
+            assert!(app.flash.is_some());
+        }
+
+        // Buying takes the outcome the row prices.
+        app.market_list_state.select(Some(2));
+        press(&mut app, KeyCode::Char('b'), &tx);
+        assert_eq!(app.screen_stack.pop(), Some(Screen::OrderEntry));
+        assert_eq!(app.order_form.side, Some(Side::Buy));
+        assert_eq!(app.order_form.token_id, "s2-no");
+
+        // Selling takes the shares held, whichever outcome they are on.
+        app.flash = None;
+        press(&mut app, KeyCode::Char('S'), &tx);
+        assert_eq!(app.screen_stack, vec![Screen::MarketList]);
+        assert!(app.flash.is_some(), "nothing held");
+        app.positions = vec![Position {
+            market_id: "s2".into(),
+            market_question: "s2".into(),
+            outcome: "Yes".into(),
+            token_id: "s2-yes".into(),
+            size: 12.0,
+            avg_price: 0.3,
+            current_price: 0.2,
+            realized_pnl: 0.0,
+            unrealized_pnl: -1.2,
+            end_date: None,
+            neg_risk: false,
+            market_closed: false,
+            won: None,
+            redeemable: false,
+            protocol_v2: false,
+        }];
+        press(&mut app, KeyCode::Char('S'), &tx);
+        assert_eq!(app.screen_stack.pop(), Some(Screen::OrderEntry));
+        assert_eq!(app.order_form.side, Some(Side::Sell));
+        assert_eq!(app.order_form.token_id, "s2-yes");
+        assert_eq!(app.order_form.size_input, "12.00");
+    }
+
+    #[tokio::test]
+    async fn esc_clears_the_search_and_the_filters() {
+        let mut app = grouped_app();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.search_query = "s1".into();
+        app.volume_custom = Some(1000.0);
+        app.watchlist_only = true;
+        app.rebuild_filter();
+        assert!(rows(&app).is_empty());
+        press(&mut app, KeyCode::Esc, &tx);
+        assert!(!app.list_filtered());
+        assert_eq!(rows(&app), ["s1", "E x2", "s2"], "still grouped");
     }
 
     #[tokio::test]

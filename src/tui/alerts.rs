@@ -230,19 +230,14 @@ impl App {
     /// prices — a plain row's leading outcome, an event member's Yes. An
     /// event row is several markets, so it only says to open the event.
     pub fn open_list_alert_prompt(&mut self) {
-        let (i, idx) = match self.selected_row() {
-            Some(ListRow::Market(i)) => {
-                let lead = super::screens::markets::lead_index(&self.markets[*i]);
-                (*i, lead.unwrap_or(0))
-            }
-            Some(ListRow::Member(i)) => (*i, 0),
-            Some(ListRow::Event(_)) => {
-                self.set_flash("Open the event with Enter to set an alert on one of its markets");
-                return;
-            }
-            None => return,
+        if let Some(ListRow::Event(_)) = self.selected_row() {
+            self.set_flash("Open the event with Enter to set an alert on one of its markets");
+            return;
+        }
+        let Some((market, idx)) = self.selected_row_lead() else {
+            return;
         };
-        let cid = self.markets[i].condition_id.clone();
+        let cid = market.condition_id.clone();
         self.open_alert_prompt_on(Some((cid, idx)));
     }
 

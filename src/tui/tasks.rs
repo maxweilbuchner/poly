@@ -1546,6 +1546,18 @@ pub(super) fn spawn_fetch_tick_size(
 
 /// Fetch the book an order form needs when none is on screen for its token
 /// (opened from Positions, or before the detail's books arrived).
+/// The order book for the preview beside the Markets list.
+pub(super) fn spawn_load_preview_book(
+    client: Arc<PolyClient>,
+    tx: UnboundedSender<AppEvent>,
+    token_id: String,
+) {
+    tokio::spawn(async move {
+        let book = client.get_order_book(&token_id).await.ok();
+        let _ = tx.send(AppEvent::PreviewBook(token_id, book));
+    });
+}
+
 pub(super) fn spawn_fetch_form_book(
     client: Arc<PolyClient>,
     tx: UnboundedSender<AppEvent>,

@@ -160,6 +160,20 @@ pub(super) fn handle_event(
                 }
             }
 
+            // The preview beside the Markets list follows the selection.
+            if let Some((market, token, first)) = app.preview_due(Instant::now()) {
+                tasks::spawn_load_preview_book(Arc::clone(&client), tx.clone(), token);
+                if first {
+                    let interval = app.sparkline_interval;
+                    tasks::spawn_load_price_history(
+                        Arc::clone(&client),
+                        tx.clone(),
+                        &market,
+                        interval,
+                    );
+                }
+            }
+
             // Live prices may have reordered a probability-sorted list.
             app.resort_list_if_due(Instant::now());
 
@@ -335,6 +349,14 @@ pub(super) fn handle_event(
                 {
                     app.order_form.prefill_price(book);
                 }
+            }
+        }
+
+        // A slow reply for a row the selection has left is dropped.
+        AppEvent::PreviewBook(token_id, book) => {
+            if let Some(p) = app.preview.as_mut().filter(|p| p.token_id == token_id) {
+                p.failed = book.is_none();
+                p.book = book;
             }
         }
 

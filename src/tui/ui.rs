@@ -56,23 +56,18 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // An overlay (alerts, help, the quit menu, a confirm dialog) draws over
     // the detail it was opened from.
     let over_detail = app.screen_stack.contains(&Screen::MarketDetail);
-    match app.current_screen().cloned() {
-        Some(Screen::MarketDetail)
-        | Some(Screen::MarketRules)
-        | Some(Screen::OrderEntry)
-        | Some(Screen::OrderConfirm) => {
-            detail::render(f, content, app);
-        }
-        _ if over_detail => detail::render(f, content, app),
-        _ => match &app.active_tab {
-            Tab::Markets => render_markets_content(f, content, app),
+    if over_detail {
+        detail::render(f, content, app);
+    } else {
+        match &app.active_tab {
+            Tab::Markets => markets::render(f, content, app),
             Tab::Portfolio => portfolio::render(f, content, app),
             Tab::Strategies => strategies::render(f, content, app),
             Tab::Research => match app.research_view {
                 ResearchView::Wallets => viewer::render(f, content, app),
                 ResearchView::Snapshots => analytics::render(f, content, app),
             },
-        },
+        }
     }
 
     // Render global modal overlays on top of everything.
@@ -108,18 +103,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // The command palette sits over whatever screen it was opened on.
     render_palette(f, full, app);
-}
-
-fn render_markets_content(f: &mut Frame, area: Rect, app: &mut App) {
-    match app.current_screen().cloned() {
-        // Detail is always shown as the background; overlays are drawn globally above.
-        Some(Screen::MarketDetail) | Some(Screen::MarketRules) | Some(Screen::OrderEntry) => {
-            detail::render(f, area, app);
-        }
-        _ => {
-            markets::render(f, area, app);
-        }
-    }
 }
 
 // ── Modal helpers ─────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ pub mod screens {
     pub mod markets;
     pub mod order;
     pub mod portfolio;
+    pub mod preview;
     pub mod rewards;
     pub mod setup;
     pub mod strategies;
@@ -416,6 +417,8 @@ pub fn test_app() -> App {
         reload_anchor: None,
         list_resorted_at: None,
         list_nav_at: None,
+        preview_shown: false,
+        preview: None,
         loading: false,
         markets_loading_more: false,
         last_error: None,
@@ -1777,6 +1780,64 @@ mod tests {
         app.resort_list_if_due(t0 + LIST_RESORT_EVERY);
         assert_eq!(row_ids(&app), ["b", "c", "a"]);
         assert_eq!(app.market_list_state.selected(), Some(0));
+    }
+
+    /// The preview loads once the selection has rested on a row, reads the
+    /// book again while it stays, and takes no reply meant for another row.
+    #[test]
+    fn preview_follows_the_selection_once_it_rests() {
+        let mut app = app_by_probability(&[("a", "", 0.90), ("b", "", 0.80)]);
+        app.market_list_state.select(Some(0));
+        let t0 = Instant::now();
+        assert!(app.preview_due(t0).is_none());
+        assert!(app.preview.is_none(), "no room for it, so nothing to load");
+
+        app.preview_shown = true;
+        assert!(app.preview_due(t0).is_none());
+        app.market_list_state.select(Some(1));
+        let moved = t0 + PREVIEW_REST;
+        assert!(app.preview_due(moved).is_none(), "still scrolling");
+        assert!(app
+            .preview_due(moved + PREVIEW_REST - Duration::from_millis(1))
+            .is_none());
+        let asked = moved + PREVIEW_REST;
+        let (market, token, first) = app.preview_due(asked).unwrap();
+        assert_eq!(
+            (market.condition_id.as_str(), token.as_str()),
+            ("b", "b-yes")
+        );
+        assert!(first);
+        assert!(app.preview_due(asked).is_none(), "asked already");
+
+        let book = |token: &str| crate::types::OrderBook {
+            token_id: token.into(),
+            bids: Vec::new(),
+            asks: Vec::new(),
+        };
+        send(
+            &mut app,
+            AppEvent::PreviewBook("a-yes".into(), Some(book("a-yes"))),
+        );
+        assert!(
+            app.preview.as_ref().unwrap().book.is_none(),
+            "a's late reply"
+        );
+        send(
+            &mut app,
+            AppEvent::PreviewBook("b-yes".into(), Some(book("b-yes"))),
+        );
+        assert!(app.preview.as_ref().unwrap().book.is_some());
+
+        let (_, _, first) = app.preview_due(asked + PREVIEW_EVERY).unwrap();
+        assert!(!first);
+
+        // Nothing loads for a list that is covered or on another tab.
+        let later = asked + PREVIEW_EVERY * 3;
+        app.screen_stack.push(Screen::Help);
+        assert!(app.preview_due(later).is_none());
+        app.screen_stack.pop();
+        app.active_tab = Tab::Portfolio;
+        assert!(app.preview_due(later).is_none());
     }
 
     #[test]

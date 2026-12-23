@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(app.flash.as_ref().unwrap().0, "Alert set: No above 0.70");
         // The row is marked at once.
         let text = screen_text(&mut app, 80, 24);
-        assert!(text.contains("◆Will it happen?"), "{text}");
+        assert!(text.contains("◆ Will it happen?"), "{text}");
     }
 
     #[tokio::test]

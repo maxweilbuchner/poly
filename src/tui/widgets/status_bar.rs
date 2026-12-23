@@ -75,7 +75,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             ])
             .split(area);
             f.render_widget(
-                Paragraph::new(Line::from(key_hint_spans(app)))
+                Paragraph::new(Line::from(hints_that_fit(app, chunks[0].width)))
                     .style(Style::default().bg(theme::BG)),
                 chunks[0],
             );
@@ -106,7 +106,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             ])
             .split(area);
             f.render_widget(
-                Paragraph::new(Line::from(key_hint_spans(app)))
+                Paragraph::new(Line::from(hints_that_fit(app, chunks[0].width)))
                     .style(Style::default().bg(theme::BG)),
                 chunks[0],
             );
@@ -129,7 +129,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             ])
             .split(area);
             f.render_widget(
-                Paragraph::new(Line::from(key_hint_spans(app)))
+                Paragraph::new(Line::from(hints_that_fit(app, chunks[0].width)))
                     .style(Style::default().bg(theme::BG)),
                 chunks[0],
             );
@@ -148,13 +148,32 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
             let chunks =
                 Layout::horizontal([Constraint::Min(0), Constraint::Length(16)]).split(area);
             f.render_widget(
-                Paragraph::new(Line::from(key_hint_spans(app)))
+                Paragraph::new(Line::from(hints_that_fit(app, chunks[0].width)))
                     .style(Style::default().bg(theme::BG)),
                 chunks[0],
             );
             render_version(f, chunks[1], app.user_ws_connected);
         }
     }
+}
+
+/// The key hints up to the last one there is room for as a whole.
+fn hints_that_fit(app: &App, width: u16) -> Vec<Span<'static>> {
+    let mut spans = key_hint_spans(app);
+    let mut used = 0;
+    for i in 0..spans.len() {
+        let key = spans[i].content.chars().count();
+        let action = spans
+            .get(i + 1)
+            .map_or(0, |s| s.content.trim_end().chars().count());
+        let is_key = spans[i].style.fg == Some(theme::CYAN);
+        if is_key && used + key + action > width as usize {
+            spans.truncate(i);
+            break;
+        }
+        used += key;
+    }
+    spans
 }
 
 fn render_version(f: &mut Frame, area: Rect, _ws_connected: bool) {
@@ -172,15 +191,6 @@ fn render_version(f: &mut Frame, area: Rect, _ws_connected: bool) {
 /// Push a styled key+action pair onto a span vec.
 /// key is rendered in CYAN; action is rendered in DIM followed by two spaces.
 fn push_hint(spans: &mut Vec<Span<'static>>, key: &'static str, action: &'static str) {
-    spans.push(Span::styled(key, Style::default().fg(theme::CYAN)));
-    spans.push(Span::styled(
-        format!(" {}  ", action),
-        Style::default().fg(theme::DIM),
-    ));
-}
-
-/// Like `push_hint` but takes an owned action string (e.g. when the label includes runtime state).
-fn push_hint_dyn(spans: &mut Vec<Span<'static>>, key: &'static str, action: String) {
     spans.push(Span::styled(key, Style::default().fg(theme::CYAN)));
     spans.push(Span::styled(
         format!(" {}  ", action),
@@ -303,23 +313,19 @@ pub(crate) fn key_hint_spans(app: &App) -> Vec<Span<'static>> {
                 push_hint(&mut s, "Esc", "cancel");
                 push_hint(&mut s, "Enter", "search Polymarket");
             } else {
-                push_hint(&mut s, "/", "search");
-                push_hint(&mut s, "↑↓", "navigate");
-                push_hint(&mut s, "Enter", "open");
+                // The first seven fit beside the version at 80 columns.
+                push_hint(&mut s, "↑↓", "select");
                 push_hint(&mut s, "s", "sort");
-                push_hint(&mut s, "d", "date");
-                push_hint(&mut s, "p", "prob");
-                push_hint(&mut s, "v", "vol");
-                let cat_label = match app.category_filter.as_deref() {
-                    Some(cat) => format!("cat:{}", cat),
-                    None => "cat".to_string(),
-                };
-                push_hint_dyn(&mut s, "c", cat_label);
-                push_hint(&mut s, "e", "export ★");
-                push_hint(&mut s, "r", "refresh");
+                push_hint(&mut s, "d", "ends");
+                push_hint(&mut s, "p", "price");
+                push_hint(&mut s, "v", "volume");
+                push_hint(&mut s, "b", "buy");
                 push_hint(&mut s, "?", "help");
+                push_hint(&mut s, "c", "category");
+                push_hint(&mut s, "g", "by event");
+                push_hint(&mut s, "*", "star");
+                push_hint(&mut s, "w", "starred");
                 push_hint(&mut s, "q", "menu");
-                // Past the edge at 80 columns, where the row is full.
                 push_hint(&mut s, ":", "commands");
             }
         }

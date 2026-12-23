@@ -437,7 +437,7 @@ mod tests {
                 .iter()
                 .find(|r| r.contains("Will the listed"))
                 .unwrap_or_else(|| panic!("{}", rows.join("\n")));
-            assert!(row.contains("★ ◆Will the listed"), "{w}x{h}: {row}");
+            assert!(row.contains("★ ◆ Will the listed"), "{w}x{h}: {row}");
 
             // Same row without the alert: nothing else moves.
             app.alerts.items[1].triggered_at = Some(5);

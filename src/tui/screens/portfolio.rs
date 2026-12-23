@@ -326,30 +326,38 @@ fn render_chart(f: &mut Frame, area: Rect, app: &App) {
     let labels = [high, low].map(|v| format!("${v:.places$}"));
     let label_w = labels.iter().map(|l| l.len()).max().unwrap_or(0) + 2;
     let columns = (area.width as usize).saturating_sub(label_w + 2);
-    let heights = column_heights(&data, columns, area.height as usize * 8);
-
     let last = area.height as usize - 1;
-    let lines: Vec<Line> = (0..=last)
-        .map(|row| {
+    let lines: Vec<Line> = area_rows(&data, columns, area.height as usize)
+        .into_iter()
+        .enumerate()
+        .map(|(row, filled)| {
             let label = match row {
                 0 => labels[0].as_str(),
                 r if r == last => labels[1].as_str(),
                 _ => "",
             };
-            let under = (last - row) * 8;
-            let area: String = heights
-                .iter()
-                .map(|h| {
-                    [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][h.saturating_sub(under).min(8)]
-                })
-                .collect();
             Line::from(vec![
                 dim(format!(" {label:<label_w$}")),
-                Span::styled(area, fg(theme::CHART)),
+                Span::styled(filled, fg(theme::CHART)),
             ])
         })
         .collect();
     f.render_widget(Paragraph::new(lines), area);
+}
+
+/// `data` as a filled area of `rows` lines, the top one first.
+pub(super) fn area_rows(data: &[(f64, f64)], columns: usize, rows: usize) -> Vec<String> {
+    let heights = column_heights(data, columns, rows * 8);
+    (0..rows)
+        .rev()
+        .map(|below| {
+            let part = |h: &usize| h.saturating_sub(below * 8).min(8);
+            let cells = heights.iter().map(part);
+            cells
+                .map(|eighths| [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][eighths])
+                .collect()
+        })
+        .collect()
 }
 
 /// The value at each of `columns` moments spread over `data`, as a height of
@@ -509,7 +517,7 @@ fn message(text: &str) -> Vec<Line<'static>> {
 }
 
 /// Shares without needless decimals: "20", "12.76".
-fn qty(shares: f64) -> String {
+pub(super) fn qty(shares: f64) -> String {
     let text = format!("{shares:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }

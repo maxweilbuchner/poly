@@ -671,6 +671,11 @@ pub struct App {
     pub list_resorted_at: Option<Instant>,
     /// When a key last moved the Markets selection.
     pub list_nav_at: Option<Instant>,
+    /// Whether the window has room for the preview beside the Markets list;
+    /// set when the list is drawn.
+    pub preview_shown: bool,
+    /// The selected row's outcome as the preview shows it.
+    pub preview: Option<Preview>,
 
     // Cursor of the open menu: the root menu or the amend picker
     pub menu_index: usize,
@@ -1022,6 +1027,8 @@ impl App {
             reload_anchor: None,
             list_resorted_at: None,
             list_nav_at: None,
+            preview_shown: false,
+            preview: None,
 
             loading: false,
             markets_loading_more: false,
@@ -1607,6 +1614,88 @@ impl App {
         }
     }
 
+    /// The market on the selected row and the outcome the row prices: the
+    /// likeliest, or Yes under an opened event. `None` on an event row.
+    pub fn selected_row_lead(&self) -> Option<(&Market, usize)> {
+        let (i, lead) = match self.selected_row()? {
+            ListRow::Market(i) => (*i, None),
+            ListRow::Member(i) => (*i, Some(0)),
+            ListRow::Event(_) => return None,
+        };
+        let market = self.markets.get(i)?;
+        let lead = lead.or_else(|| super::screens::markets::lead_index(market));
+        Some((market, lead.unwrap_or(0)))
+    }
+
+    /// Keeps the preview on the selected row. Returns the market and token to
+    /// load once the selection has rested on it, and again every
+    /// `PREVIEW_EVERY` while it stays; the flag says it is the first time.
+    pub fn preview_due(&mut self, now: Instant) -> Option<(Market, String, bool)> {
+        if !self.preview_shown
+            || self.active_tab != Tab::Markets
+            || self.current_screen() != Some(&Screen::MarketList)
+        {
+            return None;
+        }
+        let token = self
+            .selected_row_lead()
+            .and_then(|(m, i)| m.outcomes.get(i))
+            .map(|o| o.token_id.clone())
+            .filter(|t| !t.is_empty());
+        let Some(token) = token else {
+            self.preview = None;
+            return None;
+        };
+        if self.preview.as_ref().is_none_or(|p| p.token_id != token) {
+            self.preview = Some(Preview {
+                token_id: token,
+                since: now,
+                asked_at: None,
+                book: None,
+                failed: false,
+            });
+            return None;
+        }
+        let preview = self.preview.as_mut()?;
+        let (last, wait) = match preview.asked_at {
+            None => (preview.since, PREVIEW_REST),
+            Some(at) => (at, PREVIEW_EVERY),
+        };
+        if now.saturating_duration_since(last) < wait {
+            return None;
+        }
+        let first = preview.asked_at.replace(now).is_none();
+        let market = self.selected_row_lead()?.0.clone();
+        Some((market, token, first))
+    }
+
+    /// Whether anything narrows the Markets list.
+    pub fn list_filtered(&self) -> bool {
+        !self.search_query.is_empty()
+            || self.date_hours().is_some()
+            || self.prob_range().is_some()
+            || self.min_volume() > 0.0
+            || self.category_filter.is_some()
+            || self.watchlist_only
+    }
+
+    /// Drops the search and every filter of the Markets list. The sort and
+    /// the grouping stay.
+    pub fn clear_filters(&mut self) {
+        self.search_query.clear();
+        self.remote_search = RemoteSearch::Idle;
+        self.search_extra.clear();
+        self.date_filter = DateFilter::All;
+        self.prob_filter = ProbFilter::All;
+        self.volume_filter = VolumeFilter::All;
+        self.date_custom = None;
+        self.prob_custom = None;
+        self.volume_custom = None;
+        self.category_filter = None;
+        self.watchlist_only = false;
+        self.rebuild_filter();
+    }
+
     /// Id and slug of the event the selected row is, or sits under.
     pub fn selected_row_event(&self) -> Option<(String, String)> {
         let i = match self.selected_row()? {
@@ -1775,6 +1864,25 @@ pub const LIST_RESORT_EVERY: Duration = Duration::from_secs(2);
 
 /// No live re-sort for this long after a key moved the selection.
 pub const LIST_NAV_QUIET: Duration = Duration::from_millis(1500);
+
+/// How long the selection rests on a row before its preview loads, so that
+/// scrolling past rows loads nothing.
+pub const PREVIEW_REST: Duration = Duration::from_millis(250);
+
+/// How often the previewed order book is read again.
+pub const PREVIEW_EVERY: Duration = Duration::from_secs(5);
+
+/// What the pane beside the Markets list has loaded for the selected row.
+#[derive(Debug, Clone)]
+pub struct Preview {
+    pub token_id: String,
+    /// When the selection came to this row.
+    pub since: Instant,
+    pub asked_at: Option<Instant>,
+    pub book: Option<OrderBook>,
+    /// The last read of the book failed.
+    pub failed: bool,
+}
 
 /// The price Polymarket displays for a quote: the midpoint, unless a side is
 /// empty or the spread is wider than 10¢ (then the last trade stands).
@@ -2094,6 +2202,9 @@ pub enum AppEvent {
     FeeRateFetched(u64),
     /// A token's price tick: (token_id, tick).
     TickSizeFetched(String, f64),
+    /// The previewed outcome's order book by token id; `None` when the read
+    /// failed.
+    PreviewBook(String, Option<OrderBook>),
     /// The book fetched for an order form opened without one on screen.
     OrderFormBookLoaded(OrderBook),
     Error(crate::error::AppError),

@@ -79,7 +79,7 @@ src/
 │   ├── tasks.rs      Background task spawners (API, WS, analytics)
 │   ├── ui.rs         Top-level layout, modal overlays
 │   ├── theme.rs      Color constants
-│   ├── screens/      Tab content (markets, portfolio, strategies, viewer, analytics, setup, etc.); `rewards.rs` is the standalone live view of `poly rewards`, with its own loop and keys
+│   ├── screens/      Tab content (markets, portfolio, strategies, viewer, analytics, setup, etc.); `preview.rs` is the pane beside the Markets list (`App::preview_due` decides when it loads); `rewards.rs` is the standalone live view of `poly rewards`, with its own loop and keys
 │   └── widgets/      Reusable components (order book, status bar, tab bar); `account_strip.rs` is the account line under the tabs, on every screen
 └── lib.rs
 ```

@@ -61,7 +61,7 @@ Running `poly` with no subcommand opens the interactive dashboard.
 
 | Tab | Key | Description |
 |---|---|---|
-| Markets | `1` | Browse, search, filter, and star markets |
+| Markets | `1` | Browse, search, filter, and star markets; from 130 columns the selected one shows beside the list, with its chart, order book and what you have in it |
 | Portfolio | `2` | Net worth with its change over 1d/7d/30d and a chart, positions, open orders and trade history; close, cancel, amend, redeem |
 | Strategies | `3` | The strategy engine's strategies: mode (off / paper / live), paper track record and verdict, live P&L, latest orders; for a live `rewards` strategy, what it quotes now and how each day went |
 | Research | `4` | Any wallet's portfolio by address, and what the hourly market snapshots have collected (`Tab` switches) |
@@ -84,10 +84,13 @@ The line under the tabs shows your account on every tab: net worth, cash, the ca
 - While an error shows in the status bar, `c` copies it — except while you are typing, where `c` is the letter
 
 **Markets**
-- `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/date/prob), `d` date filter, `p` probability filter (5–95% / 80–98% / 2–20%, on the Yes price), `v` volume filter, `c` category filter
+- From 130 columns a preview sits beside the list: the row's leading outcome with its price chart and order book, and your position, open orders and alerts in the market. It loads once the selection rests on a row, and an event row lists its markets instead. In a narrower window the rows show bid and ask
+- `b` buy the row's leading outcome, `S` sell the shares you hold in the market (`s` sorts); both open the order form
+- The line over the list shows the sort and the filters that are on; `Esc` clears the search and all filters
+- `/` search (filters the loaded markets as you type; `Enter` also searches all of Polymarket and adds what it finds), `s` sort (volume/24h volume/24h change/end date/price), `d` date filter, `p` probability filter (5–95% / 80–98% / 2–20%, on the Yes price), `v` volume filter, `c` category filter
 - `D` / `P` / `V` type a value instead of cycling the presets: ends within `36h` / `2d` / `1w`, probability range `20-60`, minimum volume `50k` / `2m` / `1500`; `Enter` on an empty prompt clears the filter
 - `*` star/unstar, `w` watchlist-only, `e` export starred to JSON
-- `g` group by event: markets of one event (a price ladder, a city's temperature buckets, the candidates for one nomination) share a row showing the market count, combined volume, soonest end and the leading market; `Enter` or `→` opens the event to its markets, `←` or `Enter` on the event row closes it. An opened neg-risk event also shows the sum of its Yes prices (`Σ 103%`). Under the volume sorts an event sits by its combined volume, and search matches event titles
+- `g` group by event: markets of one event (a price ladder, a city's temperature buckets, the candidates for one nomination) share a row showing the market count (`3›`), combined volume, soonest end and the leading market; `Enter` or `→` opens the event to its markets, `←` or `Enter` on the event row closes it. An opened neg-risk event also shows the sum of its Yes prices (`Σ 103%`). Under the volume sorts an event sits by its combined volume, and search matches event titles
 - `a` set a price alert on the selected row's leading outcome (a market under an opened event: its Yes outcome), same prompt as on market detail; on an event row, open the event first
 - `A` price alerts — active and triggered ones (`↑↓` select, `d` / `Delete` remove, `Enter` opens the market, `Esc` closes); rows with an alert waiting are marked `◆`
 - `r` refresh

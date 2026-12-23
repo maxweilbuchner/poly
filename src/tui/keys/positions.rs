@@ -297,7 +297,7 @@ pub(super) fn handle_close_confirm_key(
     }
 }
 
-fn open_order_from_position(
+pub(super) fn open_order_from_position(
     app: &mut App,
     client: &Arc<PolyClient>,
     tx: &UnboundedSender<AppEvent>,

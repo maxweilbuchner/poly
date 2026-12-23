@@ -19,6 +19,9 @@ pub const HINT: Color = Color::Rgb(143, 147, 180);
 pub const TRACK: Color = Color::Rgb(42, 44, 72);
 /// A filled chart area.
 pub const CHART: Color = Color::Rgb(44, 110, 140);
+/// Size bars of an order book's two sides.
+pub const BID_BAR: Color = Color::Rgb(32, 108, 68);
+pub const ASK_BAR: Color = Color::Rgb(124, 48, 54);
 /// Background of the selected row.
 pub const SELECTED_BG: Color = Color::Rgb(32, 38, 72);
 

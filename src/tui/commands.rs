@@ -409,6 +409,30 @@ pub static COMMANDS: &[Command] = &[
         Group::Markets,
     ),
     cmd(
+        "markets.buy",
+        "Buy the leading outcome",
+        "b",
+        ch('b'),
+        &[Markets],
+        Group::Markets,
+    ),
+    cmd(
+        "markets.sell",
+        "Sell shares held here",
+        "S",
+        ch('S'),
+        &[Markets],
+        Group::Markets,
+    ),
+    cmd(
+        "markets.clear",
+        "Clear search and filters",
+        "Esc",
+        KeyCode::Esc,
+        &[Markets],
+        Group::Markets,
+    ),
+    cmd(
         "markets.sort",
         "Sort markets",
         "s",
@@ -1709,6 +1733,7 @@ mod tests {
                 match c.id {
                     // Only an open event has something to collapse.
                     "markets.collapse" => app.set_event_expanded("E", true),
+                    "markets.clear" => app.watchlist_only = true,
                     // A market order has a price for `r` to drop.
                     "order.refresh" => {
                         app.order_form.market_order = true;
