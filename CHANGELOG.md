@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-24
+
 ### Changed
 - **A `favourites` strategy has a panel of its own.** The Strategies tab now shows how every game ended with a running total, instead of a list of buys; whether its wins beat what the prices paid need, and how much of that could be luck; and what each coming game would bring or cost. Bets made from this version on also name the opponent.
 
@@ -536,7 +538,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.1...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.2...HEAD
+[0.14.2]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.1...v0.14.2
 [0.14.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.0...v0.14.1
 [0.14.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...v0.14.0
 [0.13.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...v0.13.0
