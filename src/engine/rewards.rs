@@ -1121,8 +1121,9 @@ impl Strategy for Rewards {
         ctx: &'a TickContext,
     ) -> BoxFuture<'a, Result<Vec<Intent>, String>> {
         Box::pin(async move {
-            // The day's target reached: nothing more to earn that is paid,
-            // only fills to risk, until the next UTC day.
+            // The day's target reached: no more fills to risk until the next
+            // UTC day. A choice, not a payout limit: what a day earns past
+            // the floor is paid in full.
             if let Some(target) = self
                 .params
                 .day_target_usd
