@@ -291,17 +291,16 @@ pub async fn run(
 ) -> Result<(), String> {
     // Two machines would quote the one wallet twice; the lock can't see
     // across them.
-    let here = this_host();
-    if !runs_here(cfg.host.as_deref(), &here) {
-        let here = if here.is_empty() {
-            "this machine"
-        } else {
-            &here
-        };
-        return Err(format!(
-            "the engine runs on {}, not on {here}",
-            cfg.host.as_deref().unwrap_or_default()
-        ));
+    if let Some(host) = &cfg.host {
+        let here = this_host();
+        if !runs_here(Some(host), &here) {
+            let here = if here.is_empty() {
+                "this machine"
+            } else {
+                &here
+            };
+            return Err(format!("the engine runs on {host}, not on {here}"));
+        }
     }
     let _claim = claim(&paths.lock)?;
     let mut conn = ledger::open(&paths.db).map_err(|e| format!("ledger: {e}"))?;
