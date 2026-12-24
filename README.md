@@ -338,7 +338,12 @@ copy_exits = false              # sell a held outcome when a wallet sells min_us
 
 Only `wallets` is required; the other values shown are the defaults. Each order is sized to the book's `per_order_usd`.
 
-**`favourites`** buys teams you name to win, shortly before their games. It reads the open games of the leagues in `tags` and, inside `lead_mins` of a game's start, buys the Yes of "Will <team> win on <date>?" once at the ask, if the ask is inside the price band, and holds it to resolution. A game between two of the named teams is left alone, and an ask outside the band is recorded as a skipped order. It has no fair-value model: it does not judge whether the price is a good one. On the Strategies tab, "Next" says when it buys next and at what ask, and "Coming up" lists its teams' coming games in local time with Gamma's ask as of the last league reading, marking those whose ask is outside the band.
+**`favourites`** buys teams you name to win, shortly before their games. It reads the open games of the leagues in `tags` and, inside `lead_mins` of a game's start, buys the Yes of "Will <team> win on <date>?" once at the ask, if the ask is inside the price band, and holds it to resolution. A game between two of the named teams is left alone, and an ask outside the band is recorded as a skipped order. It has no fair-value model: it does not judge whether the price is a good one. Its pane on the Strategies tab shows:
+
+- **Next**: when it buys next, whom, and at what ask;
+- **Is it working?**: its wins against the number the prices paid need (a team bought at 0.83 has to win 83 times in 100, the fee included), how often a run like that happens at fair prices, what a win brings and a loss costs, and how the price had moved by kick-off. Only prices read within five minutes of kick-off count;
+- **Coming up**: its teams' coming games in local time with Gamma's ask as of the last league reading, and what a win or a loss would come to; `skips` marks an ask outside the band;
+- **Results**: a row per game, the latest first, with the price paid, the price at kick-off, how it ended and the running total. Bets made with the other kind of money (`LIVE` or `paper`) are marked and left out of the total. Orders that bought nothing are listed for a week.
 
 ```toml
 [[strategy]]

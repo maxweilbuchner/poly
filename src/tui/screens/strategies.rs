@@ -6,8 +6,8 @@ use ratatui::{
     Frame,
 };
 
-use super::live_rewards;
 use super::util::{truncate, truncate_middle};
+use super::{favourites, live_rewards};
 use crate::engine::ledger::IntentRow;
 use crate::engine::live_rewards::LiveRewards;
 use crate::engine::stats::{Stats, Verdict};
@@ -105,7 +105,7 @@ pub(super) fn heading(
     Line::from(spans)
 }
 
-fn verdict_style(verdict: Verdict) -> Style {
+pub(super) fn verdict_style(verdict: Verdict) -> Style {
     Style::default().fg(match verdict {
         Verdict::TooShort => theme::DIM,
         Verdict::Negative => theme::RED,
@@ -331,7 +331,7 @@ fn trail_parts(st: &Stats) -> Vec<String> {
 }
 
 /// The verdict, and for a trail too short to judge what it still needs.
-fn verdict_part(st: &Stats) -> String {
+pub(super) fn verdict_part(st: &Stats) -> String {
     if st.verdict != Verdict::TooShort {
         return st.verdict.label().into();
     }
@@ -352,7 +352,7 @@ fn verdict_part(st: &Stats) -> String {
     format!("too short: {}", needs.join(", "))
 }
 
-fn limits_parts(r: &StrategyReport) -> Vec<String> {
+pub(super) fn limits_parts(r: &StrategyReport) -> Vec<String> {
     match &r.risk {
         Some(risk) => vec![
             format!("${:.0} per order", risk.per_order_usd),
@@ -416,6 +416,12 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         } else {
             f.render_widget(Paragraph::new(lines), area);
         }
+        return;
+    }
+    if r.kind.as_deref() == Some("favourites") {
+        let now = chrono::Utc::now();
+        let lines = favourites::panel(r, now, width, area.height as usize);
+        f.render_widget(Paragraph::new(lines), area);
         return;
     }
     let mut paper = trail_parts(&r.stats);
@@ -511,101 +517,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             }
         }));
     }
-    lines.extend(upcoming_lines(r, chrono::Utc::now(), width));
     finish_detail(f, area, r, width, &mut lines);
-}
-
-/// Games listed under "Coming up" at most.
-const UPCOMING_ROWS: usize = 6;
-
-/// When the strategy trades next, and the games it expects to trade in, in
-/// local time: nothing for a strategy that names none.
-fn upcoming_lines(
-    r: &StrategyReport,
-    now: chrono::DateTime<chrono::Utc>,
-    width: usize,
-) -> Vec<Line<'static>> {
-    if r.upcoming.is_empty() {
-        return Vec::new();
-    }
-    let text = Style::default().fg(theme::TEXT);
-    let quiet = Style::default().fg(theme::DIM);
-    let local = |ts: i64| {
-        chrono::DateTime::from_timestamp(ts, 0)
-            .unwrap_or_default()
-            .with_timezone(&chrono::Local)
-    };
-    let mut lines = Vec::new();
-    let next = match r.upcoming.iter().find(|u| u.skip.is_none()) {
-        Some(u) => {
-            let mut parts = vec![format!(
-                "{} buys {}",
-                if u.acts_at <= now.timestamp() {
-                    "now:".to_string()
-                } else {
-                    local(u.acts_at).format("%a %H:%M").to_string()
-                },
-                u.pick
-            )];
-            if let Some(p) = u.price {
-                parts.push(format!("ask {p:.2}"));
-            }
-            parts.push(format!("kick-off {}", local(u.start).format("%H:%M")));
-            parts
-        }
-        None => vec!["none of the coming games is in its price band".to_string()],
-    };
-    lines.extend(labelled("Next", &next, width, |i| {
-        if i == 0 {
-            text
-        } else {
-            quiet
-        }
-    }));
-    lines.push(Line::from(""));
-    // A list the engine has not renewed for an hour says how old it is.
-    let stale = r
-        .upcoming_at
-        .as_deref()
-        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-        .filter(|at| now.signed_duration_since(*at) > chrono::Duration::hours(1));
-    let heading = match stale {
-        Some(at) => format!(
-            "Coming up (local time, as of {})",
-            at.with_timezone(&chrono::Local).format("%m-%d %H:%M")
-        ),
-        None => "Coming up (local time)".to_string(),
-    };
-    lines.push(Line::from(vec![Span::raw("  "), dim(heading)]));
-    let game_w = width.saturating_sub(2 + 15 + 2 + 6 + 2).clamp(12, 48);
-    for u in r.upcoming.iter().take(UPCOMING_ROWS) {
-        let mut spans = vec![
-            Span::raw("  "),
-            Span::styled(
-                format!("{:<15}", local(u.start).format("%a %m-%d %H:%M")),
-                quiet,
-            ),
-            Span::raw("  "),
-            Span::styled(format!("{:<game_w$}", truncate(&u.game, game_w)), text),
-            Span::raw("  "),
-            Span::styled(
-                u.price.map_or("    —".to_string(), |p| format!("{p:>5.2}")),
-                text,
-            ),
-        ];
-        if let Some(why) = &u.skip {
-            spans.push(Span::raw("  "));
-            spans.push(Span::styled(format!("skips: {why}"), quiet));
-        }
-        lines.push(Line::from(spans));
-    }
-    if r.upcoming.len() > UPCOMING_ROWS {
-        lines.push(Line::from(dim(format!(
-            "  and {} more",
-            r.upcoming.len() - UPCOMING_ROWS
-        ))));
-    }
-    lines
 }
 
 /// The latest orders under the record, as many as the pane has room for.
@@ -640,7 +552,7 @@ const OUTCOME_W: usize = 10;
 
 /// One row of the latest-orders list: an order, or the two sides of a quote
 /// in one market, first outcome first.
-struct LatestRow<'a> {
+pub(super) struct LatestRow<'a> {
     first: &'a IntentRow,
     second: Option<&'a IntentRow>,
     /// The order it took the place of, where that is all that became of it.
@@ -701,7 +613,7 @@ fn same_quote(a: &IntentRow, b: &IntentRow) -> bool {
 /// `recent` (newest first) as the rows to show, `max` at most: a quote's two
 /// sides are one position and take one row, and an order that only moved to
 /// another price is part of the row of the one that replaced it.
-fn latest_rows(recent: &[IntentRow], max: usize) -> Vec<LatestRow<'_>> {
+pub(super) fn latest_rows(recent: &[IntentRow], max: usize) -> Vec<LatestRow<'_>> {
     let mut rows: Vec<LatestRow> = Vec::new();
     let mut i = 0;
     while i < recent.len() {
@@ -759,7 +671,7 @@ fn status_color(status: &str) -> ratatui::style::Color {
 /// order, its market and why. The market gives way first, then the reason;
 /// neither ever takes a second line. `mode` is the strategy's: an order of
 /// another says so.
-fn latest_line(row: &LatestRow, mode: Mode, width: usize) -> Line<'static> {
+pub(super) fn latest_line(row: &LatestRow, mode: Mode, width: usize) -> Line<'static> {
     let a = row.first;
     let chars = |s: &str| s.chars().count();
     let at = chrono::DateTime::parse_from_rfc3339(&a.ts)
@@ -974,6 +886,7 @@ pub(crate) fn test_report(id: &str, mode: Mode) -> StrategyReport {
         live_rewards: None,
         upcoming: Vec::new(),
         upcoming_at: None,
+        games: Vec::new(),
         same_quotes: None,
         markouts: Vec::new(),
         quoted: Vec::new(),
@@ -1625,63 +1538,6 @@ mod tests {
             assert!(text.contains("1d +3.0¢/share (+$0.60, 1 fill)"), "{text}");
             assert!(text.contains("price after each fill"), "{text}");
         }
-    }
-
-    #[test]
-    fn upcoming_games_show_the_next_buy_and_what_it_skips() {
-        use crate::engine::strategy::Upcoming;
-        let now = chrono::Utc::now().timestamp();
-        let game = |start: i64, game: &str, pick: &str, price: f64, skip: Option<&str>| Upcoming {
-            start,
-            acts_at: start - 3600,
-            game: game.into(),
-            pick: pick.into(),
-            price: Some(price),
-            skip: skip.map(Into::into),
-        };
-        let mut r = test_report("soccer", Mode::Paper);
-        r.stats = trail(7, 9, 7);
-        r.upcoming = vec![
-            game(
-                now + 7200,
-                "Celtic FC vs. Hibernian FC",
-                "Celtic FC",
-                0.97,
-                Some("ask 0.970 is outside 0.50–0.95"),
-            ),
-            game(
-                now + 86_400,
-                "FC Bayern München vs. Hamburger SV",
-                "FC Bayern München",
-                0.82,
-                None,
-            ),
-        ];
-        r.upcoming_at = Some(chrono::Utc::now().to_rfc3339());
-        let mut app = app_with(vec![r]);
-        let text = terminal_text(&mut app, 160, 40);
-        let bayern = chrono::DateTime::from_timestamp(now + 86_400 - 3600, 0)
-            .unwrap()
-            .with_timezone(&chrono::Local)
-            .format("%a %H:%M")
-            .to_string();
-        assert!(
-            text.contains(&format!(
-                "Next    {bayern} buys FC Bayern München · ask 0.82"
-            )),
-            "{text}"
-        );
-        assert!(text.contains("Coming up (local time)"), "{text}");
-        let celtic = text.lines().find(|l| l.contains("Celtic FC vs.")).unwrap();
-        assert!(
-            celtic.contains("0.97  skips: ask 0.970 is outside 0.50–0.95"),
-            "{celtic}"
-        );
-        // Seven closed in nine days: what the verdict still waits for.
-        assert!(
-            text.contains("too short: 23 more closed, 5 more days"),
-            "{text}"
-        );
     }
 
     fn confirm_text(stats: Stats, w: u16, h: u16) -> String {

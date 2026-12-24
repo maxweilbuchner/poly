@@ -181,6 +181,7 @@ impl Favourites {
             context: serde_json::json!({
                 "team": team(&g.question),
                 "kickoff": g.kickoff,
+                "game": g.game,
                 "ask": ask,
             }),
         }
@@ -289,6 +290,56 @@ mod tests {
     fn a_named_team_is_picked_but_never_the_draw_or_its_opponent() {
         assert_eq!(picked(&["bayern münchen"]), ["FC Bayern München"]);
         assert_eq!(team("Will A vs. B end in a draw?"), None);
+    }
+
+    #[test]
+    fn bets_are_reported_with_the_price_at_kick_off_only() {
+        use crate::engine::{ledger, Mode};
+        let dir = tempfile::tempdir().unwrap();
+        let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+        let bought: DateTime<Utc> = "2026-12-21T18:00:00Z".parse().unwrap();
+        // Bought an hour before kick-off, and 44 minutes before.
+        for (n, team, lead) in [(1, "FC Porto", 3600), (2, "Benfica", 2640)] {
+            let intent = Intent {
+                token_id: team.into(),
+                condition_id: team.into(),
+                event_slug: team.into(),
+                outcome: "Yes".into(),
+                side: Side::Buy,
+                limit_price: 0.8,
+                size: 10.0,
+                order_type: OrderType::Ioc,
+                label: format!("Will {team} win on 2026-12-21? — Yes"),
+                context: serde_json::json!({
+                    "team": team, "kickoff": bought.timestamp() + lead, "game": "A vs. B",
+                }),
+            };
+            let filled = ledger::IntentStatus::Filled;
+            let id = ledger::record_intent(&conn, "s", Mode::Paper, &intent, bought, filled, None)
+                .unwrap();
+            ledger::record_fill(
+                &conn,
+                id,
+                "s",
+                Mode::Paper,
+                &intent,
+                bought,
+                0.8,
+                10.0,
+                0.08,
+            )
+            .unwrap();
+            ledger::record_markout(&conn, n, 3600, Some(0.82)).unwrap();
+        }
+        let games = ledger::games(&conn, "s").unwrap();
+        // By kick-off, not by purchase.
+        assert_eq!(games[0].team, "Benfica");
+        assert_eq!(games[0].at_kickoff, None, "read during the game");
+        assert_eq!(games[1].at_kickoff, Some(0.82));
+        assert_eq!(games[1].game.as_deref(), Some("A vs. B"));
+        assert_eq!(games[1].pnl, None);
+        assert!((games[1].cost - 8.08).abs() < 1e-9);
+        assert!(ledger::games(&conn, "other").unwrap().is_empty());
     }
 
     #[test]

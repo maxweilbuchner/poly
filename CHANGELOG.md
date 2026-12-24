@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A `favourites` strategy has a panel of its own.** The Strategies tab now shows how every game ended with a running total, instead of a list of buys; whether its wins beat what the prices paid need, and how much of that could be luck; and what each coming game would bring or cost. Bets made from this version on also name the opponent.
+
 ## [0.14.1] - 2026-12-23
 
 ### Fixed

@@ -1326,6 +1326,74 @@ pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Res
     rows.collect()
 }
 
+/// A bet on a game: what a `favourites` strategy bought before kick-off, and
+/// what became of it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Game {
+    pub mode: String,
+    pub team: String,
+    /// "FC Porto vs. CD Nacional"; not recorded for the first bets.
+    pub game: Option<String>,
+    /// Epoch seconds.
+    pub kickoff: i64,
+    /// Average price paid, the shares, and what they cost with the fee.
+    pub price: f64,
+    pub size: f64,
+    pub cost: f64,
+    /// The price at kick-off. `None` where the reading an hour after the buy
+    /// was not taken around then: it would be a price from before the game,
+    /// or from during it.
+    pub at_kickoff: Option<f64>,
+    /// `None` until the market is settled.
+    pub pnl: Option<f64>,
+}
+
+/// How far from kick-off a price still counts as the one at kick-off.
+const KICKOFF_SLACK_SECS: i64 = 300;
+
+/// The bets on games of `strategy` in every mode, by kick-off.
+pub fn games(conn: &Connection, strategy: &str) -> rusqlite::Result<Vec<Game>> {
+    const HOUR: i64 = 3600;
+    let mut stmt = conn.prepare(
+        "SELECT f.mode, i.context, SUM(f.price * f.size), SUM(f.size), SUM(f.fee), MIN(f.ts),
+                AVG(m.price), SUM(f.pnl), SUM(f.settled_at IS NULL)
+         FROM fills f JOIN intents i ON i.id = f.intent_id
+         LEFT JOIN markouts m ON m.fill_id = f.id AND m.horizon = ?2
+         WHERE f.strategy = ?1 AND f.side = 'BUY' GROUP BY f.intent_id",
+    )?;
+    let mut rows = stmt.query(params![strategy, HOUR])?;
+    let mut games = Vec::new();
+    while let Some(r) = rows.next()? {
+        let context: serde_json::Value =
+            serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default();
+        let (Some(team), Some(kickoff)) = (context["team"].as_str(), context["kickoff"].as_i64())
+        else {
+            continue;
+        };
+        let (paid, size, fee): (f64, f64, f64) = (r.get(2)?, r.get(3)?, r.get(4)?);
+        let read_at = DateTime::parse_from_rfc3339(&r.get::<_, String>(5)?)
+            .map_or(0, |at| at.timestamp() + HOUR);
+        let price: Option<f64> = r.get(6)?;
+        games.push(Game {
+            mode: r.get(0)?,
+            team: team.to_string(),
+            game: context["game"].as_str().map(str::to_string),
+            kickoff,
+            price: paid / size,
+            size,
+            cost: paid + fee,
+            at_kickoff: price.filter(|_| (read_at - kickoff).abs() <= KICKOFF_SLACK_SECS),
+            pnl: if r.get::<_, i64>(8)? > 0 {
+                None
+            } else {
+                r.get(7)?
+            },
+        });
+    }
+    games.sort_by_key(|g| g.kickoff);
+    Ok(games)
+}
+
 /// Intents per status for one strategy and mode, and the latest intent's time.
 pub fn intent_counts(
     conn: &Connection,

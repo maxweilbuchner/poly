@@ -2,6 +2,7 @@ pub mod screens {
     pub mod alerts;
     pub mod analytics;
     pub mod detail;
+    mod favourites;
     pub mod live_rewards;
     pub mod markets;
     pub mod order;

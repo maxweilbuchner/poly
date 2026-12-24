@@ -1147,6 +1147,8 @@ pub struct StrategyReport {
     /// when it said so.
     pub upcoming: Vec<strategy::Upcoming>,
     pub upcoming_at: Option<String>,
+    /// The games a `favourites` strategy has bet on, by kick-off.
+    pub games: Vec<ledger::Game>,
     /// What the exchange filled of its live quotes against what the tape
     /// says paper would have; `None` until it quotes live.
     pub same_quotes: Option<ledger::SameQuotes>,
@@ -1315,6 +1317,10 @@ pub fn report(
                     .filter(|u| u.start > now.timestamp())
                     .collect(),
                 upcoming_at,
+                games: match inst.map(|i| i.kind.as_str()) {
+                    Some("favourites") => ledger::games(&conn, &id)?,
+                    _ => Vec::new(),
+                },
                 same_quotes: ledger::same_quotes(&conn, &id)?,
                 markouts: ledger::markouts(&conn, &id, Mode::Paper)?,
                 quoting: QuotingNet::of(&quoted),
