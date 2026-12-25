@@ -23,7 +23,7 @@
 //! whole day's pool by the formula, where this accrues a minute's worth —
 //! and unverified either way: only a real payout can confirm it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -523,6 +523,8 @@ struct Quoted {
     /// The book and tape the market was chosen on, for the tick that chose
     /// it to quote from rather than read again.
     seen: Option<(OrderBook, Vec<Trade>)>,
+    /// When it was chosen.
+    since: DateTime<Utc>,
 }
 
 impl Quoted {
@@ -550,6 +552,12 @@ struct Rewards {
     notes: Vec<String>,
     /// The markets quoted this tick, and where.
     watching: Vec<Watch>,
+    /// When the reward list was read for a market to switch to, and what of
+    /// it is still to be looked at, the largest pool last.
+    search: Option<(DateTime<Utc>, Vec<RewardMarket>)>,
+    /// Markets switched from, or left because they no longer fit a quote or
+    /// paid too little, by condition id, and when.
+    left: HashMap<String, DateTime<Utc>>,
 }
 
 pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
@@ -568,6 +576,8 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         pending: Vec::new(),
         notes: Vec::new(),
         watching: Vec::new(),
+        search: None,
+        left: HashMap::new(),
     }))
 }
 
@@ -598,6 +608,17 @@ const RANK_DEPTH: usize = 5;
 /// A market is kept while its share is worth this fraction of what it took
 /// to enter.
 const STAY_FRAC: f64 = 0.5;
+/// A quoted market paying less than it takes to enter is switched for one
+/// worth this many times as much: the formula, all there is to judge a market
+/// not quoted yet, promises more than the exchange then pays (on 2026-12-25
+/// the exchange paid a median 0.83 of it, 0.26 where it promised 5% or more).
+const SWITCH_FACTOR: f64 = 2.0;
+/// How long a market is quoted before it can be switched.
+const SWITCH_SETTLE_MINS: i64 = 10;
+/// Candidates looked at per tick for a market to switch to. The guard cannot
+/// pull a quote while a tick runs, and a look at all of them takes over a
+/// minute.
+const SWITCH_CHECKS: usize = 24;
 /// The smallest day Polymarket pays out; a day under it is forfeited.
 const PAYOUT_MIN_USD: f64 = 1.0;
 /// Pool sizes older than this accrue nothing — the list could not be read.
@@ -824,6 +845,7 @@ impl Rewards {
             market,
             tick,
             seen: None,
+            since: ctx.now,
         };
         let income = if quoted {
             f64::INFINITY
@@ -1008,6 +1030,89 @@ impl Rewards {
         self.rates_at = Some(ctx.now);
         self.next_refresh = Some(ctx.now + chrono::Duration::minutes(REFRESH_MINS));
         Ok(failed)
+    }
+
+    /// Switches the worst-paid of `kept`, `(market, USD a day)`, when it pays
+    /// less than it takes to enter, for a market worth [`SWITCH_FACTOR`] times
+    /// as much. Looks at a few candidates per call, over the ticks at all of
+    /// them. The new market is quoted from the next tick, as the old one's
+    /// quotes come off.
+    async fn switch(&mut self, ctx: &TickContext, kept: &mut [(Quoted, f64)]) {
+        let floor = self.floor(ctx, false);
+        let settled = ctx.now - chrono::Duration::minutes(SWITCH_SETTLE_MINS);
+        // A market with shares offered back keeps earning on them.
+        let holds = |m: &RewardMarket| m.tokens.iter().any(|(t, _)| ctx.held.contains_key(t));
+        let Some(worst) = (0..kept.len())
+            .filter(|&i| kept[i].1 < floor && kept[i].0.since <= settled)
+            .filter(|&i| !holds(&kept[i].0.market))
+            .min_by(|&a, &b| kept[a].1.total_cmp(&kept[b].1))
+        else {
+            return;
+        };
+        let read_mins = |at: DateTime<Utc>| (ctx.now - at).num_minutes();
+        if self.search.as_ref().is_none_or(|(at, rest)| {
+            read_mins(*at) >= MAX_RATE_AGE_MINS || rest.is_empty() && read_mins(*at) >= REFILL_MINS
+        }) {
+            let mut list = match ctx.client.get_reward_markets().await {
+                Ok(list) => list,
+                Err(e) => {
+                    tracing::warn!("rewards: reward list: {e}; not looking for a better market");
+                    Vec::new()
+                }
+            };
+            let held: HashSet<String> = list.iter().filter(|m| holds(m)).map(event_key).collect();
+            list.retain(|m| self.eligible(m, ctx) && !held.contains(&event_key(m)));
+            list.reverse();
+            self.search = Some((ctx.now, list));
+        }
+        let hours = self.params.reselect_hours;
+        self.left
+            .retain(|_, at| ((ctx.now - *at).num_seconds() as f64) < hours * 3600.0);
+        // Markets of one event move together; the one that goes makes room.
+        let taken: HashSet<String> = kept
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != worst)
+            .map(|(_, (q, _))| event_key(&q.market))
+            .collect();
+        let Some((_, rest)) = &mut self.search else {
+            return;
+        };
+        let mut looks = rest.split_off(rest.len().saturating_sub(SWITCH_CHECKS));
+        looks.retain(|m| {
+            !self.left.contains_key(&m.condition_id)
+                && !taken.contains(&event_key(m))
+                && m.condition_id != kept[worst].0.market.condition_id
+        });
+        let mut best: Option<(Quoted, f64)> = None;
+        for batch in looks.chunks(PROBE_BATCH) {
+            let probes = batch.iter().map(|m| self.probe(ctx, m.clone(), false));
+            for look in futures_util::future::join_all(probes).await {
+                match look {
+                    Ok(Some(found)) if best.as_ref().is_none_or(|b| found.1 > b.1) => {
+                        best = Some(found)
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::debug!("rewards: probe failed: {e}"),
+                }
+            }
+        }
+        let pays = kept[worst].1;
+        let Some((mut new, income)) = best.filter(|(_, income)| *income >= SWITCH_FACTOR * pays)
+        else {
+            return;
+        };
+        // What it was judged on is old by the tick that quotes it.
+        new.seen = None;
+        let old = std::mem::replace(&mut kept[worst], (new, income)).0;
+        self.notes.push(leaving(
+            &old,
+            &format!(
+                "switching to {}, worth about ${income:.2}/day against ${pays:.2}/day",
+                kept[worst].0.market.question
+            ),
+        ));
+        self.left.insert(old.market.condition_id, ctx.now);
     }
 
     /// Reads the pool of every quoted market again — one request each, not
@@ -1278,7 +1383,7 @@ impl Strategy for Rewards {
                 let m = q.market.clone();
                 let Some(book) = book else {
                     // Blind this tick: say nothing, which cancels the quotes.
-                    kept.push(q);
+                    kept.push((q, f64::INFINITY));
                     continue;
                 };
                 let book = without_own(book, &q.first().0, &q.second().0, &ctx.resting);
@@ -1315,7 +1420,7 @@ impl Strategy for Rewards {
                         q.anchor = latest;
                     }
                 }
-                let (bid, ask) = match self.quotes(
+                let (bid, ask, income) = match self.quotes(
                     &q,
                     &book,
                     trades.as_deref().unwrap_or(&[]),
@@ -1323,10 +1428,11 @@ impl Strategy for Rewards {
                     true,
                     reported,
                 ) {
-                    Ok((bid, ask, _)) => (bid, ask),
+                    Ok(quotes) => quotes,
                     Err(reason) => {
                         // Out until the next pass.
                         self.notes.push(leaving(&q, &reason));
+                        self.left.insert(m.condition_id, ctx.now);
                         continue;
                     }
                 };
@@ -1412,12 +1518,12 @@ impl Strategy for Rewards {
                         context: context.clone(),
                     });
                 }
-                kept.push(q);
+                kept.push((q, income));
             }
             if self.params.recycle_fills {
                 let quoted: HashSet<&str> = kept
                     .iter()
-                    .map(|q| q.market.condition_id.as_str())
+                    .map(|(q, _)| q.market.condition_id.as_str())
                     .collect();
                 intents.extend(exits(ctx, &quoted).await);
             }
@@ -1429,7 +1535,11 @@ impl Strategy for Rewards {
             {
                 self.next_select = Some(ctx.now);
             }
-            self.markets = kept;
+            // With a place free, the next pass fills it first.
+            if kept.len() >= self.params.max_markets {
+                self.switch(ctx, &mut kept).await;
+            }
+            self.markets = kept.into_iter().map(|(q, _)| q).collect();
             self.watching = watching;
             Ok(intents)
         })
@@ -2058,6 +2168,8 @@ mod tests {
             pending: Vec::new(),
             notes: Vec::new(),
             watching: Vec::new(),
+            search: None,
+            left: HashMap::new(),
         }
     }
 
@@ -2205,8 +2317,9 @@ mod tests {
         assert_eq!(rewards.evaluate(&tomorrow).await.unwrap().len(), 2);
     }
 
-    #[tokio::test]
-    async fn the_pass_takes_the_market_paying_most_not_the_first_listed() {
+    /// A server listing `m1`, with a $200 pool and `crowd` shares a side of
+    /// others' orders inside our quotes, and `m2`, with $50 to itself.
+    async fn two_markets(now: DateTime<Utc>, crowd: f64) -> MockServer {
         use wiremock::matchers::query_param;
         let server = MockServer::start().await;
         let row = |id: &str, rate: f64| {
@@ -2224,9 +2337,6 @@ mod tests {
                 ],
             })
         };
-        // Listed first with the larger pool, but crowded: a 500-share pair
-        // inside our quotes leaves us a few dollars of $200. Alone in the
-        // second, all $50.
         let rows = [row("m1", 200.0), row("m2", 50.0)];
         Mock::given(method("GET"))
             .and(path("/rewards/markets/multi"))
@@ -2263,7 +2373,7 @@ mod tests {
                 "asks": [{ "price": "0.52", "size": bids.to_string() }],
             })
         };
-        for (token, size) in [("m1-yes", 500.0), ("m2-yes", 0.0)] {
+        for (token, size) in [("m1-yes", crowd), ("m2-yes", 0.0)] {
             Mock::given(method("GET"))
                 .and(path("/book"))
                 .and(query_param("token_id", token))
@@ -2271,7 +2381,6 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let now = Utc::now();
         for id in ["m1", "m2"] {
             let print = serde_json::json!({
                 "side": "BUY",
@@ -2291,13 +2400,90 @@ mod tests {
                 .mount(&server)
                 .await;
         }
+        server
+    }
 
+    #[tokio::test]
+    async fn the_pass_takes_the_market_paying_most_not_the_first_listed() {
+        // Listed first with the larger pool, but crowded: a 500-share pair
+        // inside our quotes leaves us a few dollars of $200. Alone in the
+        // second, all $50.
+        let now = Utc::now();
+        let server = two_markets(now, 500.0).await;
         let quotes = strategy_with("max_markets = 1\nmin_income_per_day = 1.0")
             .evaluate(&ctx(&server, now))
             .await
             .unwrap();
         assert_eq!(quotes.len(), 2);
         assert!(quotes.iter().all(|q| q.condition_id == "m2"), "{quotes:?}");
+    }
+
+    /// Which market a book of one quotes `mins` after it entered `m1`, for
+    /// each of `mins`, while the exchange puts its share of `m1`'s $200 at
+    /// `m1` percent and of `m2`'s $50 at 50; and what it said. By the formula
+    /// all of either pool is its own. $40 a day to enter, $20 to stay.
+    async fn quoted_after(m1: f64, held: bool, mins: &[i64]) -> (Vec<String>, Vec<String>) {
+        let now = Utc::now();
+        let server = two_markets(now, 0.0).await;
+        Mock::given(method("GET"))
+            .and(path("/rewards/user/percentages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "m1": m1, "m2": 50.0 })),
+            )
+            .mount(&server)
+            .await;
+        let mut rewards =
+            strategy_with("max_markets = 1\nmin_income_per_day = 40.0\nrecycle_fills = true");
+        let mut quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert!(quotes.iter().all(|q| q.condition_id == "m1"), "{quotes:?}");
+        let mut quoted = Vec::new();
+        for mins in mins {
+            let mut at = ctx(&server, now + chrono::Duration::minutes(*mins));
+            at.client = authed(&server);
+            at.resting = resting(&quotes);
+            for o in &mut at.resting {
+                o.mode = crate::engine::Mode::Live;
+            }
+            if held {
+                at.held.insert("m1-yes".into(), 20.0);
+            }
+            quotes = rewards.evaluate(&at).await.unwrap();
+            quoted.push(quotes[0].condition_id.clone());
+        }
+        (quoted, rewards.notes())
+    }
+
+    #[tokio::test]
+    async fn a_market_paying_little_is_switched_for_one_paying_twice_as_much() {
+        // $24 of m1, under the $40 to enter; m2 is worth $50. The switch
+        // shows a tick after it is found, so nothing is off the book between.
+        let (quoted, notes) = quoted_after(12.0, false, &[1, 11, 12]).await;
+        assert_eq!(quoted, ["m1", "m1", "m2"]);
+        assert_eq!(
+            notes,
+            ["leaving m1?: switching to m2?, worth about $50.00/day against $24.00/day"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_market_is_not_switched_for_one_paying_little_more_or_while_it_holds_shares() {
+        // $30 of m1: under the $40 to enter, but $50 is not twice it.
+        let (quoted, notes) = quoted_after(15.0, false, &[1, 11, 12, 30]).await;
+        assert_eq!(quoted, ["m1"; 4]);
+        assert!(notes.is_empty(), "{notes:?}");
+        // $44: worth entering, so nothing is looked for.
+        assert_eq!(quoted_after(22.0, false, &[11, 12]).await.0, ["m1"; 2]);
+        // $24, but its shares are being offered back there.
+        assert_eq!(quoted_after(12.0, true, &[11, 12]).await.0, ["m1"; 2]);
+    }
+
+    #[tokio::test]
+    async fn a_market_switched_from_is_not_switched_back_to() {
+        // The exchange gives $25 of m2 too, and the formula still promises
+        // all $200 of m1, which it did not pay an hour ago.
+        let (quoted, _) = quoted_after(12.0, false, &[11, 12, 30, 31, 60, 61]).await;
+        assert_eq!(quoted, ["m1", "m2", "m2", "m2", "m2", "m2"]);
     }
 
     fn markout(condition_id: &str, event_slug: &str, per_share: f64) -> MarketMarkout {
