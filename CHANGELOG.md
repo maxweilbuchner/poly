@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **A strategy's loss stops count a loss when it is taken.** Shares sold at a loss now count towards `max_daily_loss_usd` and the kill switch at once, not when their market resolves weeks later. The kill switch also counts the rewards that were paid, so it no longer stops a `rewards` strategy for good over fills its rewards made up for.
 - **A loss stop that trips takes the buys already on the book off it.** Only new buys were refused before, so quotes still resting could fill for up to an hour more. Sells stay.
+- **A `rewards` strategy that is done for the day on paper starts as soon as you switch it to live.** Its paper estimate reaching `day_target_usd` held back the live quotes too, until the next UTC day.
 
 ## [0.14.2] - 2026-12-24
 

@@ -541,6 +541,8 @@ struct Rewards {
     markets: Vec<Quoted>,
     /// When the reward list is next read.
     next_select: Option<DateTime<Utc>>,
+    /// Whether the day's target was reached as of the last tick.
+    done: bool,
     /// When the reward list was last read, and with it the pools' sizes.
     rates_at: Option<DateTime<Utc>>,
     /// When they are next read without looking for new markets.
@@ -570,6 +572,7 @@ pub fn construct(params: &toml::Value) -> Result<Box<dyn Strategy>, String> {
         params,
         markets: Vec::new(),
         next_select: None,
+        done: false,
         rates_at: None,
         next_refresh: None,
         last_tick: None,
@@ -1234,7 +1237,7 @@ impl Strategy for Rewards {
                 .day_target_usd
                 .filter(|t| ctx.accrued_today >= *t)
             {
-                if !self.markets.is_empty() || self.next_select.is_none() {
+                if !self.done {
                     self.notes.push(format!(
                         "done for the UTC day: ${:.2} earned, at the ${target:.2} target",
                         ctx.accrued_today
@@ -1243,13 +1246,17 @@ impl Strategy for Rewards {
                 self.markets.clear();
                 self.watching.clear();
                 self.last_tick = Some(ctx.now);
-                self.next_select = Some(next_midnight(ctx.now));
+                self.done = true;
+                // Not a time: going from paper to live, the count drops from
+                // the estimate to the exchange's, and the day goes on.
+                self.next_select = None;
                 return Ok(if self.params.recycle_fills {
                     exits(ctx, &HashSet::new()).await
                 } else {
                     Vec::new()
                 });
             }
+            self.done = false;
             let mut pool_ended = false;
             if self.next_select.is_none_or(|at| ctx.now >= at) {
                 let first_pass = self.next_select.is_none();
@@ -2162,6 +2169,7 @@ mod tests {
             params,
             markets: Vec::new(),
             next_select: None,
+            done: false,
             rates_at: None,
             next_refresh: None,
             last_tick: None,
@@ -2315,6 +2323,23 @@ mod tests {
 
         let tomorrow = ctx(&server, next_midnight(now) + chrono::Duration::minutes(1));
         assert_eq!(rewards.evaluate(&tomorrow).await.unwrap().len(), 2);
+    }
+
+    /// On paper the day's count is an estimate, live it is the exchange's: a
+    /// strategy done for the day on paper can still have a live day to earn.
+    #[tokio::test]
+    async fn a_target_reached_on_paper_does_not_hold_back_going_live() {
+        let server = server().await;
+        let now = "2026-12-11T15:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy_with("day_target_usd = 1.25");
+        let mut paper = ctx(&server, now);
+        paper.accrued_today = 1.3;
+        assert!(rewards.evaluate(&paper).await.unwrap().is_empty());
+
+        let mut live = ctx(&server, now + chrono::Duration::minutes(1));
+        live.accrued_today = 0.7;
+        assert_eq!(rewards.evaluate(&live).await.unwrap().len(), 2);
     }
 
     /// A server listing `m1`, with a $200 pool and `crowd` shares a side of
