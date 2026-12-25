@@ -299,19 +299,21 @@ kind = "<kind>"
 [strategy.risk]                 # all optional; these are the defaults
 per_order_usd = 5
 max_orders_per_day = 20
-max_daily_loss_usd = 10
+max_daily_loss_usd = 10         # stop buying for the UTC day at this loss
 max_total_exposure_usd = 50
 max_market_exposure_usd = 10
 max_event_exposure_usd = 10
 kill_trailing_n = 40            # stop buying while the mean PnL of the
-kill_min_ev = 0.0               # last 40 settled positions is below $0
+kill_min_ev = 0.0               # last 40 closed positions is below $0
 ```
+
+The two loss stops, `max_daily_loss_usd` and the `kill_…` pair, count a loss when it is taken: on the day shares are sold, or when their market resolves with shares still held. A lower price on shares still held does not count yet. The kill switch also counts the rewards estimated since the first of those positions closed, on the days that reached the $1 payout. A stop that trips cancels the strategy's resting buys and leaves its sells. The daily one lifts at midnight UTC; the kill switch holds until the average recovers, which without buys mostly means until you change its limits.
 
 The engine runs inside the TUI while it is open, and `poly engine run` runs it without the TUI; only one runs at a time, and whichever starts second leaves it to the first. With `host` set, it runs only on the machine of that name (what comes before the first dot, in any case): anywhere else `poly engine run` refuses to start it, the TUI starts none, and the Strategies tab and `poly engine status` say where it runs. A strategy's mode is kept across restarts, so a strategy left live is live again when the engine next starts.
 
 A live strategy places fill-or-kill or immediate-or-cancel orders under the same limits, and its fills are booked at the order's limit price (the worst it could have paid), apart from the paper record. Its orders come from the same wallet as your manual trades, and its limits count only what the engine itself holds. If the exchange does not say whether an order was placed, the order is not retried and the strategy goes back to paper until you set it live again.
 
-A strategy can also quote: a GTC order rests on a paper book. It takes whatever the real book offers inside its limit when it is placed (at the taker fee) and the rest waits. Each tick the engine reads the market's real trades, and a resting buy fills when a trade prints below its price, a resting sell when one prints above — at the order's own price and without a fee, as a maker's. A trade at exactly the order's price does not fill it, since its place in the queue is unknown — unless the strategy asks for the pessimistic reading, as `rewards` does. A quote rests for as long as its strategy keeps asking for it; it is cancelled when the strategy stops, changes mode or is switched off, and when its market resolves. Cash promised to resting buys counts against the limits.
+A strategy can also quote: a GTC order rests on a paper book. It takes whatever the real book offers inside its limit when it is placed (at the taker fee) and the rest waits. Each tick the engine reads the market's real trades, and a resting buy fills when a trade prints below its price, a resting sell when one prints above — at the order's own price and without a fee, as a maker's. A trade at exactly the order's price does not fill it, since its place in the queue is unknown — unless the strategy asks for the pessimistic reading, as `rewards` does. A quote rests for as long as its strategy keeps asking for it; it is cancelled when the strategy stops, changes mode or is switched off, when its market resolves and, if it is a buy, when a loss stop trips. Cash promised to resting buys counts against the limits.
 
 A live strategy's quotes rest on the exchange instead. Each one is placed to expire an hour later, so quotes left behind when the engine stops leave the book within the hour. While it runs, the engine renews a quote once it expires. Each tick it reads every live order's status, books what matched at the order's price without a fee, and closes the orders the exchange has closed. A cancel goes to the exchange first. If the exchange refuses it, the order stays on the books and the next tick tries again. Leaving live trading (`m`, or `K` for all) cancels the strategy's quotes on the exchange. For each live quote the engine also counts how much the trade tape would have filled it, by the paper rule. That count is never booked: it is there to compare with the exchange's real fills on the same quote over the same time. Both count only while the quote rests: once the exchange closes it (filled, cancelled or expired), the tape count stops too. The tape includes the quote's own fills.
 

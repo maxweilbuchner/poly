@@ -620,7 +620,7 @@ const SWITCH_SETTLE_MINS: i64 = 10;
 /// minute.
 const SWITCH_CHECKS: usize = 24;
 /// The smallest day Polymarket pays out; a day under it is forfeited.
-const PAYOUT_MIN_USD: f64 = 1.0;
+pub(crate) const PAYOUT_MIN_USD: f64 = 1.0;
 /// Pool sizes older than this accrue nothing — the list could not be read.
 const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted

@@ -351,18 +351,15 @@ struct Book {
     label: String,
     outcome: String,
     held: ledger::CostBasis,
-    /// P&L of its sells, and — once its market has resolved — when, and
-    /// what all its fills came to.
-    sold_pnl: f64,
-    settled: Option<(NaiveDate, f64)>,
+    /// Its market has resolved.
+    settled: bool,
     /// Buys whose shares are still held.
     buys: HashSet<i64>,
 }
 
 /// Walks the strategy's live fills: what is held, offered at `offers`, and
 /// what the rest came to, in `out`. Returns the buys filled and the P&L of
-/// each day: a sell's on the day it filled, the rest on the day the market
-/// was settled.
+/// each day, as the daily loss limit counts it.
 fn book_fills(
     conn: &Connection,
     strategy: &str,
@@ -374,7 +371,7 @@ fn book_fills(
     let mut seen: HashSet<i64> = HashSet::new();
     let mut stmt = conn.prepare(
         "SELECT token_id, condition_id, label, outcome, side, price, size, fee, ts, intent_id,
-                settled_at, pnl
+                settled_at IS NOT NULL
          FROM fills WHERE strategy = ?1 AND mode = ?2 ORDER BY ts, id",
     )?;
     let mut rows = stmt.query(params![strategy, Mode::Live.as_str()])?;
@@ -395,23 +392,18 @@ fn book_fills(
             book.buys.insert(intent);
             book.held.buy(size, price * size + fee);
         } else {
-            let basis = book.held.sell(size);
+            book.held.sell(size);
             if book.held.shares == 0.0 {
                 out.closed_fills += book.buys.drain().count() as u64;
             }
-            let pnl = price * size - fee - basis;
-            book.sold_pnl += pnl;
-            day.1 += pnl;
         }
-        if let Some(settled) = r.get::<_, Option<String>>(10)? {
-            let pnl = book.settled.map_or(0.0, |(_, pnl)| pnl);
-            let all = pnl + r.get::<_, Option<f64>>(11)?.unwrap_or(0.0);
-            book.settled = Some((time(&settled).date_naive(), all));
-        }
+        book.settled |= r.get::<_, bool>(10)?;
+    }
+    for (day, pnl) in ledger::realized_by_day(conn, strategy, Mode::Live)? {
+        by_day.entry(day).or_default().1 = pnl;
     }
     for (token_id, book) in books {
-        if let Some((day, pnl)) = book.settled {
-            by_day.entry(day).or_default().1 += pnl - book.sold_pnl;
+        if book.settled {
             out.closed_fills += book.buys.len() as u64;
             continue;
         }

@@ -601,6 +601,7 @@ mod tests {
                 exposure: 0.0,
                 opened_at: "2026-12-02T17:00:00Z".into(),
                 pnl: g.pnl,
+                closed_at: None,
             })
             .collect();
         r.stats = crate::engine::stats::compute(&positions, now());

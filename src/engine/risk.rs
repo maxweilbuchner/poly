@@ -16,7 +16,8 @@ pub struct RiskConfig {
     pub per_order_usd: f64,
     /// Filled orders per UTC day.
     pub max_orders_per_day: u32,
-    /// Buys stop for the day once the day's settled PnL is this far negative.
+    /// Buys stop for the UTC day once what was sold or settled that day has
+    /// lost this much.
     pub max_daily_loss_usd: f64,
     /// Open exposure over all of the strategy's positions.
     pub max_total_exposure_usd: f64,
@@ -24,8 +25,10 @@ pub struct RiskConfig {
     pub max_market_exposure_usd: f64,
     /// Open exposure in one event — its markets resolve together.
     pub max_event_exposure_usd: f64,
-    /// Kill switch: once this many positions have settled, buys stop while
-    /// the mean PnL of the latest `kill_trailing_n` is below `kill_min_ev`.
+    /// Kill switch: once this many positions have closed — sold out, or their
+    /// market resolved — buys stop while the mean PnL of the latest
+    /// `kill_trailing_n`, with the rewards paid meanwhile, is below
+    /// `kill_min_ev`.
     pub kill_trailing_n: usize,
     pub kill_min_ev: f64,
 }
@@ -76,14 +79,16 @@ impl RiskConfig {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PortfolioState {
     pub orders_today: u32,
-    /// PnL of the positions that settled today (UTC).
+    /// PnL taken today (UTC): of the shares sold, and of those whose market
+    /// was settled.
     pub realized_today: f64,
     pub total_exposure: f64,
     /// Exposure in the intent's market and event.
     pub market_exposure: f64,
     pub event_exposure: f64,
-    /// Mean PnL of the latest `kill_trailing_n` settled positions; `None`
-    /// until that many have settled.
+    /// Mean PnL of the latest `kill_trailing_n` closed positions, with the
+    /// rewards paid since the first of them closed; `None` until that many
+    /// have closed.
     pub trailing_ev: Option<f64>,
     /// Open exposure of every strategy together.
     pub engine_exposure: f64,
@@ -91,6 +96,21 @@ pub struct PortfolioState {
 
 // Float sums of cent amounts land a hair off the cap they equal.
 const EPS: f64 = 1e-9;
+
+/// Why a strategy may not buy at all, in any market: a loss stop has tripped.
+pub fn loss_stop(cfg: &RiskConfig, state: &PortfolioState) -> Option<String> {
+    if state.realized_today <= -cfg.max_daily_loss_usd {
+        return Some(format!(
+            "daily loss limit hit (${:.2} lost today)",
+            -state.realized_today
+        ));
+    }
+    let ev = state.trailing_ev.filter(|ev| *ev < cfg.kill_min_ev)?;
+    Some(format!(
+        "kill switch: mean PnL of the last {} positions is ${ev:.3}",
+        cfg.kill_trailing_n
+    ))
+}
 
 /// Judges one intent. `Err` carries the reason recorded with the rejection.
 pub fn approve(
@@ -124,19 +144,8 @@ pub fn approve(
             cfg.max_orders_per_day
         ));
     }
-    if state.realized_today <= -cfg.max_daily_loss_usd {
-        return Err(format!(
-            "daily loss limit hit (${:.2} settled today)",
-            state.realized_today
-        ));
-    }
-    if let Some(ev) = state.trailing_ev {
-        if ev < cfg.kill_min_ev {
-            return Err(format!(
-                "kill switch: mean PnL of the last {} positions is ${ev:.3}",
-                cfg.kill_trailing_n
-            ));
-        }
+    if let Some(reason) = loss_stop(cfg, state) {
+        return Err(reason);
     }
     let caps = [
         ("market", state.market_exposure, cfg.max_market_exposure_usd),

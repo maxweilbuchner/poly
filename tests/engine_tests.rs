@@ -1729,3 +1729,211 @@ fn a_position_sold_out_is_closed_at_what_its_sells_brought_before_its_market_res
     let st = engine::stats::compute(&positions, now);
     assert_eq!((st.resolved, st.open), (1, 1));
 }
+
+// ── loss stops ────────────────────────────────────────────────────────────────
+
+/// `hour` o'clock UTC on `day` December 2026.
+fn dec(day: u32, hour: u32) -> chrono::DateTime<chrono::Utc> {
+    use chrono::TimeZone;
+    chrono::Utc
+        .with_ymd_and_hms(2026, 12, day, hour, 0, 0)
+        .unwrap()
+}
+
+/// Books `size` shares of `token` traded at `price`, in a market of its own.
+fn trade(
+    conn: &rusqlite::Connection,
+    (id, mode): (&str, Mode),
+    (token, side, size, price): (&str, Side, f64, f64),
+    at: chrono::DateTime<chrono::Utc>,
+) {
+    let mut i = intent(token, "Yes", side, size, price);
+    i.condition_id = token.into();
+    let filled = ledger::IntentStatus::Filled;
+    let intent_id = ledger::record_intent(conn, id, mode, &i, at, filled, None).unwrap();
+    ledger::record_fill(conn, intent_id, id, mode, &i, at, price, size, 0.0).unwrap();
+}
+
+/// A strategy's trades in a ledger, at the times a test gives them.
+struct Trades {
+    conn: rusqlite::Connection,
+    _dir: tempfile::TempDir,
+}
+
+impl Trades {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = ledger::open(&dir.path().join("engine.db")).unwrap();
+        Self { conn, _dir: dir }
+    }
+
+    fn buy(&self, token: &str, size: f64, price: f64, at: chrono::DateTime<chrono::Utc>) {
+        let order = (token, Side::Buy, size, price);
+        trade(&self.conn, ("s", Mode::Live), order, at);
+    }
+
+    fn sell(&self, token: &str, size: f64, price: f64, at: chrono::DateTime<chrono::Utc>) {
+        let order = (token, Side::Sell, size, price);
+        trade(&self.conn, ("s", Mode::Live), order, at);
+    }
+
+    /// 20 shares bought at 50¢ and sold again for `pnl` dollars.
+    fn round_trip(&self, token: &str, pnl: f64, at: chrono::DateTime<chrono::Utc>) {
+        self.buy(token, 20.0, 0.50, at);
+        self.sell(token, 20.0, 0.50 + pnl / 20.0, at);
+    }
+
+    /// Rewards estimated for `market`.
+    fn earn(&self, market: &str, usd: f64, at: chrono::DateTime<chrono::Utc>) {
+        let accrual = poly::engine::strategy::Accrual {
+            condition_id: market.into(),
+            usd,
+            note: String::new(),
+        };
+        ledger::record_accruals(&self.conn, "s", Mode::Live, &[accrual], None, at).unwrap();
+    }
+
+    /// What the daily loss limit sees late on `day`.
+    fn realized_on(&self, day: u32) -> f64 {
+        let state = ledger::portfolio_state(&self.conn, "s", Mode::Live, "", "", 40, dec(day, 23));
+        state.unwrap().realized_today
+    }
+
+    /// What the kill switch sees when it looks at the last two positions.
+    fn mean_of_last_two(&self) -> Option<f64> {
+        let state = ledger::portfolio_state(&self.conn, "s", Mode::Live, "", "", 2, dec(28, 0));
+        state.unwrap().trailing_ev
+    }
+}
+
+#[test]
+fn a_loss_on_a_sale_counts_on_the_day_of_the_sale_and_only_then() {
+    let t = Trades::new();
+    t.buy("a", 20.0, 0.50, dec(14, 22));
+    t.sell("a", 20.0, 0.30, dec(15, 9));
+    let by_day = || [14, 15, 16, 20].map(|day| (t.realized_on(day) * 100.0).round() / 100.0);
+    assert_eq!(by_day(), [0.0, -4.0, 0.0, 0.0]);
+    // Its market resolves days later: the loss is not taken again.
+    ledger::settle(&t.conn, "a", "No", dec(20, 12)).unwrap();
+    assert_eq!(by_day(), [0.0, -4.0, 0.0, 0.0]);
+}
+
+#[test]
+fn shares_left_after_a_sale_count_when_their_market_resolves() {
+    let t = Trades::new();
+    t.buy("a", 20.0, 0.50, dec(14, 22));
+    t.sell("a", 10.0, 0.30, dec(15, 9));
+    ledger::settle(&t.conn, "a", "No", dec(16, 3)).unwrap();
+    assert!(close(t.realized_on(15), -2.0), "{}", t.realized_on(15));
+    assert!(close(t.realized_on(16), -5.0), "{}", t.realized_on(16));
+}
+
+#[test]
+fn the_kill_switch_judges_a_position_once_its_shares_are_sold() {
+    let t = Trades::new();
+    t.round_trip("a", -4.0, dec(14, 9));
+    t.buy("b", 20.0, 0.50, dec(15, 9));
+    t.sell("b", 10.0, 0.40, dec(15, 10));
+    assert_eq!(t.mean_of_last_two(), None, "b is still half held");
+    t.sell("b", 10.0, 0.40, dec(15, 11));
+    // Neither market has resolved.
+    assert!(close(t.mean_of_last_two().unwrap(), -3.0));
+}
+
+#[test]
+fn a_position_is_closed_when_its_sale_only_left_what_rounding_does() {
+    let t = Trades::new();
+    t.round_trip("a", -4.0, dec(14, 9));
+    // A real exit: 20 bid for, offered as 19.99 and matched as 19.98.
+    t.buy("b", 19.999999, 0.30, dec(15, 9));
+    t.sell("b", 19.98, 0.27, dec(16, 6));
+    let lost = 0.27 * 19.98 - 0.30 * 19.999999;
+    assert!(close(t.realized_on(16), lost), "{}", t.realized_on(16));
+    let mean = t
+        .mean_of_last_two()
+        .expect("nothing left that could be sold");
+    assert!(close(mean, (lost - 4.0) / 2.0), "{mean}");
+}
+
+#[test]
+fn a_position_sold_out_keeps_its_place_when_its_market_resolves() {
+    let t = Trades::new();
+    t.round_trip("a", -4.0, dec(14, 9));
+    t.round_trip("b", -2.0, dec(15, 9));
+    t.round_trip("c", 1.0, dec(16, 9));
+    assert!(close(t.mean_of_last_two().unwrap(), -0.5));
+    ledger::settle(&t.conn, "a", "No", dec(17, 9)).unwrap();
+    let mean = t.mean_of_last_two().unwrap();
+    assert!(close(mean, -0.5), "{mean}: a closed first");
+}
+
+#[test]
+fn the_kill_switch_sets_the_rewards_paid_meanwhile_against_the_fills() {
+    let t = Trades::new();
+    t.round_trip("a", -4.0, dec(14, 9));
+    t.round_trip("b", -2.0, dec(15, 9));
+    // Before the first of them closed; then a day that reached $1 over two
+    // markets, and one that did not and was never paid.
+    t.earn("m", 5.0, dec(13, 12));
+    t.earn("m", 0.7, dec(14, 12));
+    t.earn("n", 0.8, dec(14, 12));
+    t.earn("m", 0.9, dec(15, 12));
+    let mean = t.mean_of_last_two().unwrap();
+    assert!(close(mean, (-6.0 + 1.5) / 2.0), "{mean}");
+}
+
+impl Harness {
+    /// `id` sells 20 shares elsewhere, right now, for `usd` less than they cost.
+    fn lose(&self, id: &str, mode: Mode, usd: f64) {
+        let conn = ledger::open(&self.paths.db).unwrap();
+        let now = chrono::Utc::now();
+        let sold = 0.90 - usd / 20.0;
+        trade(&conn, (id, mode), ("lost", Side::Buy, 20.0, 0.90), now);
+        trade(&conn, (id, mode), ("lost", Side::Sell, 20.0, sold), now);
+    }
+}
+
+#[tokio::test]
+async fn a_tripped_loss_stop_takes_buys_off_the_book_and_leaves_sells() {
+    let h = Harness::start(None).await;
+    // Holds 12 shares, offers them back and bids for 6 more.
+    let quotes = || Ok(vec![bid(), quote("yes", Side::Sell, 12.0, 0.80)]);
+    let s = Scripted::new(vec![
+        Ok(vec![intent("yes", "Yes", Side::Buy, 12.0, 0.75)]),
+        quotes(),
+    ]);
+    h.run(vec![instance("a", loose(), s)], 2).await.unwrap();
+    assert_eq!(h.resting("a").len(), 2, "{:?}", h.intents("a"));
+
+    // Past the default $10 a day. The strategy keeps asking for both.
+    h.lose("a", Mode::Paper, 11.0);
+    let s = Scripted::new(vec![quotes(), quotes()]);
+    h.run(vec![instance("a", loose(), s)], 2).await.unwrap();
+    let left = h.resting("a");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].side, Side::Sell);
+    let with = |status: &str| -> Vec<Option<String>> {
+        let of_status = h.intents("a").into_iter().filter(|(s, _)| s == status);
+        of_status.map(|(_, reason)| reason).collect()
+    };
+    let hit = Some("daily loss limit hit ($11.00 lost today)".to_string());
+    assert_eq!(with("cancelled"), std::slice::from_ref(&hit));
+    assert_eq!(with("rejected"), [hit], "on record once, not every tick");
+}
+
+#[tokio::test]
+async fn a_loss_stop_cancels_live_buys_even_when_the_evaluation_fails() {
+    let h = Harness::quoting_live().await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    h.order_reads("LIVE", 0.0, 1, Some(1)).await;
+    h.order_reads("CANCELED", 0.0, 2, None).await;
+    h.lose("a", Mode::Live, 11.0);
+    let s = Scripted::new(vec![Err("gamma is down".into())]);
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.requests_to("DELETE", "/order").await.len(), 1);
+    assert!(h.live_resting("a").is_empty());
+}

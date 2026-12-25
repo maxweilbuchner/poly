@@ -7,12 +7,13 @@
 //! the payout up. Summed over a token's fills that is the round trip's PnL,
 //! so a position needs no lot matching.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::engine::rewards::PAYOUT_MIN_USD;
 use crate::engine::risk::PortfolioState;
 use crate::engine::strategy::{Accrual, Intent};
 use crate::engine::Mode;
@@ -371,28 +372,69 @@ pub fn portfolio_state(
         params![strategy, mode.as_str(), today],
         |r| r.get(0),
     )?;
-    state.realized_today = conn.query_row(
-        "SELECT COALESCE(SUM(pnl), 0) FROM fills
-         WHERE strategy = ?1 AND mode = ?2 AND settled_at >= ?3",
-        params![strategy, mode.as_str(), today],
-        |r| r.get(0),
-    )?;
+    let by_day = realized_by_day(conn, strategy, mode)?;
+    state.realized_today = by_day.get(&now.date_naive()).copied().unwrap_or(0.0);
 
-    let mut stmt = conn.prepare(
-        "SELECT SUM(pnl) FROM fills
-         WHERE strategy = ?1 AND mode = ?2 AND settled_at IS NOT NULL
-         GROUP BY token_id ORDER BY MAX(settled_at) DESC, token_id LIMIT ?3",
-    )?;
-    let latest: Vec<f64> = stmt
-        .query_map(
-            params![strategy, mode.as_str(), kill_trailing_n as i64],
-            |r| r.get(0),
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-    if kill_trailing_n > 0 && latest.len() >= kill_trailing_n {
-        state.trailing_ev = Some(latest.iter().sum::<f64>() / latest.len() as f64);
-    }
+    state.trailing_ev = trailing_ev(conn, strategy, mode, kill_trailing_n)?;
     Ok(state)
+}
+
+/// Mean PnL of the latest `n` positions `strategy` closed in `mode`, with the
+/// rewards paid since the first of them closed. `None` until `n` have closed.
+fn trailing_ev(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    n: usize,
+) -> rusqlite::Result<Option<f64>> {
+    let mut closed: Vec<(String, f64)> = positions(conn, strategy, mode)?
+        .into_iter()
+        .filter_map(|p| p.closed_at.zip(p.pnl))
+        .collect();
+    closed.sort_by(|a, b| b.0.cmp(&a.0));
+    closed.truncate(n);
+    let Some((first, _)) = closed.last().filter(|_| closed.len() == n) else {
+        return Ok(None);
+    };
+    let pnl: f64 = closed.iter().map(|(_, pnl)| pnl).sum();
+    let rewards = rewards_since(conn, strategy, mode, &first[..10])?;
+    Ok(Some((pnl + rewards) / n as f64))
+}
+
+/// What `strategy` made or lost in `mode` on each UTC day: on a sale, the day
+/// it was made and against the average cost of the shares; on shares still
+/// held when their market was settled, that day.
+pub fn realized_by_day(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+) -> rusqlite::Result<BTreeMap<NaiveDate, f64>> {
+    let day = |ts: String| ts[..10].parse::<NaiveDate>().unwrap_or_default();
+    let mut by_day: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+    let mut held: HashMap<String, CostBasis> = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT token_id, side, size, price * size, fee, ts, settled_at, pnl
+         FROM fills WHERE strategy = ?1 AND mode = ?2 ORDER BY ts, id",
+    )?;
+    let mut rows = stmt.query(params![strategy, mode.as_str()])?;
+    while let Some(r) = rows.next()? {
+        let basis = held.entry(r.get(0)?).or_default();
+        let (size, cash, fee): (f64, f64, f64) = (r.get(2)?, r.get(3)?, r.get(4)?);
+        let mut taken = 0.0;
+        if r.get::<_, String>(1)? == "BUY" {
+            basis.buy(size, cash + fee);
+        } else {
+            taken = cash - fee - basis.sell(size);
+            *by_day.entry(day(r.get(5)?)).or_default() += taken;
+        }
+        // Settling books every fill of the token, its sales too: what those
+        // made was taken when they were.
+        if let Some(settled) = r.get::<_, Option<String>>(6)? {
+            let pnl: Option<f64> = r.get(7)?;
+            *by_day.entry(day(settled)).or_default() += pnl.unwrap_or(0.0) - taken;
+        }
+    }
+    Ok(by_day)
 }
 
 /// Tokens `strategy` has a fill in, in `mode`, open or settled.
@@ -893,6 +935,24 @@ pub fn accrued_on(
     )
 }
 
+/// What `strategy` accrued in `mode` since UTC day `day` (YYYY-MM-DD), on the
+/// days that reached the smallest payout: a day under it is never paid.
+fn rewards_since(
+    conn: &Connection,
+    strategy: &str,
+    mode: Mode,
+    day: &str,
+) -> rusqlite::Result<f64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(total), 0) FROM (
+             SELECT SUM(usd) AS total FROM accruals
+             WHERE strategy = ?1 AND mode = ?2 AND day >= ?3
+             GROUP BY day HAVING SUM(usd) >= ?4)",
+        params![strategy, mode.as_str(), day, PAYOUT_MIN_USD],
+        |r| r.get(0),
+    )
+}
+
 // ── Quoting: estimated income against fills ───────────────────────────────────
 
 /// What every live strategy together estimates one market earned on one
@@ -1253,10 +1313,14 @@ pub struct Position {
     /// `None` while it is held: some fill is unsettled and its shares are
     /// not all sold.
     pub pnl: Option<f64>,
+    /// When it closed: at its last sale if that sold it out, else when its
+    /// market was settled.
+    pub closed_at: Option<String>,
 }
 
-/// Shares below this left after the sells are rounding, not a holding.
-pub const SOLD_OUT_SHARES: f64 = 0.01;
+/// Shares below this left after the sells are rounding, not a holding: an
+/// exit is cut to hundredths when it is sent and again when it is matched.
+pub const SOLD_OUT_SHARES: f64 = 0.05;
 
 /// One position's shares and what those still held cost, booked fill by
 /// fill: a sale takes its part of the average cost with it, and what a sale
@@ -1292,7 +1356,8 @@ pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Res
         "SELECT token_id, event_slug, MIN(label),
                 SUM(CASE side WHEN 'BUY' THEN price * size + fee ELSE 0 END),
                 SUM({CASH_OUT}), MIN(ts), SUM(pnl), SUM(settled_at IS NULL),
-                SUM(CASE side WHEN 'BUY' THEN size ELSE -size END)
+                SUM(CASE side WHEN 'BUY' THEN size ELSE -size END),
+                MAX(ts), MAX(settled_at)
          FROM fills WHERE strategy = ?1 AND mode = ?2
          GROUP BY token_id ORDER BY MIN(ts)"
     ))?;
@@ -1321,6 +1386,7 @@ pub fn positions(conn: &Connection, strategy: &str, mode: Mode) -> rusqlite::Res
             } else {
                 r.get(6)?
             },
+            closed_at: r.get(if held < SOLD_OUT_SHARES { 9 } else { 10 })?,
         })
     })?;
     rows.collect()

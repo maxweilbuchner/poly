@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **A `rewards` strategy switches to better-paying markets.** A quoted market that pays less than it takes to enter is now swapped for one worth at least twice as much as soon as one turns up, instead of holding its place until it falls to half the entry bar or the next pass, up to six hours later. The engine log says what it switched to and why.
 
+### Fixed
+- **A strategy's loss stops count a loss when it is taken.** Shares sold at a loss now count towards `max_daily_loss_usd` and the kill switch at once, not when their market resolves weeks later. The kill switch also counts the rewards that were paid, so it no longer stops a `rewards` strategy for good over fills its rewards made up for.
+- **A loss stop that trips takes the buys already on the book off it.** Only new buys were refused before, so quotes still resting could fill for up to an hour more. Sells stay.
+
 ## [0.14.2] - 2026-12-24
 
 ### Changed

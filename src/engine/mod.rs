@@ -389,6 +389,20 @@ pub async fn run(
                 continue;
             }
             let now = Utc::now();
+            // A loss stop also takes off the buys already on the book, which
+            // could still fill. It is the strategy's, whatever the market.
+            let trail = inst.risk.kill_trailing_n;
+            let state = ledger::portfolio_state(&conn, &inst.id, mode, "", "", trail, now)
+                .map_err(|e| format!("ledger: {e}"))?;
+            if let Some(reason) = risk::loss_stop(&inst.risk, &state) {
+                let open = ledger::open_resting(&conn, &inst.id, mode)
+                    .map_err(|e| format!("ledger: {e}"))?;
+                for order in open.iter().filter(|o| o.side == Side::Buy) {
+                    cancel(&mut conn, &client, order, &reason, log)
+                        .await
+                        .map_err(|e| format!("ledger: {e}"))?;
+                }
+            }
             let ctx = TickContext {
                 client: client.clone(),
                 now,

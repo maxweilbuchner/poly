@@ -932,6 +932,7 @@ mod tests {
                 exposure: 0.0,
                 opened_at: opened.clone(),
                 pnl: Some(if i < wins { 1.0 } else { -5.0 }),
+                closed_at: None,
             })
             .collect();
         crate::engine::stats::compute(&positions, now)
