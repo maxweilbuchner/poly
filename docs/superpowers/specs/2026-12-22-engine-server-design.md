@@ -1,6 +1,9 @@
 # Running the engine on an always-on server
 
-Approved by Max on 2026-12-22 ("Go, same wallet").
+Approved by Max on 2026-12-22 ("Go, same wallet"). On 2026-12-26 he picked
+UpCloud over Hetzner, whose cheap types were sold out; the server shrank from
+4 GB to 1 GB, since only compiling needed the rest. The sections below say what
+is built now.
 
 ## Why
 
@@ -57,8 +60,7 @@ quotes around the clock wherever Max is.
 
 1. **A rented server in an unrestricted country (chosen).**
    - For: always on, and independent of where Max travels.
-   - Against: about €7–8 a month, and the wallet key lives on a third-party
-     host.
+   - Against: €3.60 a month, and the wallet key lives on a third-party host.
 2. **An always-on box at home.**
    - For: no hosting bill, and a home IP.
    - Against: home internet and power still fail, and Max is away.
@@ -76,11 +78,13 @@ For the wallet, Max chose the **same wallet** over a bot-only wallet.
 ## Design
 
 - **Server.**
-  - Hetzner Cloud, Helsinki (HEL1), a 4 GB plan (CAX11 or CX23), Ubuntu 24.04,
-    daily backups on.
+  - UpCloud, Helsinki, the Starter plan with 1 GB, 1 core and 10 GB of disk,
+    Ubuntu 24.04. Free for a 30-day trial, then €3.60 a month with VAT.
+  - No paid backups. The Mac keeps a daily copy of the ledger, the modes and
+    `strategies.toml` (`scripts/backup-engine.sh`).
   - The server is named `poly`, which also sets its hostname.
   - The geoblock check must report `blocked: false` and `country: FI`.
-    Otherwise delete the server (billed hourly) and try UpCloud Helsinki.
+    Otherwise delete the server and try UpCloud Stockholm.
 - **Access.**
   - A new key on the Mac, `~/.ssh/id_ed25519_poly`, with the alias `poly` in
     `~/.ssh/config`.
@@ -97,11 +101,11 @@ For the wallet, Max chose the **same wallet** over a bot-only wallet.
     `~/.local/share/poly/{engine.db,strategies_state.json}`.
   - Keys live in `~/.config/poly/config.toml`, mode 600.
 - **Deploy.**
-  - `scripts/deploy.sh` ships the pushed HEAD (`git archive`) to the server,
-    builds it there with `cargo install --locked` (keeping the target dir
-    between deploys) and restarts the service.
+  - `scripts/deploy.sh` builds the pushed HEAD (`git archive`) for Linux on
+    the Mac, in Docker, sends the binary and restarts the service. A binary
+    that can't run on the server never replaces the one that does.
   - `scripts/server-setup.sh` provisions a fresh box once: packages,
-    firewall, user, rustup, the unit file and logrotate.
+    firewall, user, the unit file and logrotate.
 - **One engine only.**
   - A new key in `strategies.toml`: `[engine] host = "poly"`.
   - `engine::run` refuses to start when this machine's short hostname differs.
@@ -118,7 +122,8 @@ For the wallet, Max chose the **same wallet** over a bot-only wallet.
 
   The quotes go unwatched for about 10 minutes.
 - **Watching.** `ssh -t poly poly` opens the TUI on the server. Claude's
-  checks run over SSH.
+  checks run over SSH. `[tui] snapshots = false` keeps a TUI left open there
+  from filling the 10 GB disk with market snapshots.
 
 ## Left to the builder
 
@@ -128,7 +133,7 @@ For the wallet, Max chose the **same wallet** over a bot-only wallet.
 
 ## Max's part
 
-- Create the Hetzner account and the server (it needs his payment details),
+- Create the UpCloud account and the server (it needs his payment details),
   with the new SSH public key, and send the IP.
 - Approve each of these when it comes up:
   - making the SSH key;

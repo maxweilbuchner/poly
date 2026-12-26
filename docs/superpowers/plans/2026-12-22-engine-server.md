@@ -2,18 +2,19 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Run the strategy engine (rewards-live, live, same wallet) 24/7 on a Hetzner server in Helsinki, with the Mac unable to start a second engine.
+**Goal:** Run the strategy engine (rewards-live, live, same wallet) 24/7 on an UpCloud server in Helsinki, with the Mac unable to start a second engine.
 
 **Architecture:**
 - A new `[engine] host` setting makes `engine::run` refuse to start on any other machine. This guards both front ends, the TUI and `poly engine run`.
-- Two shell scripts do the server side. `scripts/server-setup.sh` provisions a fresh Ubuntu box once. `scripts/deploy.sh` ships the pushed HEAD, builds it on the box and restarts the systemd user service.
+- Two shell scripts do the server side. `scripts/server-setup.sh` provisions a fresh Ubuntu box once. `scripts/deploy.sh` builds the pushed HEAD on the Mac (in Docker, `scripts/build-linux.sh`), sends the binary and restarts the systemd user service.
 - The move copies the ledger snapshot, modes and config, then starts the service.
+- `scripts/backup-engine.sh` copies the ledger, modes and strategies back to the Mac every day, in place of paid server backups.
 
-**Tech Stack:** Rust 1.91 (the existing crate), bash, systemd user units, ufw, unattended-upgrades, Ubuntu 24.04.
+**Tech Stack:** Rust 1.91 (the existing crate), bash, Docker on the Mac, systemd user units, ufw, unattended-upgrades, Ubuntu 24.04.
 
 **Spec:** `docs/superpowers/specs/2026-12-22-engine-server-design.md`
 
-**Status (2026-12-23):** paused after Task 3. Max hosts the server only if the next few days of `rewards-live` on the Mac are positive. Resume at Task 1, step 4, once Max has created the server and sent its IPv4 address.
+**Status (2026-12-26):** Max picked UpCloud in Helsinki: the Starter plan with 1 GB, free for a 30-day trial, then €3.60 a month with VAT. The scripts are reworked for it and rehearsed (Task 3b). Resume at Task 1, step 4, once Max has created the server and sent its IPv4 address.
 
 ## Global Constraints
 
@@ -26,7 +27,7 @@
   - creating the SSH key;
   - copying the key file to the server;
   - the moment of the switch.
-  - The Hetzner account and server are his to create (they need his payment details).
+  - The UpCloud account and server are his to create (they need his payment details).
 - Repo rules (CLAUDE.md):
   - Run `cargo fmt`; the pre-push hook runs `scripts/ci.sh`.
   - Stage explicit paths.
@@ -41,6 +42,7 @@
 3. **A Helsinki IP that geolocates to Germany** would get every new order rejected. Pinned by the geoblock check, the first step of Task 4.
 4. **A forked or partial ledger.** The Mac's engine might still write, or the WAL might not be checkpointed. Pinned by stopping the engine first, `.backup`, and the row-count comparison (Task 5).
 5. **Deploying code that skipped CI** (unpushed HEAD). Pinned by the refusal test in Task 3.
+6. **The end of the trial.** Without a deposit UpCloud removes the server, and nothing can be exported from it any more. Pinned by the daily copy (Task 5, step 8) and Task 6.
 
 ---
 
@@ -51,11 +53,11 @@
 - [x] **Step 1: Get Max's yes to create the key.**
 - [x] **Step 2: Create the key.** Run `ssh-keygen -q -t ed25519 -N "" -C poly-engine-server -f ~/.ssh/id_ed25519_poly`.
   It has no passphrase, because the wallet key already sits unencrypted in `~/.poly/config.toml` and deploys must run unattended.
-- [x] **Step 3: Show Max the public key** (`.pub` only) and the Hetzner steps:
-  - Cloud → new project → Add server.
-  - Location Helsinki, image Ubuntu 24.04, a 4 GB type (CAX11 or CX23).
-  - SSH key: paste. Backups on. Name `poly`.
-  - Create the server and send the IPv4.
+- [x] **Step 3: Show Max the public key** (`.pub` only) and the UpCloud steps:
+  - Sign up from the page that offers €200 for 30 days; UpCloud's standard trial is 7 days and €10. The trial starts with the card check, not with the sign-up, and the banner at the top of the Control Panel shows its length.
+  - Deploy server: location Helsinki (Stockholm if the trial locks it), plan Starter 1 GB, Ubuntu Server 24.04 (26.04 passed the same rehearsal), automated backups off.
+  - SSH key: add new, paste. Hostname `poly` (`poly.example.com` works too).
+  - Send the IPv4.
 - [ ] **Step 4: Append both aliases to `~/.ssh/config`.**
   - Each takes `HostName <ip>`, `IdentityFile ~/.ssh/id_ed25519_poly`, `IdentitiesOnly yes` and `ServerAliveInterval 30`.
   - `poly` takes `User poly`; `poly-root` takes `User root`.
@@ -118,6 +120,8 @@
 
 **As built (d497ea6):** the unit has no `network-online.target` (a user unit can't order itself on a system target, and the engine retries without network anyway). `cmake` is installed in case `aws-lc-sys` needs it. The setup script is copied over and run rather than piped into `bash -s`, where a command that reads stdin could swallow the rest of it.
 
+**Since 2026-12-26 (Task 3b)** the server compiles nothing: what the steps below say about Rust, `cargo` and `~/src` is how it was first built.
+
 - [x] **Step 1: Write the refusal test.** In a throwaway clone (`git clone -q . "$T" && cd "$T" && git commit -q --allow-empty -m t`), `scripts/deploy.sh` must exit non-zero, print `HEAD is not on origin/main`, and make no SSH call.
 - [x] **Step 2: Write `server-setup.sh`, in this order:**
   1. `timedatectl set-timezone Europe/Vienna`.
@@ -149,22 +153,41 @@
   - `scripts/deploy.sh no-such-host` from this checkout (HEAD pushed) gets past the check and fails at ssh.
 - [x] **Step 5: Docs, then commit and push.** Commit as `feat(scripts): set up and deploy the engine on a server`.
 
+### Task 3b: Build on the Mac, for a server with 1 GB (2026-12-26)
+
+The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compiles instead.
+
+- [x] **Step 1: `scripts/build-linux.sh <source-dir> <output-file>`**, shared with `release.sh`. It builds in `rust:1.91-bookworm` (glibc 2.36; Ubuntu 24.04 has 2.39). The target dir is a Docker volume: a folder shared from macOS cuts file times to the second, and Cargo then rebuilt 212 of 348 crates every time. First build 2.5 min, later ones about 25 s.
+- [x] **Step 2: `deploy.sh`** sends the binary as `~/.local/bin/poly.new`, runs it once there, and only then replaces `poly`. `server-setup.sh` drops Rust and the compiler packages and links `/usr/local/bin/poly`, since `ssh poly poly …` reads no profile.
+- [x] **Step 3: `scripts/backup-engine.sh`**, one archive a day (1.4 MB), the latest 30.
+- [x] **Step 4: `[tui] snapshots = false`.** A TUI left open on the server would write about 320 MB of market snapshots a day to its 10 GB disk.
+- [x] **Step 5: Rehearse it all on a container** with systemd, SSH, 1 GB of memory and one core, using a snapshot of the real ledger and `strategies.toml`, every mode on paper and no keys:
+  - Setup (twice), deploy, the copy of ledger and config, and start. The row counts and `poly engine report` match the Mac's.
+  - `kill -9`: the engine is back after 60 s. Reboot: it is back without a login. The whole server uses about 100 MB.
+  - Refused with an error, and the running program left alone: an unpushed HEAD and a binary that can't run there. An engine that doesn't stay up fails the deploy.
+  - Backup: a repeat does nothing, the 31st copy drops the oldest, and an unreachable server or a damaged ledger leaves the good copies alone.
+  - A package installer that is still busy, as on a new server: the setup waits for it, up to 10 minutes.
+  - The same on Ubuntu 26.04, and a dry run of `release.sh` with the upload stubbed out.
+  - Only in the container: Rosetta can't run systemd 255, so Ubuntu runs as arm64 with the x86-64 libraries of the same release beside it. `systemd-binfmt` must be masked, or it removes Docker's x86-64 emulation. The first `timedatectl set-timezone` moves Docker's clock by an hour; a real server uses that one-time kernel shift up while booting.
+
 ### Task 4: Provision the server (engine not started)
 
-- [ ] **Step 1: Geoblock check, before anything else.** Run `ssh poly-root 'curl -s https://polymarket.com/api/geoblock'` and print only `blocked` and `country`.
-  - It must show false and FI. Otherwise stop and tell Max: delete the server and try UpCloud Helsinki.
+- [ ] **Step 1: Geoblock check, before anything else.** Run `ssh poly-root 'curl -4 -s https://polymarket.com/api/geoblock'` and print only `blocked` and `country`. If the server has an IPv6 address, repeat it with `-6`: the engine may use either.
+  - It must show false and FI. Otherwise stop and tell Max: delete the server and try UpCloud Stockholm (Sweden is on no list either).
   - Also, `curl -s https://clob.polymarket.com/time` answers.
 - [ ] **Step 2: Run the setup.** Run `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`; the last line is `SETUP_OK`.
+  - If `apt-get update` stops it with a lock error, the server is busy with its first updates: run it again a minute later.
   - `ssh poly true` works.
   - `sshd -T` shows `passwordauthentication no` and `permitrootlogin without-password`.
   - `ufw status` shows OpenSSH only.
-  - `timedatectl` shows Europe/Vienna.
-- [ ] **Step 3: Build on the box.** Run `scripts/deploy.sh`. It prints `DEPLOYED`, and `ssh poly '~/.cargo/bin/poly --version'` matches `Cargo.toml`.
+  - `timedatectl` shows Europe/Vienna and a synchronized clock, and `date +%s` agrees with the Mac's within 2 s: order signatures and the reward day depend on it.
+  - `ssh poly-root reboot` once. It comes back, and any pending kernel update is in.
+- [ ] **Step 3: Install the program.** With Docker running, run `scripts/deploy.sh`. It prints `DEPLOYED`, and `ssh poly poly --version` matches `Cargo.toml`.
 - [ ] **Step 4: Copy the keys (Max's yes first).**
-  - `scp ~/.poly/config.toml poly:.config/poly/config.toml`, then `ssh poly chmod 600 .config/poly/config.toml`.
+  - The Mac's file has only an `[auth]` table (check with `grep '^\[' ~/.poly/config.toml`), so the snapshot switch goes on the end: `{ cat ~/.poly/config.toml; printf '\n[tui]\nsnapshots = false\n'; } | ssh poly 'umask 077; cat > ~/.config/poly/config.toml'`.
   - The contents are never printed.
 - [ ] **Step 5: Copy the config.**
-  - Back up the Mac's file to `strategies.toml.bak-2026-12-22-host`.
+  - Back up the Mac's file to `strategies.toml.bak-<date>-host`.
   - Copy it to the server with `host = "poly"` added under `[engine]`, mode 600.
 - [ ] **Step 6: Verify (the service is still not enabled).**
   - `ssh poly 'poly engine status'` parses.
@@ -174,7 +197,7 @@
 
 - [ ] **Step 1: Pre-checks.**
   - Max says go, and the Mac's TUI is closed.
-  - Back up the ledger: `sqlite3 ~/.local/share/poly/engine.db ".backup ~/.local/share/poly/engine.db.bak-2026-12-22-move"`.
+  - Back up the ledger: `sqlite3 ~/.local/share/poly/engine.db ".backup $HOME/.local/share/poly/engine.db.bak-<date>-move"`.
 - [ ] **Step 2: Stop the Mac's engine.**
   - Run `launchctl bootout gui/$(id -u)/com.poly.engine`. Afterwards `pgrep -f "poly engine run"` is empty.
   - Move the plist to `~/.config/poly/com.poly.engine.plist.disabled`.
@@ -194,3 +217,18 @@
 - [ ] **Step 7: Record the new setup.**
   - Update memory `rewards_pilot.md` and the reinstall memory: the engine runs on `poly`, checks go over ssh, the log is at `~/poly-engine.log`, and deploys use `scripts/deploy.sh`.
   - Tell Max that `ssh -t poly poly` opens the TUI.
+- [ ] **Step 8: Copy the server's ledger to the Mac daily.**
+  - Write `~/Library/LaunchAgents/com.poly.backup.plist`: `ProgramArguments` `/Users/maximilian/poly-v2/scripts/backup-engine.sh`, `RunAtLoad` true, `StartInterval` 3600, output to `~/Library/Logs/poly-backup.log`. Load it with `launchctl bootstrap gui/$(id -u) <plist>`.
+  - Today's archive appears in `~/.local/share/poly/server-backups/`, and its ledger has the server's row counts.
+
+### Task 6: Before the trial ends (Max decides)
+
+The Control Panel's banner has the date. Ask Max a few days ahead, with what the server's days earned.
+
+- [ ] **Keep it:** Max deposits €10 under Billing (UpCloud refunds a first payment for 30 days). Everything stays as it is.
+- [ ] **Or move back, at least a day before the end:**
+  1. `ssh poly 'systemctl --user disable --now poly-engine'`.
+  2. Delete today's archive, run `scripts/backup-engine.sh` for a fresh one, and unload `com.poly.backup`.
+  3. Back up the Mac's `engine.db`, delete its `-wal` and `-shm`, and put the archive's `engine.db`, `strategies_state.json` and `strategies.toml` in their place, the last one without its `host` line.
+  4. Put `com.poly.engine.plist` back and load it. The log shows the open quotes kept or replaced, as in Task 5, step 5.
+  5. Max deletes the server.
