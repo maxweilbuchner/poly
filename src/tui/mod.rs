@@ -190,6 +190,7 @@ async fn run_app(
         .unwrap_or(DEFAULT_MARKET_MAX_SLIPPAGE);
     app.has_credentials = client.has_credentials();
     app.alerts.bell = tui_cfg.alert_bell.unwrap_or(true);
+    app.hourly_snapshots = tui_cfg.snapshots.unwrap_or(true);
 
     // Restore persisted filter/sort state.
     let ui_state = crate::persist::load_ui_state();
@@ -441,6 +442,7 @@ pub fn test_app() -> App {
         refresh_interval_secs: 30,
         max_markets: MAX_MARKETS,
         db_path: std::path::PathBuf::from("/tmp/poly-test.db"),
+        hourly_snapshots: true,
         snapshot_in_progress: false,
         snapshot_last_at: None,
         snapshot_last_count: 0,
@@ -1563,6 +1565,21 @@ mod tests {
         // Once the retry delay has passed the snapshot is due again.
         app.snapshot_retry_at = Some(Instant::now() - Duration::from_secs(1));
         assert!(app.snapshot_due());
+    }
+
+    #[test]
+    fn no_snapshot_is_due_when_the_config_turns_them_off() {
+        let cfg: TuiConfig = toml::from_str("snapshots = false").unwrap();
+        let mut app = test_app();
+        app.hourly_snapshots = cfg.snapshots.unwrap_or(true);
+
+        // First-run arm: never snapshotted, past the 30 s startup delay.
+        app.tick = 600;
+        assert!(!app.snapshot_due());
+
+        // Hourly arm: the last one, pulled by hand, is over an hour old.
+        app.snapshot_last_at = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+        assert!(!app.snapshot_due());
     }
 
     // ── Analytics read errors ────────────────────────────────────────────────

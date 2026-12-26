@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`snapshots = false` under `[tui]` turns off the hourly market snapshot.** Each one is about 13 MB, too much for a small server where the TUI stays open. `p` on the Snapshots view and `poly collect` still take one.
+
 ### Changed
 - **A `rewards` strategy switches to better-paying markets.** A quoted market that pays less than it takes to enter is now swapped for one worth at least twice as much as soon as one turns up, instead of holding its place until it falls to half the entry bar or the next pass, up to six hours later. The engine log says what it switched to and why.
 

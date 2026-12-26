@@ -492,6 +492,7 @@ polygon_rpc_url = "https://polygon-mainnet.g.alchemy.com/v2/YOUR_KEY"
 # default_dry_run = false
 # market_max_slippage = 0.02  # how far past the best price a market order may reach (0.02 = 2¢)
 # alert_bell = true        # ring the terminal bell when a price alert fires
+# snapshots = true         # take the hourly market snapshot (about 13 MB) while the TUI is open
 ```
 
 Environment variables (`POLY_PRIVATE_KEY`, `POLY_API_KEY`, etc.) and `.env` files always take priority over the config file.

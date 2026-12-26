@@ -1542,4 +1542,27 @@ mod tests {
             assert!(screen.contains(needle), "missing {needle:?}");
         }
     }
+
+    #[test]
+    fn snapshots_view_promises_no_next_pull_when_they_are_off() {
+        let mut app = test_app();
+        app.active_tab = Tab::Research;
+        app.research_view = ResearchView::Snapshots;
+        app.screen_stack = vec![Screen::MarketList];
+        app.hourly_snapshots = false;
+        app.snapshot_last_at = Some(chrono::Utc::now() - chrono::Duration::hours(2));
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+
+        assert!(screen.contains("hourly pull off"), "{screen}");
+        assert!(!screen.contains("next soon"), "{screen}");
+    }
 }

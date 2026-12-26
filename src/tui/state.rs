@@ -24,6 +24,8 @@ pub struct TuiConfig {
     /// Furthest a market order may reach past the best price, in price
     /// units. Default: 0.02 (2¢).
     pub market_max_slippage: Option<f64>,
+    /// Take the hourly market snapshot while the TUI is open. Default: true.
+    pub snapshots: Option<bool>,
 }
 
 /// `[tui] market_max_slippage` when the config leaves it out.
@@ -726,6 +728,8 @@ pub struct App {
 
     // Hourly market snapshot state
     pub db_path: std::path::PathBuf,
+    /// Whether the scheduler takes them at all (`[tui] snapshots`).
+    pub hourly_snapshots: bool,
     pub snapshot_in_progress: bool,
     /// Wall-clock time of the last completed snapshot — loaded from disk at startup
     /// so the hourly schedule and "X ago" display survive restarts.
@@ -946,8 +950,12 @@ impl App {
     /// First run: ~30 s after startup (if never run before in any session).
     /// Subsequent runs: 1 h after the last completed snapshot (wall-clock).
     /// A failed snapshot holds the next attempt back until `snapshot_retry_at`.
+    /// Never, with `[tui] snapshots = false`.
     pub fn snapshot_due(&self) -> bool {
-        if self.snapshot_in_progress || self.snapshot_retry_at.is_some_and(|t| Instant::now() < t) {
+        if !self.hourly_snapshots
+            || self.snapshot_in_progress
+            || self.snapshot_retry_at.is_some_and(|t| Instant::now() < t)
+        {
             return false;
         }
         match self.snapshot_last_at {
@@ -1067,6 +1075,7 @@ impl App {
             max_markets: MAX_MARKETS,
 
             db_path: crate::persist::db_path(),
+            hourly_snapshots: true,
             snapshot_in_progress: false,
             snapshot_last_at: None,
             snapshot_last_count: 0,

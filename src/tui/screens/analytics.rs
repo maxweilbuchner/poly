@@ -170,12 +170,14 @@ fn last_pull(app: &App) -> Vec<Span<'static>> {
             vec![
                 text(format!("{} ago", duration(elapsed))),
                 dim(format!(
-                    " · {} markets · next {}",
+                    " · {} markets · {}",
                     thousands(app.snapshot_last_count as u64),
-                    if remaining == 0 {
-                        "soon".to_string()
+                    if !app.hourly_snapshots {
+                        "hourly pull off".to_string()
+                    } else if remaining == 0 {
+                        "next soon".to_string()
                     } else {
-                        format!("in {}", duration(remaining))
+                        format!("next in {}", duration(remaining))
                     }
                 )),
             ]
