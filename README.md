@@ -470,6 +470,7 @@ A laptop that sleeps or loses its connection leaves the engine's quotes unwatche
 3. Install the program with `scripts/deploy.sh`. It builds `HEAD` once it is on `origin/main` (so it has passed CI), sends it over and restarts the engine if its service is enabled. Docker must be running; the first build takes a few minutes. Run it again after every engine change.
 4. Copy your `config.toml` (the keys) and `strategies.toml` to `~/.config/poly/` on the server, mode 600. In that `config.toml`, set `snapshots = false` under `[tui]`: a TUI left open there would fill a small disk with market snapshots within weeks. Set `host` under `[engine]` to the server's hostname in both copies of `strategies.toml`, so no other machine starts the engine.
 5. Stop the engine where it ran. Copy its ledger with `sqlite3 engine.db ".backup engine-copy.db"`, and send that copy (as `engine.db`) and `strategies_state.json` to `~/.local/share/poly/` on the server. Then start it: `ssh poly 'systemctl --user enable --now poly-engine'`. Live orders resting on the exchange carry over: the engine finds them in its ledger.
+6. Keep copies with `scripts/backup-engine.sh`. It saves the server's ledger, modes and `strategies.toml` to `~/.local/share/poly/server-backups/` on your machine, one file a day, the latest 30. Run it every hour from launchd or cron: once the day's copy is there it does nothing.
 
 The engine logs to `~/poly-engine.log` on the server, rotated weekly. `ssh -t poly poly` opens the TUI there, and `ssh poly poly engine status` answers without it.
 

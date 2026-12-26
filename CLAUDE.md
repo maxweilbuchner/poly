@@ -165,7 +165,7 @@ Search and order book commands work without credentials.
 - Run `cargo fmt` before committing. Run the CI (`scripts/ci.sh`) when the change is non-trivial; the pre-push hook runs it anyway.
 - Push immediately after the commit succeeds (`git push origin main`). Don't batch multiple unrelated tasks into one commit — one logical change per commit.
 - If a pre-commit hook fails, fix the underlying issue and create a **new** commit. Never `--amend` or `--no-verify` without an explicit user request.
-- `scripts/deploy.sh` builds the pushed `HEAD` for Linux in Docker (`scripts/build-linux.sh`), sends it to the engine server (`ssh poly`) and restarts the engine; `scripts/server-setup.sh` sets up a fresh one (README, "Running the engine on a server").
+- `scripts/deploy.sh` builds the pushed `HEAD` for Linux in Docker (`scripts/build-linux.sh`), sends it to the engine server (`ssh poly`) and restarts the engine; `scripts/server-setup.sh` sets up a fresh one, and `scripts/backup-engine.sh` keeps daily copies of its ledger here (README, "Running the engine on a server").
 - CI is local — there is no GitLab pipeline. `scripts/ci.sh` runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings -A clippy::uninlined_format_args`, `cargo audit` (ignore list in `.cargo/audit.toml`) and `cargo test --all-targets`. The pre-push hook (`.githooks/pre-push`, enabled per checkout with `git config core.hooksPath .githooks`) runs it on each pushed commit in a scratch checkout, so uncommitted work doesn't affect it; tag pushes aren't re-checked.
 
 ## Releasing

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Daily copies of an engine server.** `scripts/backup-engine.sh` saves the server's ledger, strategy modes and `strategies.toml` to your machine, one file a day, the latest 30.
 - **`snapshots = false` under `[tui]` turns off the hourly market snapshot.** Each one is about 13 MB, too much for a small server where the TUI stays open. `p` on the Snapshots view and `poly collect` still take one.
 
 ### Changed
