@@ -463,15 +463,15 @@ Running a pilot:
 
 ### Running the engine on a server
 
-A laptop that sleeps or loses its connection leaves the engine's quotes unwatched. The engine can run on a small Linux server instead, as a systemd service. Polymarket refuses orders from some countries, among them Germany, France, the UK and the US ([list](https://docs.polymarket.com/api-reference/geoblock)): on the server, `curl https://polymarket.com/api/geoblock` must say `"blocked":false` before anything else.
+A laptop that sleeps or loses its connection leaves the engine's quotes unwatched. The engine can run on a small Linux server instead, as a systemd service. 1 GB of memory is plenty: the program is built on your own machine, in Docker, and sent over. Polymarket refuses orders from some countries, among them Germany, France, the UK and the US ([list](https://docs.polymarket.com/api-reference/geoblock)): on the server, `curl https://polymarket.com/api/geoblock` must say `"blocked":false` before anything else.
 
-1. Create an Ubuntu 24.04 server with your SSH key, and add two aliases to `~/.ssh/config`: `poly-root` (user `root`) and `poly` (user `poly`).
-2. Set it up once with `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`: the time zone Europe/Vienna (edit the script for yours), automatic security updates, key-only SSH behind a firewall, a `poly` user with Rust, and the engine's user service `poly-engine`, installed but not started.
-3. Build the engine there with `scripts/deploy.sh`. It copies `HEAD` once it is on `origin/main` (so it has passed CI), builds it on the server and restarts the engine if its service is enabled. Run it again after every engine change.
-4. Copy your `config.toml` (the keys) and `strategies.toml` to `~/.config/poly/` on the server, mode 600. Set `host` under `[engine]` to the server's hostname in both copies of `strategies.toml`, so no other machine starts the engine.
+1. Create an Ubuntu 24.04 or 26.04 server (x86-64) with your SSH key, and add two aliases to `~/.ssh/config`: `poly-root` (user `root`) and `poly` (user `poly`).
+2. Set it up once with `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`: the time zone Europe/Vienna (edit the script for yours), automatic security updates, key-only SSH behind a firewall, a `poly` user, and the engine's user service `poly-engine`, installed but not started.
+3. Install the program with `scripts/deploy.sh`. It builds `HEAD` once it is on `origin/main` (so it has passed CI), sends it over and restarts the engine if its service is enabled. Docker must be running; the first build takes a few minutes. Run it again after every engine change.
+4. Copy your `config.toml` (the keys) and `strategies.toml` to `~/.config/poly/` on the server, mode 600. In that `config.toml`, set `snapshots = false` under `[tui]`: a TUI left open there would fill a small disk with market snapshots within weeks. Set `host` under `[engine]` to the server's hostname in both copies of `strategies.toml`, so no other machine starts the engine.
 5. Stop the engine where it ran. Copy its ledger with `sqlite3 engine.db ".backup engine-copy.db"`, and send that copy (as `engine.db`) and `strategies_state.json` to `~/.local/share/poly/` on the server. Then start it: `ssh poly 'systemctl --user enable --now poly-engine'`. Live orders resting on the exchange carry over: the engine finds them in its ledger.
 
-The engine logs to `~/poly-engine.log` on the server, rotated weekly. `ssh -t poly poly` opens the TUI there.
+The engine logs to `~/poly-engine.log` on the server, rotated weekly. `ssh -t poly poly` opens the TUI there, and `ssh poly poly engine status` answers without it.
 
 ## Configuration
 

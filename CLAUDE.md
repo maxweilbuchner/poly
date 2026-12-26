@@ -165,7 +165,7 @@ Search and order book commands work without credentials.
 - Run `cargo fmt` before committing. Run the CI (`scripts/ci.sh`) when the change is non-trivial; the pre-push hook runs it anyway.
 - Push immediately after the commit succeeds (`git push origin main`). Don't batch multiple unrelated tasks into one commit — one logical change per commit.
 - If a pre-commit hook fails, fix the underlying issue and create a **new** commit. Never `--amend` or `--no-verify` without an explicit user request.
-- `scripts/deploy.sh` ships the pushed `HEAD` to the engine server (`ssh poly`), builds it there and restarts the engine; `scripts/server-setup.sh` sets up a fresh one (README, "Running the engine on a server").
+- `scripts/deploy.sh` builds the pushed `HEAD` for Linux in Docker (`scripts/build-linux.sh`), sends it to the engine server (`ssh poly`) and restarts the engine; `scripts/server-setup.sh` sets up a fresh one (README, "Running the engine on a server").
 - CI is local — there is no GitLab pipeline. `scripts/ci.sh` runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings -A clippy::uninlined_format_args`, `cargo audit` (ignore list in `.cargo/audit.toml`) and `cargo test --all-targets`. The pre-push hook (`.githooks/pre-push`, enabled per checkout with `git config core.hooksPath .githooks`) runs it on each pushed commit in a scratch checkout, so uncommitted work doesn't affect it; tag pushes aren't re-checked.
 
 ## Releasing
@@ -179,7 +179,7 @@ When bumping the version for a release:
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-4. Run `scripts/release.sh vX.Y.Z`: it builds the tag's macOS (Apple silicon) binary natively and its Linux x86_64 binary in Docker (`rust:1.91`, emulated — the first build is slow), then creates the GitLab release with the tag's CHANGELOG section as notes and both binaries attached (`glab`). Docker must be running.
+4. Run `scripts/release.sh vX.Y.Z`: it builds the tag's macOS (Apple silicon) binary natively and its Linux x86_64 binary in Docker (`scripts/build-linux.sh`, emulated — the first build is slow), then creates the GitLab release with the tag's CHANGELOG section as notes and both binaries attached (`glab`). Docker must be running.
 
 **Never skip the git tag.** The release script builds from the tag; without it there is no release and no downloadable binary.
 

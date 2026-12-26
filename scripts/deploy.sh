@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Ships the pushed HEAD to the engine server, builds it there and restarts
-# the engine if its service is enabled. Only pushed commits deploy: those
-# passed CI in the pre-push hook. Usage: scripts/deploy.sh [ssh-host]
-# (default: poly, an alias in ~/.ssh/config).
+# Builds the pushed HEAD for Linux on this machine (in Docker, which must be
+# running), sends it to the engine server and restarts the engine if its
+# service is enabled. The server compiles nothing, so 1 GB of memory is enough
+# there. Only pushed commits deploy: those passed CI in the pre-push hook.
+# Usage: scripts/deploy.sh [ssh-host] (default: poly, an alias in ~/.ssh/config).
 set -euo pipefail
 host=${1:-poly}
 cd "$(dirname "$0")/.."
@@ -15,22 +16,31 @@ sha=$(git rev-parse --short HEAD)
 
 step() { printf '\n── %s\n' "$1"; }
 
-step "copy $sha to $host"
-git archive --format=tar HEAD |
-  ssh "$host" 'rm -rf ~/src/poly-v2 && mkdir -p ~/src/poly-v2 && tar -x -C ~/src/poly-v2'
+step "build $sha"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/src"
+git archive HEAD | tar -x -C "$tmp/src"
+scripts/build-linux.sh "$tmp/src" "$tmp/poly"
 
-step "build on $host"
-ssh "$host" 'cd ~/src/poly-v2 && ~/.cargo/bin/cargo install --path . --locked --force --target-dir ~/target'
-
-step "engine"
-ssh "$host" 'systemctl --user daemon-reload'
-if ssh "$host" 'systemctl --user is-enabled --quiet poly-engine'; then
-  if ! ssh "$host" 'systemctl --user restart poly-engine && sleep 5 && systemctl --user is-active --quiet poly-engine'; then
-    echo "the engine did not stay up: see ~/poly-engine.log on $host" >&2
-    exit 1
-  fi
-  echo "restarted"
-else
+step "install on $host"
+scp -Cq "$tmp/poly" "$host:.local/bin/poly.new"
+ssh "$host" bash -s <<'EOS'
+set -euo pipefail
+cd ~/.local/bin
+./poly.new --version # one that can't run here never replaces the old one
+mv poly.new poly
+systemctl --user daemon-reload
+if ! systemctl --user is-enabled --quiet poly-engine; then
   echo "installed; the engine service is not enabled"
+  exit
 fi
-echo "DEPLOYED $sha $(ssh "$host" '~/.cargo/bin/poly --version')"
+systemctl --user restart poly-engine
+sleep 5
+if ! systemctl --user is-active --quiet poly-engine; then
+  echo "the engine did not stay up: see ~/poly-engine.log there" >&2
+  exit 1
+fi
+echo "engine restarted"
+EOS
+echo "DEPLOYED $sha"

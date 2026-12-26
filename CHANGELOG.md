@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`snapshots = false` under `[tui]` turns off the hourly market snapshot.** Each one is about 13 MB, too much for a small server where the TUI stays open. `p` on the Snapshots view and `poly collect` still take one.
 
 ### Changed
+- **The engine runs on a server with 1 GB of memory.** `scripts/deploy.sh` now builds the program on your own machine, in Docker, and sends it over, so the server needs no Rust and no compiler. A program that can't run there never replaces the one that does. `poly` is on the server's `PATH`, which `ssh -t poly poly` needs.
+- **The Linux download runs on older systems.** It needs glibc 2.36 (Debian 12) instead of 2.39 (Ubuntu 24.04).
 - **A `rewards` strategy switches to better-paying markets.** A quoted market that pays less than it takes to enter is now swapped for one worth at least twice as much as soon as one turns up, instead of holding its place until it falls to half the entry bar or the next pass, up to six hours later. The engine log says what it switched to and why.
 
 ### Fixed

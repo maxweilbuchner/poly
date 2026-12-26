@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Sets up a fresh Ubuntu 24.04 server to run the strategy engine: Vienna
-# time, security updates, key-only SSH behind a firewall, a `poly` user with
-# Rust, and the engine's systemd user service (installed, not started). Safe
-# to run again. Copy it over and run it as root, from the Mac:
+# Sets up a fresh Ubuntu 24.04 or 26.04 server to run the strategy engine:
+# Vienna time, security updates, key-only SSH behind a firewall, a `poly`
+# user, and the engine's systemd user service (installed, not started). The
+# program itself comes with scripts/deploy.sh. Safe to run again. Copy it over
+# and run it as root, from the Mac:
 #   scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
@@ -11,13 +12,15 @@ home=/home/$user
 
 step() { printf '\n── %s\n' "$1"; }
 
+step "packages"
+# A new server may still be installing its own first updates: wait for them.
+lock_wait=-oDPkg::Lock::Timeout=600
+apt-get update -q
+apt-get upgrade -yq "$lock_wait" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+apt-get install -yq "$lock_wait" tzdata sqlite3 unattended-upgrades ufw logrotate curl ca-certificates
+
 step "time zone"
 timedatectl set-timezone Europe/Vienna
-
-step "packages"
-apt-get update -q
-apt-get upgrade -yq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
-apt-get install -yq build-essential cmake pkg-config sqlite3 unattended-upgrades ufw logrotate curl ca-certificates
 
 step "security updates"
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
@@ -48,18 +51,16 @@ install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
 install -m 600 -o "$user" -g "$user" /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"
 loginctl enable-linger "$user" # its services run without a login
 
-step "rust"
-runuser -l "$user" -c 'test -x ~/.cargo/bin/cargo || curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal'
-runuser -l "$user" -c '~/.cargo/bin/rustc --version'
-
 step "engine service"
-runuser -l "$user" -c 'install -d -m 700 ~/.config/poly ~/.local/share/poly ~/.config/systemd/user'
+runuser -l "$user" -c 'install -d -m 700 ~/.local/bin ~/.config/poly ~/.local/share/poly ~/.config/systemd/user'
+# On the PATH of `ssh poly poly …` too, which reads no profile.
+ln -sfn "$home/.local/bin/poly" /usr/local/bin/poly
 cat >"$home/.config/systemd/user/poly-engine.service" <<EOF
 [Unit]
 Description=poly strategy engine
 
 [Service]
-ExecStart=$home/.cargo/bin/poly engine run
+ExecStart=$home/.local/bin/poly engine run
 Restart=always
 RestartSec=60
 StandardOutput=append:$home/poly-engine.log
