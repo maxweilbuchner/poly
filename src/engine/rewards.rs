@@ -44,6 +44,10 @@ struct Params {
     min_rate_per_day: f64,
     /// Skip markets whose minimum scoring size is above this many shares.
     max_min_size: f64,
+    /// Quote this many shares a side, or the market's minimum scoring size
+    /// where that is more: the share of a pool grows with it, and so does
+    /// what a fill costs. Unset: the minimum.
+    quote_shares: Option<f64>,
     /// Skip markets that end sooner than this many days from now.
     min_days_to_end: f64,
     /// Where to quote, as a fraction of the max spread from the anchor.
@@ -101,6 +105,7 @@ impl Default for Params {
             max_markets: 25,
             min_rate_per_day: 1.0,
             max_min_size: 50.0,
+            quote_shares: None,
             min_days_to_end: 3.0,
             spread_frac: 0.8,
             max_anchor_age_days: 7.0,
@@ -139,6 +144,7 @@ impl Params {
             return Err("params.min_days_to_end must be zero or more".into());
         }
         let optional = [
+            ("quote_shares", self.quote_shares),
             ("min_income_per_day", self.min_income_per_day),
             ("max_move_frac", self.max_move_frac),
             ("day_target_usd", self.day_target_usd),
@@ -155,6 +161,11 @@ impl Params {
             return Err("params.spread_frac must be between 0 and 1".into());
         }
         Ok(())
+    }
+
+    /// Shares a side to quote in `m`.
+    fn size(&self, m: &RewardMarket) -> f64 {
+        self.quote_shares.unwrap_or(0.0).max(m.min_size)
     }
 }
 
@@ -685,6 +696,7 @@ impl Rewards {
         live_share: Option<f64>,
     ) -> Result<(f64, f64, f64), String> {
         let m = &q.market;
+        let size = self.params.size(m);
         let (mut bid, mut ask) =
             quote_prices(q.anchor, m.max_spread, self.params.spread_frac, q.tick)
                 .ok_or("no quote fits the tick")?;
@@ -702,7 +714,7 @@ impl Rewards {
                     largest_burst(trades, &q.first().0, down, since.max(0) as u64)
                 })
             };
-            let need = times * m.min_size;
+            let need = times * size;
             let (need_bid, need_ask) = (need.max(burst(true)), need.max(burst(false)));
             let shallow = |need: f64| format!("less than {need:.0} shares ahead of a quote");
             bid = bid.min(behind(&book.bids, need_bid).ok_or_else(|| shallow(need_bid))?);
@@ -715,19 +727,13 @@ impl Rewards {
         }
         // A side that does not score carries its risk for nothing.
         let mut with_ours = book.clone();
-        with_ours.bids.push(PriceLevel {
-            price: bid,
-            size: m.min_size,
-        });
-        with_ours.asks.push(PriceLevel {
-            price: ask,
-            size: m.min_size,
-        });
+        with_ours.bids.push(PriceLevel { price: bid, size });
+        with_ours.asks.push(PriceLevel { price: ask, size });
         let mid = midpoint(&with_ours, m.min_size).unwrap_or(q.anchor);
         if score(m.max_spread, mid - bid) <= 0.0 || score(m.max_spread, ask - mid) <= 0.0 {
             return Err("a quote would sit outside the max spread".into());
         }
-        let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
+        let (ours, others) = scores(book, bid, ask, size, m.min_size, m.max_spread);
         if ours <= 0.0 {
             return Err("the quotes would not score".into());
         }
@@ -1180,7 +1186,8 @@ impl Rewards {
             resting(first, Side::Sell).or_else(|| resting(second, Side::Buy).map(|p| 1.0 - p));
         let formula = match (bid, ask) {
             (Some(bid), Some(ask)) => {
-                let (ours, others) = scores(book, bid, ask, m.min_size, m.min_size, m.max_spread);
+                let size = self.params.size(m);
+                let (ours, others) = scores(book, bid, ask, size, m.min_size, m.max_spread);
                 Some(share(ours, others))
             }
             _ => None,
@@ -1457,6 +1464,7 @@ impl Strategy for Rewards {
                 // While shares are offered back, the other side's buy stays
                 // off: it would add to them, lower each time the price falls.
                 let (first, second) = (&m.tokens[0], &m.tokens[1]);
+                let size = self.params.size(&m);
                 let holding = |token: &str| {
                     ctx.held
                         .get(token)
@@ -1493,12 +1501,12 @@ impl Strategy for Rewards {
                     match (held_second, held_first) {
                         (Some((price, shares)), _) => Some((second, Side::Sell, price, shares)),
                         (None, Some(_)) => None,
-                        (None, None) => Some((first, Side::Buy, bid, m.min_size)),
+                        (None, None) => Some((first, Side::Buy, bid, size)),
                     },
                     match (held_first, held_second) {
                         (Some((price, shares)), _) => Some((first, Side::Sell, price, shares)),
                         (None, Some(_)) => None,
-                        (None, None) => Some((second, Side::Buy, 1.0 - ask, m.min_size)),
+                        (None, None) => Some((second, Side::Buy, 1.0 - ask, size)),
                     },
                 ];
                 watching.push(Watch {
@@ -1726,6 +1734,9 @@ mod tests {
         assert!(build("min_rate_per_day = 0")
             .unwrap_err()
             .contains("min_rate_per_day"));
+        assert!(build("quote_shares = 0")
+            .unwrap_err()
+            .contains("quote_shares"));
         assert!(build("max_marketz = 3")
             .unwrap_err()
             .starts_with("params: "));
@@ -2114,6 +2125,39 @@ mod tests {
         assert_eq!(largest_burst(&trades, "y", true, 0), 900.0);
         assert_eq!(largest_burst(&trades, "y", false, 100), 500.0);
         assert_eq!(largest_burst(&[], "y", true, 0), 0.0);
+    }
+
+    #[tokio::test]
+    async fn a_larger_quote_enters_on_a_larger_share_and_never_under_the_minimum() {
+        // Others' 40 shares a side at our prices: 20 of ours are a third of
+        // the $100 pool, 40 are half.
+        let server = server_with_book(&[(0.48, 40.0)], &[(0.52, 40.0)]).await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let sizes = |params: &'static str| {
+            let at = ctx(&server, now);
+            async move {
+                let quotes = strategy_with(params).evaluate(&at).await.unwrap();
+                quotes.iter().map(|q| q.size).collect::<Vec<_>>()
+            }
+        };
+        let base = "min_income_per_day = 1.0";
+        assert_eq!(sizes(base).await, [20.0, 20.0]);
+        assert_eq!(
+            sizes("min_income_per_day = 1.0\nquote_shares = 30").await,
+            [30.0, 30.0]
+        );
+        assert_eq!(
+            sizes("min_income_per_day = 1.0\nquote_shares = 5").await,
+            [20.0, 20.0]
+        );
+        // The bar 20 shares miss, 60 clear.
+        let (small, large) = (
+            sizes("min_income_per_day = 25.0").await,
+            sizes("min_income_per_day = 25.0\nquote_shares = 60").await,
+        );
+        assert!(small.is_empty(), "{small:?}");
+        assert_eq!(large, [60.0, 60.0]);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Daily copies of an engine server.** `scripts/backup-engine.sh` saves the server's ledger, strategy modes and `strategies.toml` to your machine, one file a day, the latest 30.
 - **`snapshots = false` under `[tui]` turns off the hourly market snapshot.** Each one is about 13 MB, too much for a small server where the TUI stays open. `p` on the Snapshots view and `poly collect` still take one.
+- **`rewards` can quote more than the minimum size.** `quote_shares` sets the shares a side; a larger quote takes a larger share of a pool, and a fill costs as much more. Raise the strategy's risk limits with it.
 - **An alert when the engine stops.** Set `ping_url` under `[engine]` to a check at a service such as Healthchecks.io: the engine fetches it after each round, and the service tells you when that stops, because the server is down, the engine has stopped or it hangs.
 
 ### Changed
