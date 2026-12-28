@@ -17,10 +17,15 @@ step "packages"
 lock_wait=-oDPkg::Lock::Timeout=600
 apt-get update -q
 apt-get upgrade -yq "$lock_wait" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
-apt-get install -yq "$lock_wait" tzdata sqlite3 unattended-upgrades ufw logrotate curl ca-certificates
+apt-get install -yq "$lock_wait" tzdata sqlite3 unattended-upgrades ufw logrotate curl ca-certificates chrony
 
-step "time zone"
+step "time zone and clock"
 timedatectl set-timezone Europe/Vienna
+# Orders are signed with the time. UpCloud's trial firewall lets a time
+# server's answer through only to port 123, so chrony asks from there.
+echo "acquisitionport 123" >/etc/chrony/conf.d/10-poly.conf
+systemctl restart chrony
+chronyc waitsync 20 0.1 0 3 # no answer within a minute fails the setup
 
 step "security updates"
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'

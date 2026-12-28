@@ -58,10 +58,10 @@
   - Deploy server: location Helsinki (Stockholm if the trial locks it), plan Starter 1 GB, Ubuntu Server 24.04 (26.04 passed the same rehearsal), automated backups off.
   - SSH key: add new, paste. Hostname `poly` (`poly.example.com` works too).
   - Send the IPv4.
-- [ ] **Step 4: Append both aliases to `~/.ssh/config`.**
+- [x] **Step 4: Append both aliases to `~/.ssh/config`.**
   - Each takes `HostName <ip>`, `IdentityFile ~/.ssh/id_ed25519_poly`, `IdentitiesOnly yes` and `ServerAliveInterval 30`.
   - `poly` takes `User poly`; `poly-root` takes `User root`.
-- [ ] **Step 5: Verify.** `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new poly-root true` exits 0.
+- [x] **Step 5: Verify.** `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new poly-root true` exits 0.
 
 ### Task 2: `[engine] host` keeps the engine on one machine
 
@@ -172,22 +172,23 @@ The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compi
 
 ### Task 4: Provision the server (engine not started)
 
-- [ ] **Step 1: Geoblock check, before anything else.** Run `ssh poly-root 'curl -4 -s https://polymarket.com/api/geoblock'` and print only `blocked` and `country`. If the server has an IPv6 address, repeat it with `-6`: the engine may use either.
+- [x] **Step 1: Geoblock check, before anything else.** Run `ssh poly-root 'curl -4 -s https://polymarket.com/api/geoblock'` and print only `blocked` and `country`. If the server has an IPv6 address, repeat it with `-6`: the engine may use either.
   - It must show false and FI. Otherwise stop and tell Max: delete the server and try UpCloud Stockholm (Sweden is on no list either).
   - Also, `curl -s https://clob.polymarket.com/time` answers.
-- [ ] **Step 2: Run the setup.** Run `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`; the last line is `SETUP_OK`.
+  - 2026-12-28: `false` and `FI` over IPv4 and IPv6. The exchange, Gamma and the market WebSocket answer, and the clocks agree within 1 s.
+- [x] **Step 2: Run the setup.** Run `scp scripts/server-setup.sh poly-root: && ssh poly-root bash server-setup.sh`; the last line is `SETUP_OK`.
   - If `apt-get update` stops it with a lock error, the server is busy with its first updates: run it again a minute later.
   - `ssh poly true` works.
   - `sshd -T` shows `passwordauthentication no` and `permitrootlogin without-password`.
   - `ufw status` shows OpenSSH only.
   - `timedatectl` shows Europe/Vienna and a synchronized clock, and `date +%s` agrees with the Mac's within 2 s: order signatures and the reward day depend on it.
   - `ssh poly-root reboot` once. It comes back, and any pending kernel update is in.
-- [ ] **Step 3: Install the program.** With Docker running, run `scripts/deploy.sh`. It prints `DEPLOYED`, and `ssh poly poly --version` matches `Cargo.toml`.
+  - 2026-12-28: all as listed, except that no time server answered. UpCloud's trial firewall lets their answers through only to port 123, and Ubuntu's own service asks from a random port. The setup now installs `chrony` with `acquisitionport 123` and waits for it; after a reboot the clock is right within 30 s.
+- [x] **Step 3: Install the program.** With Docker running, run `scripts/deploy.sh`. It prints `DEPLOYED`, and `ssh poly poly --version` matches `Cargo.toml`.
 - [ ] **Step 4: Copy the keys (Max's yes first).**
   - The Mac's file has only an `[auth]` table (check with `grep '^\[' ~/.poly/config.toml`), so the snapshot switch goes on the end: `{ cat ~/.poly/config.toml; printf '\n[tui]\nsnapshots = false\n'; } | ssh poly 'umask 077; cat > ~/.config/poly/config.toml'`.
   - The contents are never printed.
-- [ ] **Step 5: Copy the config.**
-  - Back up the Mac's file to `strategies.toml.bak-<date>-host`.
+- [x] **Step 5: Copy the config.**
   - Copy it to the server with `host = "poly"` added under `[engine]`, mode 600.
 - [ ] **Step 6: Verify (the service is still not enabled).**
   - `ssh poly 'poly engine status'` parses.
@@ -202,6 +203,7 @@ The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compi
   - Run `launchctl bootout gui/$(id -u)/com.poly.engine`. Afterwards `pgrep -f "poly engine run"` is empty.
   - Move the plist to `~/.config/poly/com.poly.engine.plist.disabled`.
 - [ ] **Step 3: Pin the Mac.**
+  - Back up the Mac's file to `strategies.toml.bak-<date>-host`.
   - Add `host = "poly"` under `[engine]` in the Mac's `strategies.toml`.
   - `poly engine run --once` on the Mac fails with `the engine runs on poly, not on …`.
 - [ ] **Step 4: Copy the ledger.**
@@ -223,7 +225,7 @@ The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compi
 
 ### Task 6: Before the trial ends (Max decides)
 
-The Control Panel's banner has the date. Ask Max a few days ahead, with what the server's days earned.
+The trial ends on 27 January 2027, about 9:00 (the Control Panel's banner said 29 days 23 hours on 28 December). Ask Max by 24 January, with what the server's days earned.
 
 - [ ] **Keep it:** Max deposits €10 under Billing (UpCloud refunds a first payment for 30 days). Everything stays as it is.
 - [ ] **Or move back, at least a day before the end:**
