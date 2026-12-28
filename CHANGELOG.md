@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-28
+
 ### Added
 - **Daily copies of an engine server.** `scripts/backup-engine.sh` saves the server's ledger, strategy modes and `strategies.toml` to your machine, one file a day, the latest 30.
 - **`snapshots = false` under `[tui]` turns off the hourly market snapshot.** Each one is about 13 MB, too much for a small server where the TUI stays open. `p` on the Snapshots view and `poly collect` still take one.
@@ -556,7 +558,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.2...HEAD
+[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.15.0...HEAD
+[0.15.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.2...v0.15.0
 [0.14.2]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.1...v0.14.2
 [0.14.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.0...v0.14.1
 [0.14.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...v0.14.0
