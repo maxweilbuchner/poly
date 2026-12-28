@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A loss stop that trips takes the buys already on the book off it.** Only new buys were refused before, so quotes still resting could fill for up to an hour more. Sells stay.
 - **A `rewards` strategy that is done for the day on paper starts as soon as you switch it to live.** Its paper estimate reaching `day_target_usd` held back the live quotes too, until the next UTC day.
 - **The server setup keeps the clock right.** `scripts/server-setup.sh` installs `chrony`, which also gets the time where a firewall drops the answers to Ubuntu's own service, as in UpCloud's trial. The setup now fails if the clock can't be synchronized.
+- **The TUI loads its data on a machine with a single processor core.** Waiting for keys took the only thread that loads markets, balances and positions, so on a small server the screens stayed empty.
 
 ## [0.14.2] - 2026-12-24
 

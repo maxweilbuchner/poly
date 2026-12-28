@@ -137,6 +137,29 @@ pub async fn run(client: PolyClient, tui_cfg: TuiConfig) -> client::Result<()> {
     result
 }
 
+/// The next key or mouse event, or a tick after 50 ms without one.
+fn next_input() -> Option<AppEvent> {
+    use crossterm::event::{poll, read, Event};
+    if !poll(Duration::from_millis(50)).unwrap_or(false) {
+        return Some(AppEvent::Tick);
+    }
+    match read() {
+        Ok(Event::Key(k)) => Some(AppEvent::Key(k)),
+        Ok(Event::Mouse(m)) => Some(AppEvent::Mouse(m)),
+        _ => None,
+    }
+}
+
+/// Reads the input on a thread of its own: the wait blocks, and on a machine
+/// with one core it would keep the runtime's only worker from loading anything.
+fn spawn_input_reader(tx: mpsc::UnboundedSender<AppEvent>, next: fn() -> Option<AppEvent>) {
+    std::thread::spawn(move || loop {
+        if next().is_some_and(|event| tx.send(event).is_err()) {
+            break;
+        }
+    });
+}
+
 async fn run_app(
     terminal: &mut ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     client: PolyClient,
@@ -151,31 +174,7 @@ async fn run_app(
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     let client = Arc::new(client);
 
-    // Spawn input reader task.
-    let tx_input = tx.clone();
-    tokio::spawn(async move {
-        loop {
-            if crossterm::event::poll(Duration::from_millis(50)).unwrap_or(false) {
-                if let Ok(evt) = crossterm::event::read() {
-                    match evt {
-                        crossterm::event::Event::Key(k) => {
-                            if tx_input.send(AppEvent::Key(k)).is_err() {
-                                break;
-                            }
-                        }
-                        crossterm::event::Event::Mouse(m) => {
-                            if tx_input.send(AppEvent::Mouse(m)).is_err() {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            } else if tx_input.send(AppEvent::Tick).is_err() {
-                break;
-            }
-        }
-    });
+    spawn_input_reader(tx.clone(), next_input);
 
     let mut app = App::new();
     app.refresh_interval_secs = tui_cfg.refresh_interval_secs.unwrap_or(30);
@@ -527,6 +526,26 @@ mod tests {
     use crate::types::{Order, OrderStatus, Side};
     use crossterm::event::{KeyEvent, KeyModifiers};
     use std::time::{Duration, Instant};
+
+    // ── Input ────────────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn waiting_for_keys_leaves_the_only_worker_free() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        spawn_input_reader(tx, || {
+            std::thread::sleep(Duration::from_millis(5));
+            Some(AppEvent::Tick)
+        });
+        assert!(rx.recv().await.is_some(), "the reader runs");
+
+        // A std channel: without a free worker, tokio's own timeout never ends.
+        let (done, loaded) = std::sync::mpsc::channel();
+        tokio::spawn(async move { done.send(()) });
+        assert!(
+            loaded.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "other tasks get no turn while the TUI waits for keys"
+        );
+    }
 
     // ── Tab switching ────────────────────────────────────────────────────────
 
