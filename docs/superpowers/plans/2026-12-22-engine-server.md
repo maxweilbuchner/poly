@@ -14,7 +14,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-22-engine-server-design.md`
 
-**Status (2026-12-26):** Max picked UpCloud in Helsinki: the Starter plan with 1 GB, free for a 30-day trial, then €3.60 a month with VAT. The scripts are reworked for it and rehearsed (Task 3b). Resume at Task 1, step 4, once Max has created the server and sent its IPv4 address.
+**Status (2026-12-28):** The server runs (UpCloud Helsinki, Starter 1 GB, free trial) and is set up, with the program and `strategies.toml` on it. The engine still runs on the Mac, with every strategy on paper or off: `rewards-live` went to paper on 27 December, 17:33, and holds no shares and no orders. While nothing is live the server needs no keys, so the move (Task 5) can come before Task 4, step 4. Each needs Max's yes.
 
 ## Global Constraints
 
@@ -185,7 +185,7 @@ The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compi
   - `ssh poly-root reboot` once. It comes back, and any pending kernel update is in.
   - 2026-12-28: all as listed, except that no time server answered. UpCloud's trial firewall lets their answers through only to port 123, and Ubuntu's own service asks from a random port. The setup now installs `chrony` with `acquisitionport 123` and waits for it; after a reboot the clock is right within 30 s.
 - [x] **Step 3: Install the program.** With Docker running, run `scripts/deploy.sh`. It prints `DEPLOYED`, and `ssh poly poly --version` matches `Cargo.toml`.
-- [ ] **Step 4: Copy the keys (Max's yes first).**
+- [ ] **Step 4: Copy the keys (Max's yes first).** Only needed once a strategy is to go live. Without them, write a `config.toml` that holds just the `[tui]` table.
   - The Mac's file has only an `[auth]` table (check with `grep '^\[' ~/.poly/config.toml`), so the snapshot switch goes on the end: `{ cat ~/.poly/config.toml; printf '\n[tui]\nsnapshots = false\n'; } | ssh poly 'umask 077; cat > ~/.config/poly/config.toml'`.
   - The contents are never printed.
 - [x] **Step 5: Copy the config.**
@@ -193,6 +193,7 @@ The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compi
 - [ ] **Step 6: Verify (the service is still not enabled).**
   - `ssh poly 'poly engine status'` parses.
   - `ssh poly 'poly balance'` (masked) shows the same pUSD as on the Mac.
+  - 2026-12-28, tried without keys in a throwaway data folder. With the Mac's modes, all on paper: a first pass of about 30 s, 1,062 requests in 75 s, none refused. With all twelve strategies on paper and an empty ledger, the first pass took 174 s, and Polymarket's trade history refused 84 requests for a while (429), because every reward market gets looked through.
 
 ### Task 5: The move (Max's go first)
 
