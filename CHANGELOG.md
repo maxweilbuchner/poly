@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Daily copies of an engine server.** `scripts/backup-engine.sh` saves the server's ledger, strategy modes and `strategies.toml` to your machine, one file a day, the latest 30.
 - **`snapshots = false` under `[tui]` turns off the hourly market snapshot.** Each one is about 13 MB, too much for a small server where the TUI stays open. `p` on the Snapshots view and `poly collect` still take one.
+- **An alert when the engine stops.** Set `ping_url` under `[engine]` to a check at a service such as Healthchecks.io: the engine fetches it after each round, and the service tells you when that stops, because the server is down, the engine has stopped or it hangs.
 
 ### Changed
 - **The engine runs on a server with 1 GB of memory.** `scripts/deploy.sh` now builds the program on your own machine, in Docker, and sends it over, so the server needs no Rust and no compiler. A program that can't run there never replaces the one that does. `poly` is on the server's `PATH`, which `ssh -t poly poly` needs.

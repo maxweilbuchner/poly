@@ -291,6 +291,7 @@ tick_secs = 60                  # seconds between evaluations
 settle_secs = 300               # seconds between settlement checks
 max_total_exposure_usd = 200    # open exposure over all strategies
 # host = "poly"                 # run only on the machine with this hostname
+# ping_url = "https://hc-ping.com/..."  # fetched after each round, so a service can tell you when the engine stops
 
 [[strategy]]
 id = "my-book"
@@ -471,6 +472,7 @@ A laptop that sleeps or loses its connection leaves the engine's quotes unwatche
 4. Copy your `config.toml` (the keys) and `strategies.toml` to `~/.config/poly/` on the server, mode 600. In that `config.toml`, set `snapshots = false` under `[tui]`: a TUI left open there would fill a small disk with market snapshots within weeks. Set `host` under `[engine]` to the server's hostname in both copies of `strategies.toml`, so no other machine starts the engine.
 5. Stop the engine where it ran. Copy its ledger with `sqlite3 engine.db ".backup engine-copy.db"`, and send that copy (as `engine.db`) and `strategies_state.json` to `~/.local/share/poly/` on the server. Then start it: `ssh poly 'systemctl --user enable --now poly-engine'`. Live orders resting on the exchange carry over: the engine finds them in its ledger.
 6. Keep copies with `scripts/backup-engine.sh`. It saves the server's ledger, modes and `strategies.toml` to `~/.local/share/poly/server-backups/` on your machine, one file a day, the latest 30. Run it every hour from launchd or cron: once the day's copy is there it does nothing.
+7. Get an email when it stops. Create a check at [Healthchecks.io](https://healthchecks.io) (free) with a period of 5 minutes and a grace time of 10, set its ping URL as `ping_url` under `[engine]` in the server's `strategies.toml`, and restart the engine with `ssh poly 'systemctl --user restart poly-engine'`. The engine fetches that URL after each round, so the email comes about 15 minutes after the server goes down or the engine stops or hangs.
 
 The engine logs to `~/poly-engine.log` on the server, rotated weekly. `ssh -t poly poly` opens the TUI there, and `ssh poly poly engine status` answers without it.
 

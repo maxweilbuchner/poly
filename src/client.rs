@@ -565,6 +565,18 @@ impl PolyClient {
         Ok(resp.json().await?)
     }
 
+    /// GET `url` and drop the answer. For `[engine] ping_url`, whose service
+    /// only waits for the request.
+    pub async fn ping(&self, url: &str) -> reqwest::Result<()> {
+        self.http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     // ── Market search / discovery ─────────────────────────────────────────────
 
     /// Search Polymarket markets by keyword.

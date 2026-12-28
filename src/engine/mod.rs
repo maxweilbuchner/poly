@@ -307,6 +307,7 @@ pub async fn run(
     let mut broker = Broker::default();
     let mut tick: u64 = 0;
     let mut last_settle: Option<DateTime<Utc>> = None;
+    let mut last_ping: Option<DateTime<Utc>> = None;
     let mut pauses: Pauses = HashMap::new();
     // Which strategies asked the guard to watch each market, last tick.
     let mut watchers: HashMap<String, Vec<String>> = HashMap::new();
@@ -537,7 +538,19 @@ pub async fn run(
         if max_ticks.is_some_and(|max| tick >= max) {
             return Ok(());
         }
-        let wait = tokio::time::sleep(std::time::Duration::from_secs(cfg.tick_secs));
+        // The round is done: say so while waiting for the next one.
+        let ping = async {
+            let Some(url) = &cfg.ping_url else { return };
+            if last_ping.is_some_and(|at| (Utc::now() - at).num_seconds() < PING_SECS) {
+                return;
+            }
+            if let Err(e) = client.ping(url).await {
+                log(&format!("ping_url: {}", e.without_url()));
+            }
+            last_ping = Some(Utc::now());
+        };
+        let sleep = tokio::time::sleep(std::time::Duration::from_secs(cfg.tick_secs));
+        let wait = async { tokio::join!(sleep, ping) };
         match &guard {
             Some(guard) => tokio::select! {
                 _ = wait => {}
@@ -546,7 +559,9 @@ pub async fn run(
                     tokio::time::sleep(std::time::Duration::from_secs(GUARD_SETTLE_SECS)).await;
                 }
             },
-            None => wait.await,
+            None => {
+                wait.await;
+            }
         }
     }
 }
@@ -848,6 +863,10 @@ const BROKEN_PAIR_MINS: i64 = 30;
 const GUARD_PAUSE_MINS: i64 = 2;
 /// How long the run loop lets a trip's burst of messages settle.
 const GUARD_SETTLE_SECS: u64 = 2;
+
+/// Least time between two pings of `ping_url`. A tripping guard runs rounds
+/// seconds apart, and Healthchecks.io takes five pings a minute at most.
+const PING_SECS: i64 = 30;
 
 /// Records `intent` as refused for `reason` — unless it is a quote refused
 /// for that same reason last time: a quote is asked for on every tick.

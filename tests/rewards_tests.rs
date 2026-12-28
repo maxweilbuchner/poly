@@ -144,6 +144,7 @@ impl Harness {
             max_total_exposure_usd: 10_000.0,
             market_ws_url: None,
             host: None,
+            ping_url: None,
         };
         engine::run(client, cfg, instances, &self.paths, Some(ticks), &|_| {})
             .await

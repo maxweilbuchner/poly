@@ -111,6 +111,7 @@ fn cfg() -> EngineConfig {
         max_total_exposure_usd: 100_000.0,
         market_ws_url: None,
         host: None,
+        ping_url: None,
     }
 }
 
@@ -1936,4 +1937,42 @@ async fn a_loss_stop_cancels_live_buys_even_when_the_evaluation_fails() {
 
     assert_eq!(h.requests_to("DELETE", "/order").await.len(), 1);
     assert!(h.live_resting("a").is_empty());
+}
+
+// ── the ping after each round ─────────────────────────────────────────────────
+
+/// `cfg()` with the harness's server as the service that waits for the ping.
+fn pinging(h: &Harness) -> EngineConfig {
+    EngineConfig {
+        ping_url: Some(format!("{}/ping", h.server.uri())),
+        ..cfg()
+    }
+}
+
+#[tokio::test]
+async fn rounds_in_quick_succession_ping_once() {
+    let h = Harness::start(None).await;
+    Mock::given(method("GET"))
+        .and(path("/ping"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&h.server)
+        .await;
+    h.run_with(pinging(&h), Vec::new(), 4).await.unwrap();
+    assert!(h.log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_ping_is_logged_and_the_engine_runs_on() {
+    let h = Harness::start(None).await;
+    Mock::given(method("GET"))
+        .and(path("/ping"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&h.server)
+        .await;
+    h.run_with(pinging(&h), Vec::new(), 2).await.unwrap();
+    assert_eq!(
+        *h.log.lock().unwrap(),
+        ["ping_url: HTTP status server error (500 Internal Server Error)"]
+    );
 }

@@ -36,6 +36,9 @@ pub struct EngineConfig {
     /// The one machine the engine runs on, by hostname (`poly`); elsewhere
     /// it refuses to start. `None`: any machine.
     pub host: Option<String>,
+    /// Fetched after each round, for a service that raises the alarm when
+    /// that stops (Healthchecks.io).
+    pub ping_url: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -46,6 +49,7 @@ impl Default for EngineConfig {
             max_total_exposure_usd: 200.0,
             market_ws_url: Some(crate::engine::guard::MARKET_WS_URL.to_string()),
             host: None,
+            ping_url: None,
         }
     }
 }

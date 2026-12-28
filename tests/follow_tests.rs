@@ -142,6 +142,7 @@ impl Harness {
             max_total_exposure_usd: 1000.0,
             market_ws_url: None,
             host: None,
+            ping_url: None,
         };
         let log = |line: &str| self.log.lock().unwrap().push(line.to_string());
         engine::run(client, cfg, instances, &self.paths, Some(ticks), &log)
