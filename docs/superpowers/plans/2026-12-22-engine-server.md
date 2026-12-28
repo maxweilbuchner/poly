@@ -14,7 +14,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-22-engine-server-design.md`
 
-**Status (2026-12-28):** The server runs (UpCloud Helsinki, Starter 1 GB, free trial) and is set up, with the program and `strategies.toml` on it. The engine still runs on the Mac, with every strategy on paper or off: `rewards-live` went to paper on 27 December, 17:33, and holds no shares and no orders. While nothing is live the server needs no keys, so the move (Task 5) can come before Task 4, step 4. Each needs Max's yes.
+**Status (2026-12-28):** The engine runs on the server (UpCloud Helsinki, Starter 1 GB, free trial) since 10:26, with the keys there and every strategy on paper or off, as it was on the Mac. `rewards-live` went to paper on 27 December, 17:33, and holds no shares and no orders; Max switches it back to live in the TUI there (`ssh -t poly poly`). Open: Task 6, before the trial ends.
 
 ## Global Constraints
 
@@ -185,44 +185,50 @@ The engine needs about 50 MB. The 4 GB were only for compiling, so the Mac compi
   - `ssh poly-root reboot` once. It comes back, and any pending kernel update is in.
   - 2026-12-28: all as listed, except that no time server answered. UpCloud's trial firewall lets their answers through only to port 123, and Ubuntu's own service asks from a random port. The setup now installs `chrony` with `acquisitionport 123` and waits for it; after a reboot the clock is right within 30 s.
 - [x] **Step 3: Install the program.** With Docker running, run `scripts/deploy.sh`. It prints `DEPLOYED`, and `ssh poly poly --version` matches `Cargo.toml`.
-- [ ] **Step 4: Copy the keys (Max's yes first).** Only needed once a strategy is to go live. Without them, write a `config.toml` that holds just the `[tui]` table.
+- [x] **Step 4: Copy the keys (Max's yes first).** Only needed once a strategy is to go live. Without them, write a `config.toml` that holds just the `[tui]` table.
   - The Mac's file has only an `[auth]` table (check with `grep '^\[' ~/.poly/config.toml`), so the snapshot switch goes on the end: `{ cat ~/.poly/config.toml; printf '\n[tui]\nsnapshots = false\n'; } | ssh poly 'umask 077; cat > ~/.config/poly/config.toml'`.
   - The contents are never printed.
 - [x] **Step 5: Copy the config.**
   - Copy it to the server with `host = "poly"` added under `[engine]`, mode 600.
-- [ ] **Step 6: Verify (the service is still not enabled).**
+- [x] **Step 6: Verify (the service is still not enabled).**
   - `ssh poly 'poly engine status'` parses.
   - `ssh poly 'poly balance'` (masked) shows the same pUSD as on the Mac.
   - 2026-12-28, tried without keys in a throwaway data folder. With the Mac's modes, all on paper: a first pass of about 30 s, 1,062 requests in 75 s, none refused. With all twelve strategies on paper and an empty ledger, the first pass took 174 s, and Polymarket's trade history refused 84 requests for a while (429), because every reward market gets looked through.
 
 ### Task 5: The move (Max's go first)
 
-- [ ] **Step 1: Pre-checks.**
+- [x] **Step 1: Pre-checks.**
   - Max says go, and the Mac's TUI is closed.
   - Back up the ledger: `sqlite3 ~/.local/share/poly/engine.db ".backup $HOME/.local/share/poly/engine.db.bak-<date>-move"`.
-- [ ] **Step 2: Stop the Mac's engine.**
+- [x] **Step 2: Stop the Mac's engine.**
   - Run `launchctl bootout gui/$(id -u)/com.poly.engine`. Afterwards `pgrep -f "poly engine run"` is empty.
   - Move the plist to `~/.config/poly/com.poly.engine.plist.disabled`.
-- [ ] **Step 3: Pin the Mac.**
+- [x] **Step 3: Pin the Mac.**
   - Back up the Mac's file to `strategies.toml.bak-<date>-host`.
   - Add `host = "poly"` under `[engine]` in the Mac's `strategies.toml`.
   - `poly engine run --once` on the Mac fails with `the engine runs on poly, not on …`.
-- [ ] **Step 4: Copy the ledger.**
+- [x] **Step 4: Copy the ledger.**
   - Snapshot with `sqlite3 engine.db ".backup <scratch>/engine-move.db"`.
   - `scp` the snapshot and `strategies_state.json` to `poly:.local/share/poly/`, mode 600.
   - The counts of `intents`, `fills`, `accruals` and open `resting` rows match on both sides.
-- [ ] **Step 5: Start the server's engine.**
+- [x] **Step 5: Start the server's engine.**
   - Run `ssh poly 'systemctl --user enable --now poly-engine'`.
   - Within 2 min, the log shows `rewards-live (rewards) — live` and keeps or replaces the open quotes, with no `Network error` or `ledger:` lines.
-- [ ] **Step 6: Check from the Mac.**
+- [x] **Step 6: Check from the Mac.**
   - `poly orders` lists the quotes the server's ledger holds as open.
   - Today's exchange count still rises over the next ticks.
-- [ ] **Step 7: Record the new setup.**
+- [x] **Step 7: Record the new setup.**
   - Update memory `rewards_pilot.md` and the reinstall memory: the engine runs on `poly`, checks go over ssh, the log is at `~/poly-engine.log`, and deploys use `scripts/deploy.sh`.
   - Tell Max that `ssh -t poly poly` opens the TUI.
-- [ ] **Step 8: Copy the server's ledger to the Mac daily.**
+- [x] **Step 8: Copy the server's ledger to the Mac daily.**
   - Write `~/Library/LaunchAgents/com.poly.backup.plist`: `ProgramArguments` `/Users/maximilian/poly-v2/scripts/backup-engine.sh`, `RunAtLoad` true, `StartInterval` 3600, output to `~/Library/Logs/poly-backup.log`. Load it with `launchctl bootstrap gui/$(id -u) <plist>`.
   - Today's archive appears in `~/.local/share/poly/server-backups/`, and its ledger has the server's row counts.
+
+**As done (2026-12-28):** stopped on the Mac at 10:25:12, running on the server at 10:26:17. Nothing was live, so Step 6 had no orders to compare.
+- The ledger was backed up once, after the stop, and that file is the one that was copied. Both sides hold 7,208 intents, 592 fills, 1,334 accruals and 6,283 resting orders, 8 of them open.
+- One SSH connection timed out during the copy. 24 quick ones afterwards all went through, so the cause is unknown; the copy was repeated over one shared connection.
+- With the keys there, `poly balance` and `poly orders` give the same answers on both machines.
+- After a restart of the server the engine came back by itself, 27 s after the boot, and the clock synchronized within 90 s.
 
 ### Task 6: Before the trial ends (Max decides)
 
