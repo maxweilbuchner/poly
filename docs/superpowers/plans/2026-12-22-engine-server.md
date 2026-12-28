@@ -238,6 +238,6 @@ The trial ends on 27 January 2027, about 9:00 (the Control Panel's banner said 2
 - [ ] **Or move back, at least a day before the end:**
   1. `ssh poly 'systemctl --user disable --now poly-engine'`.
   2. Delete today's archive, run `scripts/backup-engine.sh` for a fresh one, and unload `com.poly.backup`.
-  3. Back up the Mac's `engine.db`, delete its `-wal` and `-shm`, and put the archive's `engine.db`, `strategies_state.json` and `strategies.toml` in their place, the last one without its `host` line.
+  3. Back up the Mac's `engine.db`, delete its `-wal` and `-shm`, and put the archive's `engine.db`, `strategies_state.json` and `strategies.toml` in their place, the last one without its `host` and `ping_url` lines. Pause the check "poly engine" at Healthchecks.io (its alert emails Max 15 minutes after the engine's last round, and a Mac that sleeps would set it off).
   4. Put `com.poly.engine.plist` back and load it. The log shows the open quotes kept or replaced, as in Task 5, step 5.
   5. Max deletes the server.
