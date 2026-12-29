@@ -79,6 +79,10 @@ struct Params {
     /// price that jumps past the quotes fills them before the guard sees
     /// it. Unset: no check.
     max_move_frac: Option<f64>,
+    /// Skip markets whose price ranged over more than this many USD in the
+    /// last three days: a market on the move fills a quote more often, and
+    /// further against it. Unset: no check.
+    max_range: Option<f64>,
     /// Sit each quote behind at least this many times its size of others'
     /// orders at its price or better, moving it further out where needed: a
     /// sweep fills them first. Unset: no check.
@@ -116,6 +120,7 @@ impl Default for Params {
             min_income_per_day: None,
             guard: false,
             max_move_frac: None,
+            max_range: None,
             min_queue_ahead: None,
             queue_burst_hours: None,
             max_markout_loss: None,
@@ -147,6 +152,7 @@ impl Params {
             ("quote_shares", self.quote_shares),
             ("min_income_per_day", self.min_income_per_day),
             ("max_move_frac", self.max_move_frac),
+            ("max_range", self.max_range),
             ("day_target_usd", self.day_target_usd),
             ("min_queue_ahead", self.min_queue_ahead),
             ("queue_burst_hours", self.queue_burst_hours),
@@ -388,6 +394,18 @@ fn largest_move(history: &[PricePoint], since: u64) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// How far apart the highest and lowest price of `history` at or after
+/// `since` (epoch seconds) are; 0 with fewer than two.
+fn price_range(history: &[PricePoint], since: u64) -> f64 {
+    let (low, high) = history
+        .iter()
+        .filter(|(ts, _)| *ts >= since)
+        .fold((f64::MAX, f64::MIN), |(low, high), &(_, p)| {
+            (low.min(p), high.max(p))
+        });
+    (high - low).max(0.0)
+}
+
 /// How much a share a fill in `m`, or in another market of its event, stood
 /// against us an hour on, when that is more than `max`: the market is not
 /// quoted again.
@@ -417,7 +435,8 @@ fn sellable(shares: f64, price: f64) -> Option<f64> {
 /// usually overshoots, and the price tends to come back, so an offer that
 /// follows the price down sells at the dip (2026-12-16 replay of 116 fills:
 /// about 30¢ a fill better). From `EXIT_HOLD_HOURS` it comes down
-/// `EXIT_DECAY_PER_HOUR`, so the cash is not locked for good. It is never
+/// `EXIT_DECAY_PER_HOUR`, and from `EXIT_STOP_HOURS` what they cost no
+/// longer counts, so the cash is not locked for good. It is never
 /// under the market's own offer — `market` where given (a quoted market's
 /// fair price plus a little), else the best ask — nor on or under the best
 /// bid.
@@ -436,7 +455,11 @@ fn offer_price(
     market: Option<f64>,
 ) -> Option<f64> {
     let hours = (now - bought_at).num_seconds() as f64 / 3600.0;
-    let floor = cost - EXIT_DECAY_PER_HOUR * (hours - EXIT_HOLD_HOURS).max(0.0);
+    let floor = if hours >= EXIT_STOP_HOURS {
+        0.0
+    } else {
+        cost - EXIT_DECAY_PER_HOUR * (hours - EXIT_HOLD_HOURS).max(0.0)
+    };
     let (bid, ask) = (
         book.bids.first().map(|l| l.price),
         book.asks.first().map(|l| l.price),
@@ -640,14 +663,16 @@ const MAX_RATE_AGE_MINS: i64 = 30;
 /// Longest gap between ticks that still accrues: a stalled or restarted
 /// engine did not have quotes scoring in the meantime.
 const MAX_ACCRUAL_MINS: f64 = 2.0;
-/// How far back `max_move_frac` looks at the hourly price.
+/// How far back `max_move_frac` and `max_range` look at the hourly price.
 const MOVE_WINDOW_HOURS: i64 = 72;
 /// How long held shares are offered at no less than their cost.
 const EXIT_HOLD_HOURS: f64 = 12.0;
 /// How fast the offer comes down after that, a share an hour.
 const EXIT_DECAY_PER_HOUR: f64 = 0.01;
-/// After this long held shares go at a close bid, whatever they cost.
-const EXIT_STOP_HOURS: f64 = 48.0;
+/// After this long what held shares cost no longer counts: they go at a
+/// close bid, else at the market's own offer. A replay of 1,089 fills on
+/// 2026-12-29 put a day about 1¢ a share ahead of two.
+const EXIT_STOP_HOURS: f64 = 24.0;
 /// How far over its fair price (the quote's anchor) a quoted market offers
 /// held shares, as a share of its max spread: inside the quote's own ask,
 /// to score more.
@@ -883,14 +908,18 @@ impl Rewards {
         if (skipped && !quoted) || !self.ends_in_time(end.as_deref(), ctx.now) {
             return Ok(None);
         }
-        if let Some(frac) = self.params.max_move_frac.filter(|_| !quoted) {
+        let (max_move, max_range) = (self.params.max_move_frac, self.params.max_range);
+        if !quoted && (max_move.is_some() || max_range.is_some()) {
             let history = ctx
                 .client
                 .get_price_history(&first, "1w", 60)
                 .await
                 .map_err(|e| e.to_string())?;
             let since = (ctx.now.timestamp() - MOVE_WINDOW_HOURS * 3600).max(0) as u64;
-            if largest_move(&history, since) > frac * q.market.max_spread {
+            let jumped = max_move
+                .is_some_and(|frac| largest_move(&history, since) > frac * q.market.max_spread);
+            let drifted = max_range.is_some_and(|max| price_range(&history, since) > max + 1e-9);
+            if jumped || drifted {
                 return Ok(None);
             }
         }
@@ -1734,6 +1763,7 @@ mod tests {
         assert!(build("min_rate_per_day = 0")
             .unwrap_err()
             .contains("min_rate_per_day"));
+        assert!(build("max_range = 0").unwrap_err().contains("max_range"));
         assert!(build("quote_shares = 0")
             .unwrap_err()
             .contains("quote_shares"));
@@ -2062,6 +2092,32 @@ mod tests {
             tape(&server, now, 0.50, 3600, u64::MAX).await;
             history(&server, now, prices).await;
             let mut rewards = strategy_with("max_move_frac = 1.0");
+            let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+            assert_eq!(!quotes.is_empty(), quoted, "{prices:?}");
+        }
+    }
+
+    #[test]
+    fn the_range_counts_only_the_window() {
+        let history = [(0, 0.10), (3600, 0.50), (7200, 0.56), (10_800, 0.52)];
+        assert!(close(price_range(&history, 0), 0.46));
+        assert!(close(price_range(&history, 3600), 0.06));
+        assert_eq!(price_range(&history, 10_800), 0.0);
+        assert_eq!(price_range(&history, 20_000), 0.0);
+    }
+
+    #[tokio::test]
+    async fn a_market_that_drifted_too_far_is_not_quoted() {
+        for (prices, quoted) in [
+            (&[0.45, 0.47, 0.49, 0.50][..], true),
+            // 2¢ an hour at most, but 12¢ in all.
+            (&[0.38, 0.40, 0.42, 0.44, 0.46, 0.48, 0.50][..], false),
+        ] {
+            let server = server().await;
+            let now = Utc::now();
+            tape(&server, now, 0.50, 3600, u64::MAX).await;
+            history(&server, now, prices).await;
+            let mut rewards = strategy_with("max_range = 0.10");
             let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
             assert_eq!(!quotes.is_empty(), quoted, "{prices:?}");
         }
@@ -2629,10 +2685,15 @@ mod tests {
         // ...one under it is not, until the floor has come down to it.
         assert_eq!(offer(&cent, 0.38, 2, None), Some(0.38));
         assert_eq!(offer(&cent, 0.38, 14, None), Some(0.37));
-        // After two days the bid is taken whatever the floor, if close.
-        assert_eq!(offer(&cent, 0.60, 49, None), Some(0.37));
-        // A wide one is not: its floor has come down to the ask by then.
-        assert_eq!(offer(&wide, 0.60, 49, None), Some(0.50));
+        // After a day the bid is taken whatever the floor, if close.
+        assert_eq!(offer(&cent, 0.60, 23, None), Some(0.49));
+        assert_eq!(offer(&cent, 0.60, 25, None), Some(0.37));
+        // A wide one is not, but the floor is gone: 30 bought at 0.48, the
+        // price now 0.27/0.34 (Avengers, 2026-12-28), go at the ask.
+        assert_eq!(offer(&wide, 0.60, 25, None), Some(0.50));
+        let fled = book(&[(0.27, 127.0)], &[(0.34, 170.0)]);
+        assert_eq!(offer(&fled, 0.48, 23, None), Some(0.37));
+        assert_eq!(offer(&fled, 0.48, 25, None), Some(0.34));
         // Nobody offers and no midpoint: no price to go by.
         assert_eq!(offer(&book(&[(0.48, 100.0)], &[]), 0.40, 2, None), None);
     }
