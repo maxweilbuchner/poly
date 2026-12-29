@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`rewards` can skip markets that have drifted.** With `max_range`, a market whose highest and lowest hourly price of the last three days are more than that many USD apart is not chosen. In a replay of 28 days on 595 reward markets, `max_range = 0.10` with the exit below cut what fills cost per market quoted by 39% in the first half and 57% in the second.
+
+### Changed
+- **A `rewards` book lets go of a fill after a day, not two.** After 24 hours what the shares cost no longer counts: a bid within 3¢ of the midpoint is taken, and in a wider book the offer goes to the market's own instead of waiting for the floor to come down.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added
