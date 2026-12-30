@@ -157,9 +157,10 @@ Search and order book commands work without credentials.
 
 - **From change to server** (Max, 2026-12-28), for every change to the program:
   1. Make the change, with its docs, and verify it. Don't push yet.
-  2. Say what changed and what was verified, suggest the version increment with a one-line reason, and ask for approval to land. Increments while on 0.x: patch for fixes and internal changes, minor for new features, settings or changed behaviour; judge by everything under `[Unreleased]`, not only the latest change.
-  3. That one approval covers the rest, without further questions: commit, cut the release (see "Releasing"), then run `scripts/deploy.sh` from the tagged commit.
-  4. Check the server: `ssh poly poly --version` shows the new version, the service is active, and the engine log shows it working without errors. Report that, not only that the script succeeded.
+  2. Say what changed and what was verified, and ask for approval to land.
+  3. That one approval covers the rest, without further questions: commit, push, then run `scripts/deploy.sh`. No release.
+  4. Check the server: `ssh poly poly --version` names the deployed commit, the service is active, and the engine log shows it working without errors. Report that, not only that the script succeeded.
+  - Cut a release (see "Releasing") only at a milestone or when Max wants one. Suggest it when enough has gathered under `[Unreleased]`, with the increment and a one-line reason. While on 0.x: patch for fixes and internal changes, minor for new features, settings or changed behaviour.
   - A new setting in the server's `strategies.toml` goes in after the deploy, because an older program refuses a file with settings it doesn't know. Back the file up, then restart the engine.
   - Start Docker Desktop for the builds and quit it afterwards if it wasn't running.
   - Changes that don't touch the program (docs, notes, scripts) need no approval, release or deploy: commit and push them right away.
@@ -173,7 +174,7 @@ Search and order book commands work without credentials.
 - Once a change is approved, push right after the commit succeeds (`git push origin main`). Don't batch multiple unrelated tasks into one commit — one logical change per commit.
 - If a pre-commit hook fails, fix the underlying issue and create a **new** commit. Never `--amend` or `--no-verify` without an explicit user request.
 - `scripts/deploy.sh` builds the pushed `HEAD` for Linux in Docker (`scripts/build-linux.sh`), sends it to the engine server (`ssh poly`) and restarts the engine; `scripts/server-setup.sh` sets up a fresh one, and `scripts/backup-engine.sh` keeps daily copies of its ledger here (README, "Running the engine on a server").
-- CI is local — there is no hosted pipeline. `scripts/ci.sh` runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings -A clippy::uninlined_format_args`, `cargo audit` (ignore list in `.cargo/audit.toml`) and `cargo test --all-targets`. The pre-push hook (`.githooks/pre-push`, enabled per checkout with `git config core.hooksPath .githooks`) runs it on each pushed commit in a scratch checkout, so uncommitted work doesn't affect it; tag pushes aren't re-checked.
+- CI is local — there is no hosted pipeline. `scripts/ci.sh` runs `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings -A clippy::uninlined_format_args`, `cargo audit` (ignore list in `.cargo/audit.toml`) and `cargo test --all-targets`. The pre-push hook (`.githooks/pre-push`, enabled per checkout with `git config core.hooksPath .githooks`) runs it on each pushed commit in a scratch checkout, so uncommitted work doesn't affect it; tag pushes aren't re-checked, and a push that changes only `.md` files isn't checked.
 
 ## Releasing
 

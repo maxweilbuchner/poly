@@ -2,17 +2,23 @@
 # Local CI before a push leaves: scripts/ci.sh on each branch commit being
 # pushed — in a scratch checkout of that commit, so uncommitted work in this
 # one neither hides a failure nor causes one. Tag pushes are not checked
-# again. Skip once with `git push --no-verify`.
+# again, nor is a push that changes only Markdown. Skip once with `git push --no-verify`.
 set -euo pipefail
 repo=$(git rev-parse --show-toplevel)
 zero=0000000000000000000000000000000000000000
 checked=""
-while read -r _local_ref local_sha remote_ref _remote_sha; do
+while read -r _local_ref local_sha remote_ref remote_sha; do
   # The ref being updated decides: the local side is whatever was typed, such
   # as plain `HEAD` for `git push origin HEAD:main`.
   case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
   [ "$local_sha" = "$zero" ] && continue
   case " $checked " in *" $local_sha "*) continue ;; esac
+  # What the branch holds already passed. A remote commit unknown here (or
+  # none, for a new branch) fails the diff, and CI runs.
+  if git diff --quiet "$remote_sha" "$local_sha" -- . ':(exclude)*.md' 2>/dev/null; then
+    echo "pre-push: only Markdown changed in ${local_sha:0:7}; no CI"
+    continue
+  fi
   checked="$checked $local_sha"
   echo "pre-push: local CI on ${local_sha:0:7}"
   tree=$(mktemp -d)
