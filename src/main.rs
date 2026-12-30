@@ -30,11 +30,18 @@ struct TradeArgs {
     json: bool,
 }
 
+/// What `--version` says: the release, with the commit where the build names
+/// one (`scripts/build-linux.sh`, for the engine server).
+const VERSION: &str = match option_env!("POLY_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
 #[command(
     name = "poly",
     about = "Universal Polymarket CLI trading tool",
-    version,
+    version = VERSION,
     long_about = None,
     after_help = "\x1b[1mQuick start:\x1b[0m\n  \
         poly setup                          Configure credentials\n  \

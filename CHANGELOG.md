@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **The project moved to GitHub.** Source, releases and issues are now at https://github.com/maxweilbuchner/poly.
 - **A `rewards` book lets go of a fill after a day, not two.** After 24 hours what the shares cost no longer counts: a bid within 3¢ of the midpoint is taken, and in a wider book the offer goes to the market's own instead of waiting for the floor to come down.
+- **`poly --version` on an engine server names the commit it runs.** `scripts/deploy.sh` builds it in, as in `0.15.0 (bb3092f)`, so you can tell versions apart between releases.
 
 ## [0.15.0] - 2026-12-28
 

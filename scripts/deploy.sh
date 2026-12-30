@@ -21,7 +21,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/src"
 git archive HEAD | tar -x -C "$tmp/src"
-scripts/build-linux.sh "$tmp/src" "$tmp/poly"
+scripts/build-linux.sh "$tmp/src" "$tmp/poly" "$sha"
 
 step "install on $host"
 scp -Cq "$tmp/poly" "$host:.local/bin/poly.new"
