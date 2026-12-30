@@ -3592,6 +3592,11 @@ mod tests {
         // Its place goes to a market that is not new.
         let quotes = rewards.evaluate(&at(3, 0.0)).await.unwrap();
         assert_eq!(bought(&quotes), ["m2"]);
+
+        // Too few shares left to sell put buys on, so they don't keep it.
+        let mut rewards = strategy_with("max_markets = 1\nmin_age_hours = 6\nrecycle_fills = true");
+        rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert!(rewards.evaluate(&at(1, 4.0)).await.unwrap().is_empty());
     }
 
     #[tokio::test]
