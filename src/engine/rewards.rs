@@ -990,8 +990,17 @@ impl Rewards {
             })
             .cloned()
             .collect();
-        let mut candidates: Vec<RewardMarket> =
-            list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
+        // A market whose shares are offered back scores one side, which the
+        // formula doesn't know: left for paying too little, it would be
+        // chosen again at once, and left again. `exits` offers the shares.
+        let hours = self.params.reselect_hours;
+        self.left
+            .retain(|_, at| ((ctx.now - *at).num_seconds() as f64) < hours * 3600.0);
+        let mut candidates: Vec<RewardMarket> = list
+            .into_iter()
+            .filter(|m| self.eligible(m, ctx))
+            .filter(|m| current(m) || !own(m) || !self.left.contains_key(&m.condition_id))
+            .collect();
         candidates.sort_by_key(|m| (!current(m), !own(m)));
         // Each quotable market: first those quoted now, then its own, then
         // by what its share pays.
@@ -3410,5 +3419,50 @@ mod tests {
         assert!(rewards.evaluate(&next).await.unwrap().is_empty());
         let notes = rewards.notes();
         assert_eq!(notes[0], "leaving Question?: its pool fell to $0.50/day");
+    }
+
+    /// The markets with a buy in `quotes`, each once, in order.
+    fn bought(quotes: &[Intent]) -> Vec<&str> {
+        let mut ids: Vec<&str> = quotes
+            .iter()
+            .filter(|q| q.side == Side::Buy)
+            .map(|q| q.condition_id.as_str())
+            .collect();
+        ids.dedup();
+        ids
+    }
+
+    #[tokio::test]
+    async fn a_market_holding_shares_is_not_chosen_again_right_after_it_was_left() {
+        // By the formula `m1` is worth tens of dollars; the exchange pays the
+        // one side offered back 2¢.
+        let now = Utc::now();
+        let server = two_markets(now, 50.0).await;
+        share_of_m1(&server, 0.01).await;
+        let mut rewards =
+            strategy_with("max_markets = 1\nrecycle_fills = true\nmin_income_per_day = 1.0");
+        let at = |mins: i64, quotes: &[Intent]| {
+            let mut at = ctx(&server, now + chrono::Duration::minutes(mins));
+            at.client = authed(&server);
+            at.held = [("m1-yes".to_string(), 20.0)].into();
+            at.holdings = vec![holding("m1-yes", "m1", 20.0, 0.50, 0)];
+            at.resting = resting(quotes);
+            for o in &mut at.resting {
+                o.mode = Mode::Live;
+            }
+            at
+        };
+        let first = rewards.evaluate(&at(0, &[])).await.unwrap();
+        assert!(bought(&first).is_empty(), "{first:?}");
+        let left = rewards.evaluate(&at(1, &first)).await.unwrap();
+        assert_eq!(rewards.notes().len(), 1);
+        // From the next tick another market has the place, and stays.
+        let mut quotes = left;
+        for mins in 2..5 {
+            quotes = rewards.evaluate(&at(mins, &quotes)).await.unwrap();
+            assert_eq!(bought(&quotes), ["m2"]);
+            assert!(quotes.iter().any(|q| q.condition_id == "m1"), "{quotes:?}");
+        }
+        assert!(rewards.notes().is_empty());
     }
 }
