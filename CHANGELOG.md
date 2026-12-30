@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **The project moved to GitHub.** Source, releases and issues are now at https://github.com/maxweilbuchner/poly.
 - **A `rewards` book lets go of a fill after a day, not two.** After 24 hours what the shares cost no longer counts: a bid within 3¢ of the midpoint is taken, and in a wider book the offer goes to the market's own instead of waiting for the floor to come down.
 
 ## [0.15.0] - 2026-12-28
@@ -561,30 +562,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HMAC-SHA256 authentication for CLOB API
 - Colored terminal output
 
-[Unreleased]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.15.0...HEAD
-[0.15.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.2...v0.15.0
-[0.14.2]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.1...v0.14.2
-[0.14.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.14.0...v0.14.1
-[0.14.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.13.0...v0.14.0
-[0.13.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.12.0...v0.13.0
-[0.12.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.1...v0.12.0
-[0.11.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.11.0...v0.11.1
-[0.11.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.1...v0.11.0
-[0.10.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.10.0...v0.10.1
-[0.10.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.9.0...v0.10.0
-[0.9.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.8.0...v0.9.0
-[0.8.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.7.0...v0.8.0
-[0.7.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.6.0...v0.7.0
-[0.6.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.5.0...v0.6.0
-[0.5.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.5...v0.5.0
-[0.4.5]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.4...v0.4.5
-[0.4.4]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.3...v0.4.4
-[0.4.3]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.2...v0.4.3
-[0.4.2]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.1...v0.4.2
-[0.4.1]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.4.0...v0.4.1
-[0.4.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.3.3...v0.4.0
-[0.3.3]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.3.2...v0.3.3
-[0.3.2]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.3.0...v0.3.2
-[0.3.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.2.0...v0.3.0
-[0.2.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/compare/v0.1.0...v0.2.0
-[0.1.0]: https://gitlab.com/maxweilbuchner/poly-v2/-/releases/tag/v0.1.0
+[Unreleased]: https://github.com/maxweilbuchner/poly/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/maxweilbuchner/poly/compare/v0.14.2...v0.15.0
+[0.14.2]: https://github.com/maxweilbuchner/poly/compare/v0.14.1...v0.14.2
+[0.14.1]: https://github.com/maxweilbuchner/poly/compare/v0.14.0...v0.14.1
+[0.14.0]: https://github.com/maxweilbuchner/poly/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/maxweilbuchner/poly/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/maxweilbuchner/poly/compare/v0.11.1...v0.12.0
+[0.11.1]: https://github.com/maxweilbuchner/poly/compare/v0.11.0...v0.11.1
+[0.11.0]: https://github.com/maxweilbuchner/poly/compare/v0.10.1...v0.11.0
+[0.10.1]: https://github.com/maxweilbuchner/poly/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/maxweilbuchner/poly/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/maxweilbuchner/poly/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/maxweilbuchner/poly/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/maxweilbuchner/poly/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/maxweilbuchner/poly/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/maxweilbuchner/poly/compare/v0.4.5...v0.5.0
+[0.4.5]: https://github.com/maxweilbuchner/poly/compare/v0.4.4...v0.4.5
+[0.4.4]: https://github.com/maxweilbuchner/poly/compare/v0.4.3...v0.4.4
+[0.4.3]: https://github.com/maxweilbuchner/poly/compare/v0.4.2...v0.4.3
+[0.4.2]: https://github.com/maxweilbuchner/poly/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/maxweilbuchner/poly/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/maxweilbuchner/poly/compare/v0.3.3...v0.4.0
+[0.3.3]: https://github.com/maxweilbuchner/poly/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/maxweilbuchner/poly/compare/v0.3.0...v0.3.2
+[0.3.0]: https://github.com/maxweilbuchner/poly/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/maxweilbuchner/poly/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/maxweilbuchner/poly/releases/tag/v0.1.0

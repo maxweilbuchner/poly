@@ -6,14 +6,14 @@ edition = "2021"
 # Together they keep a plain `cargo install --path .` working: fresh,
 # lockfile-ignoring resolution otherwise picks dependency versions (e.g.
 # alloy ≥2.4.1, which wants rustc 1.94) that refuse to build. Keep in sync
-# with the rust:1.91 image pin in .gitlab-ci.yml — declaring newer than the
-# CI toolchain fails every CI job outright.
+# with the rust:1.91 image pin in scripts/build-linux.sh — declaring newer
+# than that toolchain fails the Linux build outright.
 rust-version = "1.91"
 resolver = "3"
 description = "Universal Polymarket CLI trading tool"
 license = "MIT"
-repository = "https://gitlab.com/maxweilbuchner/poly-v2"
-homepage = "https://gitlab.com/maxweilbuchner/poly-v2"
+repository = "https://github.com/maxweilbuchner/poly"
+homepage = "https://github.com/maxweilbuchner/poly"
 authors = ["Maximilian Weilbuchner"]
 readme = "README.md"
 keywords = ["polymarket", "trading", "cli", "tui", "prediction-markets"]

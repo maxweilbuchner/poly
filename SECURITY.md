@@ -5,9 +5,8 @@
 If you find a security issue in `poly`, please report it privately.
 
 - **Email:** maxweilbuchner@gmail.com
-- **GitLab:** file a confidential issue at
-  <https://gitlab.com/maxweilbuchner/poly-v2/-/issues> (mark it "Confidential"
-  when opening — the checkbox is in the issue form).
+- **GitHub:** report it privately at
+  <https://github.com/maxweilbuchner/poly/security/advisories/new>.
 
 Please include steps to reproduce, the version affected (`poly --version`),
 and your OS/terminal. I'll acknowledge within 7 days and try to ship a fix

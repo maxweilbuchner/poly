@@ -150,5 +150,5 @@ cargo test --all-targets
 cargo audit
 ```
 
-CI (`.gitlab-ci.yml`) runs all four; a phase is not done until they pass
+CI (`scripts/ci.sh`) runs all four; a phase is not done until they pass
 locally.

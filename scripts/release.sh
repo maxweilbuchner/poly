@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a pushed release tag's binaries on this machine and publishes them
-# as its GitLab release: macOS on Apple silicon natively, Linux x86_64 in
+# as its GitHub release: macOS on Apple silicon natively, Linux x86_64 in
 # Docker (build-linux.sh). Notes come from the tag's CHANGELOG section.
 # Usage: scripts/release.sh vX.Y.Z
 set -euo pipefail
@@ -35,11 +35,11 @@ notes=$(awk -v v="$version" '
   on { print }' "$tree/CHANGELOG.md")
 [ -n "$notes" ] || notes="Release $tag"
 
-echo "── GitLab release $tag"
-if glab release view "$tag" >/dev/null 2>&1; then
-  glab release upload "$tag" "$out/poly-macos-aarch64" "$out/poly-linux-x86_64"
+echo "── GitHub release $tag"
+if gh release view "$tag" >/dev/null 2>&1; then
+  gh release upload "$tag" "$out/poly-macos-aarch64" "$out/poly-linux-x86_64"
 else
-  glab release create "$tag" --name "poly $tag" --notes "$notes" \
+  gh release create "$tag" --verify-tag --title "poly $tag" --notes "$notes" \
     "$out/poly-macos-aarch64" "$out/poly-linux-x86_64"
 fi
 echo "Released $tag."

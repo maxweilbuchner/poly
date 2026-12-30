@@ -22,11 +22,11 @@ can run locally: `vhs docs/demo.tape` → `docs/demo.gif`.*
 cargo install poly-cli
 
 # Or install the latest from git
-cargo install --git https://gitlab.com/maxweilbuchner/poly-v2.git
+cargo install --git https://github.com/maxweilbuchner/poly.git
 
 # Or clone and build locally
-git clone https://gitlab.com/maxweilbuchner/poly-v2.git
-cd poly-v2 && cargo install --path . --locked --target-dir target
+git clone https://github.com/maxweilbuchner/poly.git
+cd poly && cargo install --path . --locked --target-dir target
 # (--target-dir reuses target/, so later reinstalls recompile only poly itself)
 
 # Interactive setup — walks you through credentials step by step
