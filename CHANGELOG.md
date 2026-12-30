@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`rewards` can stay out of markets that just opened.** With `min_age_hours`, a market younger than that is not quoted, but for one at a time while the UTC day is still under the $1 payout. New markets pay the most, and their fills lose the most: on one live book, nearly all of what fills cost since 22 December.
+
 ### Changed
 - **The project moved to GitHub.** Source, releases and issues are now at https://github.com/maxweilbuchner/poly.
 - **A `rewards` book lets go of a fill after a day, not two.** After 24 hours what the shares cost no longer counts: a bid within 3¢ of the midpoint is taken, and in a wider book the offer goes to the market's own instead of waiting for the floor to come down.

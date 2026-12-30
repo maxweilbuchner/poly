@@ -2,7 +2,7 @@ use alloy::primitives::{keccak256, Address, B256, U256};
 use alloy::signers::local::PrivateKeySigner;
 use alloy::signers::SignerSync;
 use alloy::sol;
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, NaiveDate, Utc};
 use rand::Rng;
 use reqwest::Client;
 use serde::Deserialize;
@@ -1189,13 +1189,13 @@ impl PolyClient {
     }
 
     /// When market `condition_id` itself ends (Gamma `endDate`, RFC 3339),
-    /// and its tag labels. The CLOB's reward list gives its event's end,
-    /// which can be months later. `None` for a market Gamma doesn't list as
-    /// open.
+    /// its tag labels, and when it opened for orders. The CLOB's reward list
+    /// gives its event's end, which can be months later. `None` for a market
+    /// Gamma doesn't list as open.
     pub async fn get_market_end(
         &self,
         condition_id: &str,
-    ) -> Result<Option<(Option<String>, Vec<String>)>> {
+    ) -> Result<Option<(Option<String>, Vec<String>, Option<DateTime<Utc>>)>> {
         #[derive(Deserialize)]
         struct Tag {
             #[serde(default)]
@@ -1207,6 +1207,8 @@ impl PolyClient {
             end_date: Option<String>,
             #[serde(default)]
             tags: Vec<Tag>,
+            #[serde(rename = "acceptingOrdersTimestamp", default)]
+            opened: Option<String>,
         }
         let url = format!(
             "{}/markets?condition_ids={}&closed=false&limit=1&include_tag=true",
@@ -1214,10 +1216,11 @@ impl PolyClient {
             urlencoded(condition_id)
         );
         let markets: Vec<End> = self.api_get(&url).await?;
-        Ok(markets
-            .into_iter()
-            .next()
-            .map(|m| (m.end_date, m.tags.into_iter().map(|t| t.label).collect())))
+        Ok(markets.into_iter().next().map(|m| {
+            let tags = m.tags.into_iter().map(|t| t.label).collect();
+            let opened = m.opened.and_then(|at| at.parse().ok());
+            (m.end_date, tags, opened)
+        }))
     }
 
     /// Fetch a single market by its condition ID (hex string), open or closed.

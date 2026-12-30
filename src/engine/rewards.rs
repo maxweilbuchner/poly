@@ -50,6 +50,10 @@ struct Params {
     quote_shares: Option<f64>,
     /// Skip markets that end sooner than this many days from now.
     min_days_to_end: f64,
+    /// Leave markets alone that opened for orders less than this many hours
+    /// ago, but for one at a time while the UTC day is short of the payout
+    /// floor: new markets pay the most and fill the worst. Unset: no check.
+    min_age_hours: Option<f64>,
     /// Where to quote, as a fraction of the max spread from the anchor.
     spread_frac: f64,
     /// Skip markets whose last trade is older than this.
@@ -107,6 +111,7 @@ impl Default for Params {
             max_min_size: 50.0,
             quote_shares: None,
             min_days_to_end: 3.0,
+            min_age_hours: None,
             spread_frac: 0.8,
             max_anchor_age_days: 7.0,
             reselect_hours: 6.0,
@@ -145,6 +150,7 @@ impl Params {
         }
         let optional = [
             ("quote_shares", self.quote_shares),
+            ("min_age_hours", self.min_age_hours),
             ("min_income_per_day", self.min_income_per_day),
             ("max_move_frac", self.max_move_frac),
             ("day_target_usd", self.day_target_usd),
@@ -541,6 +547,8 @@ struct Quoted {
     seen: Option<(OrderBook, Vec<Trade>)>,
     /// When it was chosen.
     since: DateTime<Utc>,
+    /// When it opened for orders, where Gamma says.
+    opened: Option<DateTime<Utc>>,
 }
 
 impl Quoted {
@@ -815,6 +823,35 @@ impl Rewards {
             })
     }
 
+    /// Whether `q` opened less than `min_age_hours` ago. One without an
+    /// opening time counts as old.
+    fn is_new(&self, q: &Quoted, now: DateTime<Utc>) -> bool {
+        self.params
+            .min_age_hours
+            .zip(q.opened)
+            .is_some_and(|(hours, at)| ((now - at).num_seconds() as f64) < hours * 3600.0)
+    }
+
+    /// Whether `q` may be quoted beside `others` for its age: a new market
+    /// only as the one new market, on a day still short of its payout, or
+    /// while shares held there are offered back, with no buy beside them.
+    fn age_allows<'a>(
+        &self,
+        q: &Quoted,
+        mut others: impl Iterator<Item = &'a Quoted>,
+        ctx: &TickContext,
+    ) -> bool {
+        let offering = || {
+            self.params.recycle_fills
+                && ctx.holdings.iter().any(|h| {
+                    h.condition_id == q.market.condition_id && sellable(h.shares, h.cost).is_some()
+                })
+        };
+        !self.is_new(q, ctx.now)
+            || offering()
+            || ctx.accrued_today < PAYOUT_MIN_USD && !others.any(|o| self.is_new(o, ctx.now))
+    }
+
     /// Whether a market ending at `end` ends late enough to quote.
     fn ends_in_time(&self, end: Option<&str>, now: DateTime<Utc>) -> bool {
         end.and_then(|end| days_to_end(end, now))
@@ -877,6 +914,7 @@ impl Rewards {
             tick,
             seen: None,
             since: ctx.now,
+            opened: None,
         };
         let income = if quoted {
             f64::INFINITY
@@ -888,7 +926,7 @@ impl Rewards {
         };
         // The list's end date is its event's: a market of the event can end
         // tonight. Its own end is what counts, from here on too.
-        let Some((end, tags)) = ctx
+        let Some((end, tags, opened)) = ctx
             .client
             .get_market_end(&q.market.condition_id)
             .await
@@ -903,6 +941,10 @@ impl Rewards {
                 .any(|s| s.eq_ignore_ascii_case(t))
         });
         if (skipped && !quoted) || !self.ends_in_time(end.as_deref(), ctx.now) {
+            return Ok(None);
+        }
+        q.opened = opened;
+        if !quoted && !self.age_allows(&q, self.markets.iter(), ctx) {
             return Ok(None);
         }
         if let Some(frac) = self.params.max_move_frac.filter(|_| !quoted) {
@@ -1072,6 +1114,9 @@ impl Rewards {
             if events.contains(&event) && !own {
                 continue;
             }
+            if !self.age_allows(&q, chosen.iter(), ctx) {
+                continue;
+            }
             events.insert(event);
             chosen.push(q);
         }
@@ -1148,12 +1193,19 @@ impl Rewards {
                 && !taken.contains(&event_key(m))
                 && m.condition_id != kept[worst].0.market.condition_id
         });
+        let stay = || {
+            let others = kept.iter().enumerate().filter(|&(i, _)| i != worst);
+            others.map(|(_, (q, _))| q)
+        };
         let mut best: Option<(Quoted, f64)> = None;
         for batch in looks.chunks(PROBE_BATCH) {
             let probes = batch.iter().map(|m| self.probe(ctx, m.clone(), false));
             for look in futures_util::future::join_all(probes).await {
                 match look {
-                    Ok(Some(found)) if best.as_ref().is_none_or(|b| found.1 > b.1) => {
+                    Ok(Some(found))
+                        if best.as_ref().is_none_or(|b| found.1 > b.1)
+                            && self.age_allows(&found.0, stay(), ctx) =>
+                    {
                         best = Some(found)
                     }
                     Ok(_) => {}
@@ -1405,6 +1457,17 @@ impl Strategy for Rewards {
             self.markets = markets;
             self.notes
                 .extend(left.iter().map(|q| leaving(q, LEFTOVERS)));
+
+            let (markets, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.markets)
+                .into_iter()
+                .partition(|q| self.age_allows(q, std::iter::empty(), ctx));
+            self.markets = markets;
+            let hours = self.params.min_age_hours.unwrap_or_default();
+            let reason = format!(
+                "it opened under {hours} hours ago and the day has reached its \
+                 ${PAYOUT_MIN_USD:.0} payout"
+            );
+            self.notes.extend(left.iter().map(|q| leaving(q, &reason)));
 
             // Unless it recycles them, a fill on either side ends the market
             // for this strategy.
@@ -1799,6 +1862,9 @@ mod tests {
         assert!(build("quote_shares = 0")
             .unwrap_err()
             .contains("quote_shares"));
+        assert!(build("min_age_hours = 0")
+            .unwrap_err()
+            .contains("min_age_hours"));
         assert!(build("max_marketz = 3")
             .unwrap_err()
             .starts_with("params: "));
@@ -2451,6 +2517,11 @@ mod tests {
     /// A server listing `m1`, with a $200 pool and `crowd` shares a side of
     /// others' orders inside our quotes, and `m2`, with $50 to itself.
     async fn two_markets(now: DateTime<Utc>, crowd: f64) -> MockServer {
+        markets(now, &[("m1", 200.0, crowd), ("m2", 50.0, 0.0)]).await
+    }
+
+    /// A server listing each `(id, pool, shares a side inside our quotes)`.
+    async fn markets(now: DateTime<Utc>, listed: &[(&str, f64, f64)]) -> MockServer {
         use wiremock::matchers::query_param;
         let server = MockServer::start().await;
         let row = |id: &str, rate: f64| {
@@ -2468,7 +2539,7 @@ mod tests {
                 ],
             })
         };
-        let rows = [row("m1", 200.0), row("m2", 50.0)];
+        let rows: Vec<_> = listed.iter().map(|&(id, rate, _)| row(id, rate)).collect();
         Mock::given(method("GET"))
             .and(path("/rewards/markets/multi"))
             .respond_with(
@@ -2504,15 +2575,15 @@ mod tests {
                 "asks": [{ "price": "0.52", "size": bids.to_string() }],
             })
         };
-        for (token, size) in [("m1-yes", crowd), ("m2-yes", 0.0)] {
+        for &(id, _, size) in listed {
             Mock::given(method("GET"))
                 .and(path("/book"))
-                .and(query_param("token_id", token))
+                .and(query_param("token_id", format!("{id}-yes")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(book(size)))
                 .mount(&server)
                 .await;
         }
-        for id in ["m1", "m2"] {
+        for &(id, ..) in listed {
             let print = serde_json::json!({
                 "side": "BUY",
                 "token_id": format!("{id}-yes"),
@@ -3421,6 +3492,20 @@ mod tests {
         assert_eq!(notes[0], "leaving Question?: its pool fell to $0.50/day");
     }
 
+    /// Gamma saying market `id` opened for orders at `at`.
+    async fn opened(server: &MockServer, id: &str, at: DateTime<Utc>) {
+        Mock::given(method("GET"))
+            .and(path("/markets"))
+            .and(wiremock::matchers::query_param("condition_ids", id))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                "endDate": "2099-06-01T00:00:00Z",
+                "acceptingOrdersTimestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            }])))
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+
     /// The markets with a buy in `quotes`, each once, in order.
     fn bought(quotes: &[Intent]) -> Vec<&str> {
         let mut ids: Vec<&str> = quotes
@@ -3430,6 +3515,114 @@ mod tests {
             .collect();
         ids.dedup();
         ids
+    }
+
+    #[tokio::test]
+    async fn a_new_market_is_quoted_only_while_the_day_is_short_of_its_payout() {
+        let now = Utc::now();
+        let server = two_markets(now, 0.0).await;
+        // `m1` pays four times as much, and opened two hours ago.
+        opened(&server, "m1", now - chrono::Duration::hours(2)).await;
+        for (params, hours, accrued, quoted) in [
+            ("min_age_hours = 6", 0, 0.99, "m1"),
+            ("min_age_hours = 6", 0, 1.0, "m2"),
+            // Six hours old by then.
+            ("min_age_hours = 6", 4, 1.0, "m1"),
+            ("", 0, 1.0, "m1"),
+        ] {
+            let mut at = ctx(&server, now + chrono::Duration::hours(hours));
+            at.accrued_today = accrued;
+            let quotes = strategy_with(&format!("max_markets = 1\n{params}"))
+                .evaluate(&at)
+                .await
+                .unwrap();
+            assert_eq!(bought(&quotes), [quoted], "{params} {hours}h ${accrued}");
+        }
+    }
+
+    #[tokio::test]
+    async fn new_markets_are_quoted_one_at_a_time() {
+        let now = Utc::now();
+        let server = two_markets(now, 0.0).await;
+        opened(&server, "m1", now - chrono::Duration::hours(4)).await;
+        opened(&server, "m2", now - chrono::Duration::hours(2)).await;
+        let mut rewards = strategy_with("max_markets = 2\nmin_age_hours = 6");
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert_eq!(bought(&quotes), ["m1"]);
+        // The next pass, with `m1` quoted already.
+        let later = now + chrono::Duration::minutes(REFILL_MINS);
+        let quotes = rewards.evaluate(&ctx(&server, later)).await.unwrap();
+        assert_eq!(bought(&quotes), ["m1"]);
+        // `m1` is no longer new: the place is free for the other.
+        let later = now + chrono::Duration::hours(3);
+        let quotes = rewards.evaluate(&ctx(&server, later)).await.unwrap();
+        assert_eq!(bought(&quotes), ["m1", "m2"]);
+    }
+
+    #[tokio::test]
+    async fn a_quoted_new_market_is_left_once_the_day_has_its_payout() {
+        let now = Utc::now();
+        let server = two_markets(now, 0.0).await;
+        opened(&server, "m1", now - chrono::Duration::hours(2)).await;
+        let mut rewards = strategy_with("max_markets = 1\nmin_age_hours = 6\nrecycle_fills = true");
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert_eq!(bought(&quotes), ["m1"]);
+
+        // A buy filled, and the day passed $1: with no buy on, the market
+        // stays while its shares are offered back.
+        let at = |mins: i64, shares: f64| {
+            let mut at = ctx(&server, now + chrono::Duration::minutes(mins));
+            at.accrued_today = 1.2;
+            if shares > 0.0 {
+                at.held = [("m1-yes".to_string(), shares)].into();
+                at.holdings = vec![holding("m1-yes", "m1", shares, 0.50, 0)];
+            }
+            at
+        };
+        let quotes = rewards.evaluate(&at(1, 20.0)).await.unwrap();
+        assert_eq!(quotes.len(), 1);
+        assert_eq!((quotes[0].side, quotes[0].size), (Side::Sell, 20.0));
+        assert!(rewards.notes().is_empty());
+        // Sold: no new buys go on there.
+        assert!(rewards.evaluate(&at(2, 0.0)).await.unwrap().is_empty());
+        assert_eq!(
+            rewards.notes(),
+            ["leaving m1?: it opened under 6 hours ago and the day has reached its $1 payout"]
+        );
+        // Its place goes to a market that is not new.
+        let quotes = rewards.evaluate(&at(3, 0.0)).await.unwrap();
+        assert_eq!(bought(&quotes), ["m2"]);
+    }
+
+    #[tokio::test]
+    async fn a_market_is_not_switched_for_a_second_new_one() {
+        let now = Utc::now();
+        // The exchange pays $24 of `m1`, under the $40 to enter; `m2` is
+        // worth $100, but it is new, and so is `m3`, quoted already.
+        for (m3_hours, quoted) in [(2, ["m3", "m1"]), (7, ["m3", "m2"])] {
+            let server = markets(
+                now,
+                &[("m1", 200.0, 0.0), ("m2", 100.0, 0.0), ("m3", 300.0, 0.0)],
+            )
+            .await;
+            share_of_m1(&server, 12.0).await;
+            opened(&server, "m2", now - chrono::Duration::hours(2)).await;
+            opened(&server, "m3", now - chrono::Duration::hours(m3_hours)).await;
+            let mut rewards =
+                strategy_with("max_markets = 2\nmin_age_hours = 6\nmin_income_per_day = 40.0");
+            let mut quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+            assert_eq!(bought(&quotes), ["m3", "m1"]);
+            for mins in [11, 12] {
+                let mut at = ctx(&server, now + chrono::Duration::minutes(mins));
+                at.client = authed(&server);
+                at.resting = resting(&quotes);
+                for o in &mut at.resting {
+                    o.mode = Mode::Live;
+                }
+                quotes = rewards.evaluate(&at).await.unwrap();
+            }
+            assert_eq!(bought(&quotes), quoted, "m3 opened {m3_hours}h ago");
+        }
     }
 
     #[tokio::test]
