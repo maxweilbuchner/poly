@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `rewards` book lets go of a fill after a day, not two.** After 24 hours what the shares cost no longer counts: a bid within 3¢ of the midpoint is taken, and in a wider book the offer goes to the market's own instead of waiting for the floor to come down.
 - **`poly --version` on an engine server names the commit it runs.** `scripts/deploy.sh` builds it in, as in `0.15.0 (bb3092f)`, so you can tell versions apart between releases.
 
+### Fixed
+- **A few leftover shares no longer take a `rewards` market's place.** After a part fill under the market's minimum scoring size, the engine kept the market as quoted although its one sell earned nothing, and looked less far for others. The shares are now offered back beside a full set of markets.
+- **The engine log says why a pass drops a quoted market**, such as a pool that was cut. Before, its quotes just came off as "no longer quoted".
+
 ## [0.15.0] - 2026-12-28
 
 ### Added

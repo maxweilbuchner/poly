@@ -684,6 +684,9 @@ fn leaving(q: &Quoted, reason: &str) -> String {
     format!("leaving {}: {reason}", q.market.question)
 }
 
+/// Why a market with [`Rewards::leftovers`] is not quoted.
+const LEFTOVERS: &str = "the shares held there are too few to score; still offering them";
+
 impl Rewards {
     /// The prices to quote `q` at against `book`, and what our share of
     /// its pool is worth a day. `Err` says why there are none: no prices fit
@@ -798,6 +801,18 @@ impl Rewards {
             && (self.params.recycle_fills || m.tokens.iter().all(|(t, _)| !ctx.entered.contains(t)))
             && self.ends_in_time(m.end_date.as_deref(), ctx.now)
             && burned(self.params.max_markout_loss, m, &ctx.markouts).is_none()
+            && !self.leftovers(m, ctx)
+    }
+
+    /// Whether shares held in `m` are enough to offer back but too few to
+    /// score: no buy goes on beside the offer, so the market would take a
+    /// place and earn nothing. `exits` offers them without one.
+    fn leftovers(&self, m: &RewardMarket, ctx: &TickContext) -> bool {
+        self.params.recycle_fills
+            && ctx.holdings.iter().any(|h| {
+                h.condition_id == m.condition_id
+                    && sellable(h.shares, h.cost).is_some_and(|shares| shares < m.min_size)
+            })
     }
 
     /// Whether a market ending at `end` ends late enough to quote.
@@ -966,6 +981,15 @@ impl Rewards {
             (self.params.max_markets * CHECKS_PER_MARKET).max(MIN_CHECKS)
         };
         let mut failed = 0;
+        // What the list says now of the markets quoted, to say why one goes.
+        let listed: Vec<RewardMarket> = list
+            .iter()
+            .filter(|m| {
+                let quoted = |q: &Quoted| q.market.condition_id == m.condition_id;
+                self.markets.iter().any(quoted)
+            })
+            .cloned()
+            .collect();
         let mut candidates: Vec<RewardMarket> =
             list.into_iter().filter(|m| self.eligible(m, ctx)).collect();
         candidates.sort_by_key(|m| (!current(m), !own(m)));
@@ -1041,6 +1065,21 @@ impl Rewards {
             }
             events.insert(event);
             chosen.push(q);
+        }
+        for q in &self.markets {
+            let same = |m: &RewardMarket| m.condition_id == q.market.condition_id;
+            if chosen.iter().any(|c| same(&c.market)) {
+                continue;
+            }
+            let reason = match listed.iter().find(|m| same(m)) {
+                None => "it is no longer on the reward list".to_string(),
+                Some(m) if m.rate_per_day < self.params.min_rate_per_day => {
+                    format!("its pool fell to ${:.2}/day", m.rate_per_day)
+                }
+                Some(m) if self.leftovers(m, ctx) => LEFTOVERS.to_string(),
+                Some(_) => "it no longer qualifies".to_string(),
+            };
+            self.notes.push(leaving(q, &reason));
         }
         self.markets = chosen;
         self.rates_at = Some(ctx.now);
@@ -1350,6 +1389,13 @@ impl Strategy for Rewards {
                 }
                 loss.is_none()
             });
+
+            let (left, markets): (Vec<_>, Vec<_>) = std::mem::take(&mut self.markets)
+                .into_iter()
+                .partition(|q| self.leftovers(&q.market, ctx));
+            self.markets = markets;
+            self.notes
+                .extend(left.iter().map(|q| leaving(q, LEFTOVERS)));
 
             // Unless it recycles them, a fill on either side ends the market
             // for this strategy.
@@ -3248,5 +3294,121 @@ mod tests {
         let quoted = rewards.evaluate(&at(MAX_RATE_AGE_MINS + 2)).await.unwrap();
         assert_eq!(quoted.len(), 2);
         assert!(rewards.accruals().is_empty());
+    }
+
+    #[tokio::test]
+    async fn leftovers_too_few_to_score_take_no_market_place() {
+        let now = Utc::now();
+        let server = two_markets(now, 0.0).await;
+        let quoted = |shares: f64| {
+            let mut at = ctx(&server, now);
+            at.held = [("m1-yes".to_string(), shares)].into();
+            at.holdings = vec![holding("m1-yes", "m1", shares, 0.50, 1)];
+            async move {
+                strategy_with("max_markets = 1\nrecycle_fills = true")
+                    .evaluate(&at)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|q| (q.token_id, q.side, q.size))
+                    .collect::<Vec<_>>()
+            }
+        };
+        // 8 shares in `m1`, where 20 score: offered back beside a pair in
+        // the next market.
+        assert_eq!(
+            quoted(8.0).await,
+            [
+                ("m2-yes".to_string(), Side::Buy, 20.0),
+                ("m2-no".to_string(), Side::Buy, 20.0),
+                ("m1-yes".to_string(), Side::Sell, 8.0),
+            ]
+        );
+        // 20 score as one side of the quote: `m1` keeps the place.
+        assert_eq!(
+            quoted(20.0).await,
+            [("m1-yes".to_string(), Side::Sell, 20.0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_market_left_with_too_few_shares_to_score_is_replaced() {
+        let now = Utc::now();
+        let server = two_markets(now, 0.0).await;
+        let mut rewards = strategy_with("max_markets = 1\nrecycle_fills = true");
+        let quotes = rewards.evaluate(&ctx(&server, now)).await.unwrap();
+        assert!(quotes.iter().all(|q| q.condition_id == "m1"), "{quotes:?}");
+
+        // Part of a buy fills.
+        let at = |mins: i64| {
+            let mut at = ctx(&server, now + chrono::Duration::minutes(mins));
+            at.held = [("m1-yes".to_string(), 8.0)].into();
+            at.holdings = vec![holding("m1-yes", "m1", 8.0, 0.50, 0)];
+            at
+        };
+        let quotes = rewards.evaluate(&at(1)).await.unwrap();
+        assert_eq!(quotes.len(), 1);
+        assert_eq!((quotes[0].side, quotes[0].size), (Side::Sell, 8.0));
+        assert_eq!(
+            rewards.notes(),
+            ["leaving m1?: the shares held there are too few to score; still offering them"]
+        );
+        // The place is filled at the next tick.
+        let quotes = rewards.evaluate(&at(2)).await.unwrap();
+        let buys = quotes.iter().filter(|q| q.side == Side::Buy);
+        assert_eq!(buys.filter(|q| q.condition_id == "m2").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_book_holding_only_leftovers_says_nothing_qualifies() {
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut at = ctx(&server, now);
+        at.held = [("m1-yes".to_string(), 8.0)].into();
+        at.holdings = vec![holding("m1-yes", "m1", 8.0, 0.50, 1)];
+        let mut rewards = strategy_with("recycle_fills = true");
+        assert_eq!(rewards.evaluate(&at).await.unwrap().len(), 1);
+        let notes = rewards.notes();
+        assert!(
+            notes.len() == 1 && notes[0].starts_with("no market qualifies"),
+            "{notes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_drops_a_quoted_market_says_why() {
+        let server = server().await;
+        let now = Utc::now();
+        tape(&server, now, 0.50, 3600, u64::MAX).await;
+        let mut rewards = strategy();
+        assert_eq!(rewards.evaluate(&ctx(&server, now)).await.unwrap().len(), 2);
+        // Cut between the first pass and the next.
+        let row = serde_json::json!({
+            "condition_id": "m1",
+            "question": "Question?",
+            "event_slug": "e1",
+            "end_date": "2099-06-01 00:00:00+00",
+            "rewards_min_size": 20,
+            "rewards_max_spread": 4.5,
+            "rewards_config": [{ "rate_per_day": 0.5 }],
+            "tokens": [
+                { "token_id": "m1-yes", "outcome": "Yes" },
+                { "token_id": "m1-no", "outcome": "No" },
+            ],
+        });
+        Mock::given(method("GET"))
+            .and(path("/rewards/markets/multi"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [row], "next_cursor": "LTE=" })),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let next = ctx(&server, now + chrono::Duration::minutes(REFILL_MINS));
+        assert!(rewards.evaluate(&next).await.unwrap().is_empty());
+        let notes = rewards.notes();
+        assert_eq!(notes[0], "leaving Question?: its pool fell to $0.50/day");
     }
 }
