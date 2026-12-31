@@ -1594,6 +1594,46 @@ async fn the_cash_has_to_cover_the_leg_already_resting_too() {
 }
 
 #[tokio::test]
+async fn a_market_short_of_cash_is_quoted_again_at_the_next_tick() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    h.order_reads("LIVE", 0.0, 1, None).await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    // Short on the second tick only, while one leg rests.
+    h.cash(10.0, Some(1)).await;
+    h.cash(5.0, Some(1)).await;
+    h.cash(10.0, None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let pair = live_pair("0xc");
+    let mut moved = pair.clone();
+    moved[1].limit_price = 0.21;
+    let s = Scripted::new(vec![Ok(pair), Ok(moved.clone()), Ok(moved)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 3)
+        .await
+        .unwrap();
+
+    assert_eq!(h.live_resting("a").len(), 2, "{:?}", h.intents("a"));
+}
+
+#[tokio::test]
+async fn a_paper_pair_does_not_ask_what_the_wallet_holds() {
+    let h = Harness::start(None).await;
+    h.cash(1.0, None).await;
+    let pair = vec![
+        quote("yes", Side::Buy, 6.0, 0.70),
+        quote("no", Side::Buy, 6.0, 0.20),
+    ];
+    let s = Scripted::new(vec![Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 1)
+        .await
+        .unwrap();
+
+    assert_eq!(h.resting("a").len(), 2);
+}
+
+#[tokio::test]
 async fn each_market_s_pair_may_count_on_the_same_cash() {
     let h = Harness::start(None).await;
     h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))

@@ -46,7 +46,7 @@ poly
 | **API Key** | Yes | Run `poly derive-keys` or find in your Polymarket API settings |
 | **API Secret** | Yes | Same as above |
 | **API Passphrase** | Yes | Same as above |
-| **Polygon RPC URL** | No | Free key from [Alchemy](https://alchemy.com) or [Infura](https://infura.io) — only needed for `poly balance` |
+| **Polygon RPC URL** | No | Free key from [Alchemy](https://alchemy.com) or [Infura](https://infura.io) — needed for `poly balance`, and for a live `rewards` strategy to check its cash before it quotes |
 | **Funder Address** | No | Only if trading through a proxy wallet or Gnosis Safe |
 
 Credentials are saved to `~/.poly/config.toml` (chmod 600). Environment variables and `.env` files take priority if present.

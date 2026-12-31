@@ -808,6 +808,7 @@ async fn reconcile_resting(
                 sells_refused = true;
             }
         }
+        let mut short = false;
         if let (None, false, Some(first)) = (paused, sells_refused, buys.first()) {
             let state = ledger::portfolio_state(
                 conn,
@@ -818,6 +819,7 @@ async fn reconcile_resting(
                 risk.kill_trailing_n,
                 now,
             )?;
+            // The market's buys against the limits, then against the cash.
             let mut fits = risk::approve_all(risk, cfg.max_total_exposure_usd, &buys, &state);
             if fits.is_ok() && mode == Mode::Live {
                 if cash.is_none() {
@@ -830,6 +832,7 @@ async fn reconcile_resting(
                     .sum();
                 let new: f64 = buys.iter().map(|q| q.size * q.limit_price).sum();
                 fits = covered(resting + new, cash.flatten());
+                short = fits.is_err();
             }
             match fits {
                 Ok(()) => {
@@ -849,7 +852,8 @@ async fn reconcile_resting(
             }
         }
         // A buy resting without the rest of its quote is taken off — again
-        // each tick until it is.
+        // each tick until it is. Short of cash, the market isn't paused: the
+        // quote goes back on as soon as the cash is there.
         let wanted = quotes.iter().filter(in_market).count();
         let resting = resting_here(conn)?;
         if resting.len() < wanted {
@@ -857,9 +861,12 @@ async fn reconcile_resting(
                 resting.iter().filter(|o| o.side == Side::Buy).collect();
             if !lone_buys.is_empty() {
                 for order in lone_buys {
-                    cancel(conn, client, order, PAIR_REFUSED, log).await?;
+                    let reason = if short { NO_CASH } else { PAIR_REFUSED };
+                    cancel(conn, client, order, reason, log).await?;
                 }
-                pause(pauses, key, BROKEN_PAIR_MINS, false, now);
+                if !short {
+                    pause(pauses, key, BROKEN_PAIR_MINS, false, now);
+                }
             }
         }
     }
@@ -896,9 +903,11 @@ fn covered(cost: f64, cash: Option<f64>) -> Result<(), String> {
 }
 
 /// Why an order came off the book: its strategy stopped asking for it, the
-/// other side of its quote was refused, or the guard tripped (and on what).
+/// other side of its quote was refused, or there was no cash for it, or the
+/// guard tripped (and on what).
 const NOT_QUOTED: &str = "no longer quoted";
 const PAIR_REFUSED: &str = "its pair could not be placed";
+const NO_CASH: &str = "no cash for its pair";
 const GUARD_TRIPPED: &str = "guard: ";
 
 /// How long a market whose pair the exchange broke is left alone.
