@@ -485,7 +485,7 @@ fn test_market(id: &str, question: &str, volume: f64) -> Market {
         event_title: String::new(),
         group_item_title: String::new(),
         status: MarketStatus::Active,
-        end_date: Some("2026-12-31T00:00:00Z".to_string()),
+        end_date: Some("2099-12-31T00:00:00Z".to_string()),
         volume,
         liquidity: volume * 0.1,
         outcomes: vec![
