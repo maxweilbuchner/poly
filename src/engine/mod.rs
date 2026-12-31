@@ -765,6 +765,8 @@ async fn reconcile_resting(
             markets.push(&q.condition_id);
         }
     }
+    // Live, what the wallet holds, read once when there is a buy to place.
+    let mut cash: Option<Option<f64>> = None;
     let now = Utc::now();
     pauses.retain(|_, p| p.until > now);
     for market in markets {
@@ -816,7 +818,20 @@ async fn reconcile_resting(
                 risk.kill_trailing_n,
                 now,
             )?;
-            match risk::approve_all(risk, cfg.max_total_exposure_usd, &buys, &state) {
+            let mut fits = risk::approve_all(risk, cfg.max_total_exposure_usd, &buys, &state);
+            if fits.is_ok() && mode == Mode::Live {
+                if cash.is_none() {
+                    cash = Some(wallet_cash(client).await);
+                }
+                let resting: f64 = resting_here(conn)?
+                    .iter()
+                    .filter(|o| o.side == Side::Buy)
+                    .map(|o| o.remaining() * o.price)
+                    .sum();
+                let new: f64 = buys.iter().map(|q| q.size * q.limit_price).sum();
+                fits = covered(resting + new, cash.flatten());
+            }
+            match fits {
                 Ok(()) => {
                     for leg in &buys {
                         if handle_intent(conn, broker, client, cfg, id, risk, mode, leg, log)
@@ -851,6 +866,35 @@ async fn reconcile_resting(
     Ok(false)
 }
 
+/// The wallet's cash, or `None` when it can't be read in time.
+async fn wallet_cash(client: &PolyClient) -> Option<f64> {
+    let limit = std::time::Duration::from_secs(CASH_READ_SECS);
+    match tokio::time::timeout(limit, client.get_balance()).await {
+        Ok(Ok(usd)) => Some(usd),
+        Ok(Err(e)) => {
+            tracing::warn!("engine: the wallet's cash is unreadable: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("engine: the wallet's cash is unreadable: timed out");
+            None
+        }
+    }
+}
+
+/// Whether `cash` covers the buys of one market, `cost` together: the
+/// exchange refuses the one that goes past it. It holds each market to the
+/// whole wallet, so other markets' buys don't count. Unread cash passes: the
+/// exchange still has its say.
+fn covered(cost: f64, cash: Option<f64>) -> Result<(), String> {
+    match cash {
+        Some(cash) if cost > cash + 1e-6 => Err(format!(
+            "not enough cash: the quote needs ${cost:.2}, the wallet holds ${cash:.2}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Why an order came off the book: its strategy stopped asking for it, the
 /// other side of its quote was refused, or the guard tripped (and on what).
 const NOT_QUOTED: &str = "no longer quoted";
@@ -861,6 +905,8 @@ const GUARD_TRIPPED: &str = "guard: ";
 const BROKEN_PAIR_MINS: i64 = 30;
 /// How long a market the guard tripped gets no buys.
 const GUARD_PAUSE_MINS: i64 = 2;
+/// How long the read of the wallet's cash may hold up a round.
+const CASH_READ_SECS: u64 = 5;
 /// How long the run loop lets a trip's burst of messages settle.
 const GUARD_SETTLE_SECS: u64 = 2;
 

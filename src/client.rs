@@ -526,6 +526,14 @@ impl PolyClient {
         c
     }
 
+    /// For tests: reads the chain through `url`.
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn with_rpc(mut self, url: &str) -> Self {
+        self.rpc_url = Some(url.to_string());
+        self
+    }
+
     /// Send an HTTP request with retry logic, respecting the concurrency limit.
     /// Acquires a semaphore permit before sending so that at most
     /// [`MAX_CONCURRENT_REQUESTS`] requests are in-flight at any time.

@@ -185,7 +185,7 @@ impl Harness {
         let uri = self.server.uri();
         // Credentials for a throwaway key: live orders can be signed, and a
         // paper run that tried to place one would reach the mock exchange.
-        let client = Arc::new(PolyClient::new_test_with_auth(
+        let client = PolyClient::new_test_with_auth(
             &uri,
             &uri,
             &uri,
@@ -195,7 +195,9 @@ impl Harness {
                 "c3VwZXJzZWNyZXRfMzJieXRlc19mb3JfdGVzdGluZyE=".into(),
                 "test-passphrase".into(),
             ),
-        ));
+        );
+        // Its cash is unreadable until a test says what the wallet holds.
+        let client = Arc::new(client.with_rpc(&format!("{uri}/rpc")));
         let log = |line: &str| self.log.lock().unwrap().push(line.to_string());
         engine::run(client, cfg, instances, &self.paths, Some(ticks), &log).await
     }
@@ -230,6 +232,25 @@ impl Harness {
             })))
             .mount(&self.server)
             .await;
+    }
+
+    /// What the wallet holds: for the next `first_n` reads, or from then on.
+    async fn cash(&self, usd: f64, first_n: Option<u64>) {
+        let mock = Mock::given(method("POST")).and(path("/rpc")).respond_with(
+            move |req: &wiremock::Request| {
+                let id = req.body_json::<serde_json::Value>().unwrap()["id"].clone();
+                let raw = format!("0x{:064x}", (usd * 1e6).round() as u64);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "result": raw,
+                }))
+            },
+        );
+        match first_n {
+            Some(n) => mock.up_to_n_times(n).with_priority(1),
+            None => mock,
+        }
+        .mount(&self.server)
+        .await;
     }
 
     async fn orders_sent(&self) -> usize {
@@ -1504,6 +1525,87 @@ async fn a_leg_the_exchange_refuses_takes_its_pair_off_the_exchange() {
         "the lone leg is cancelled"
     );
     assert!(h.live_resting("a").is_empty());
+}
+
+/// A pair of live bids in `market`, $4.20 and $1.20.
+fn live_pair(market: &str) -> Vec<Intent> {
+    let mut high = live_bid();
+    high.condition_id = market.into();
+    let mut low = high.clone();
+    low.limit_price = 0.20;
+    vec![high, low]
+}
+
+#[tokio::test]
+async fn a_pair_the_cash_does_not_cover_waits_for_it_without_an_order() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    h.order_reads("LIVE", 0.0, 1, None).await;
+    // Enough for either leg, not for both; the cash is back a tick later.
+    h.cash(5.0, Some(1)).await;
+    h.cash(5.4, None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let pair = live_pair("0xc");
+    let s = Scripted::new(vec![Ok(pair.clone()), Ok(pair)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    let intents = h.intents("a");
+    let refused = "not enough cash: the quote needs $5.40, the wallet holds $5.00";
+    assert_eq!(intents.len(), 4, "{intents:?}");
+    for (status, reason) in &intents[..2] {
+        assert_eq!(
+            (status.as_str(), reason.as_deref()),
+            ("rejected", Some(refused))
+        );
+    }
+    assert!(intents[2..].iter().all(|(status, _)| status == "resting"));
+    assert_eq!(h.orders_sent().await, 2, "none on the first tick");
+}
+
+#[tokio::test]
+async fn the_cash_has_to_cover_the_leg_already_resting_too() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    h.order_reads("LIVE", 0.0, 1, None).await;
+    h.cancels_answer(serde_json::json!({ "canceled": ["0xlive"], "not_canceled": {} }))
+        .await;
+    // A fill elsewhere takes cash between the two ticks.
+    h.cash(10.0, Some(1)).await;
+    h.cash(5.0, None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let pair = live_pair("0xc");
+    let mut moved = pair.clone();
+    moved[1].limit_price = 0.21;
+    let s = Scripted::new(vec![Ok(pair), Ok(moved)]).in_pairs();
+    h.run(vec![instance("a", RiskConfig::default(), s)], 2)
+        .await
+        .unwrap();
+
+    let sent = h.requests_to("POST", "/order").await.len();
+    assert_eq!(sent, 2, "the moved leg is not sent");
+    assert!(
+        h.live_resting("a").is_empty(),
+        "nor is the other left alone"
+    );
+}
+
+#[tokio::test]
+async fn each_market_s_pair_may_count_on_the_same_cash() {
+    let h = Harness::start(None).await;
+    h.exchange_answers(200, serde_json::json!({ "orderID": "0xlive" }))
+        .await;
+    h.order_reads("LIVE", 0.0, 1, None).await;
+    h.cash(6.0, None).await;
+    engine::set_mode(&h.paths.state, "a", Mode::Live).unwrap();
+    let both = [live_pair("0xc"), live_pair("0xd")].concat();
+    let s = Scripted::new(vec![Ok(both)]).in_pairs();
+    h.run(vec![instance("a", loose(), s)], 1).await.unwrap();
+
+    assert_eq!(h.orders_sent().await, 4, "{:?}", h.intents("a"));
 }
 
 #[tokio::test]

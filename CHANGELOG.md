@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **A `rewards` book no longer leaves and re-enters the same market every minute.** A market with shares on offer scores one side only, less than the formula promises, so it was left for paying too little and chosen again at once. It now waits `reselect_hours` while it holds shares, which stay on offer without taking a place.
 - **A few leftover shares no longer take a `rewards` market's place.** After a part fill under the market's minimum scoring size, the engine kept the market as quoted although its one sell earned nothing, and looked less far for others. The shares are now offered back beside a full set of markets.
+- **A live `rewards` book short of cash no longer places half a quote.** One side went on, the exchange refused the other for lack of cash, the first came off again and the market was left alone for 30 minutes. The engine now reads the wallet's cash first and places neither side when it doesn't cover both; the quote goes on at the first tick the cash is there.
 - **The engine log says why a pass drops a quoted market**, such as a pool that was cut. Before, its quotes just came off as "no longer quoted".
 
 ## [0.15.0] - 2026-12-28
